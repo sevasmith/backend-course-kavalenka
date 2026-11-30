@@ -3,7 +3,9 @@ import {
   ExecutionContext,
   ForbiddenException,
   NotFoundException,
+  StreamableFile,
 } from '@nestjs/common';
+import { PassThrough } from 'node:stream';
 import { Reflector } from '@nestjs/core';
 import { lastValueFrom, of, throwError } from 'rxjs';
 
@@ -30,13 +32,14 @@ class AuditedController {
 function contextFor(
   handler: 'findPhoto' | 'unmarked',
   request: object,
+  reply: object = { elapsedTime: 9.2 },
 ): ExecutionContext {
   return {
     getClass: () => AuditedController,
     getHandler: () => AuditedController.prototype[handler],
     switchToHttp: () => ({
       getRequest: () => request,
-      getResponse: () => ({ elapsedTime: 9.2 }),
+      getResponse: () => reply,
     }),
   } as unknown as ExecutionContext;
 }
@@ -139,6 +142,80 @@ describe('UsersReadAuditInterceptor', () => {
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({ result: 500 }),
     );
+  });
+
+  describe('a storage error while the photo is streamed', () => {
+    let stream: PassThrough;
+    let headersSent: boolean;
+
+    const streamed = (userId: string) =>
+      contextFor(
+        'findPhoto',
+        { user: { id: ALICE }, params: { userId } },
+        {
+          elapsedTime: 30.4,
+          get raw() {
+            return { headersSent };
+          },
+        },
+      );
+    const sendingTheFile: CallHandler = {
+      handle: () => of(new StreamableFile(stream)),
+    };
+    const failMidStream = () => {
+      // A listener stands in for Fastify's, so the error isn't unhandled.
+      stream.on('error', () => {});
+      stream.emit('error', new Error('socket hang up'));
+    };
+
+    beforeEach(() => {
+      stream = new PassThrough();
+      headersSent = true;
+    });
+
+    it('is logged as storage_stream with the status the client got', async () => {
+      await run(streamed(BOB), sendingTheFile);
+      record.mockClear(); // the foreign 200 line
+      failMidStream();
+
+      expect(record).toHaveBeenCalledWith({
+        operation: 'photo',
+        scope: 'foreign',
+        actorUserId: ALICE,
+        targetUserId: BOB,
+        result: 200,
+        reason: 'storage_stream',
+        durationMs: 30,
+      });
+    });
+
+    it('is logged for own reads too', async () => {
+      await run(streamed(ALICE), sendingTheFile);
+      failMidStream();
+
+      expect(record).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'self', reason: 'storage_stream' }),
+      );
+    });
+
+    it('is a 500 when it fails before the headers went out', async () => {
+      headersSent = false;
+      await run(streamed(ALICE), sendingTheFile);
+      failMidStream();
+
+      expect(record).toHaveBeenCalledWith(
+        expect.objectContaining({ result: 500, reason: 'storage_stream' }),
+      );
+    });
+
+    it('logs nothing extra when the stream ends normally', async () => {
+      await run(streamed(ALICE), sendingTheFile);
+      stream.end('webp-bytes');
+      stream.resume();
+      await new Promise((resolve) => stream.once('end', resolve));
+
+      expect(record).not.toHaveBeenCalled();
+    });
   });
 
   it('does nothing on a route without @UsersReadAudit()', async () => {

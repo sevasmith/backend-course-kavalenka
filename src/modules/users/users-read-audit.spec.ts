@@ -72,6 +72,15 @@ describe('UsersReadAuditLogger', () => {
     expect(spy()).toHaveBeenCalledTimes(1);
   });
 
+  it('logs a failure reason at error level even with a 200', () => {
+    audit.record({ ...base, result: 200, reason: 'storage_stream' });
+
+    expect(log).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('result=200 reason=storage_stream'),
+    );
+  });
+
   it('logs the reason of a 503', () => {
     audit.record({ ...base, result: 503, reason: 'photo_object_missing' });
 

@@ -17,18 +17,21 @@ export type UsersReadOperation = 'profile' | 'photo';
 export const USERS_READ_OPERATION_KEY = 'users:readOperation';
 
 /**
- * Why a read ended in 503. Only fixed names: never the error message,
- * which may contain the query, a path or a bucket.
- * - `database`: the users DB failed;
- * - `storage`: storage could not answer;
+ * Why a read failed. Only fixed names: never the error message, which may
+ * contain the query, a path or a bucket.
+ * - `database`: the users DB failed (503);
+ * - `storage`: storage could not answer (503);
  * - `photo_object_missing`: the DB has a `photo_key`, storage has no object
- *   (the row and the object disagree: a data problem, not an outage);
- * - an RBAC category: the policy for the `users@read_any` check is down.
+ *   (the row and the object disagree: a data problem, not an outage; 503);
+ * - `storage_stream`: storage failed while the photo was being sent; the
+ *   client got a cut-off body, not an error status;
+ * - an RBAC category: the policy for the `users@read_any` check is down (503).
  */
 export type UsersReadFailureReason =
   | 'database'
   | 'storage'
   | 'photo_object_missing'
+  | 'storage_stream'
   | RbacUnavailableCategory;
 
 /**
@@ -37,7 +40,10 @@ export type UsersReadFailureReason =
  */
 export class UsersReadUnavailableError extends ServiceUnavailableException {
   constructor(
-    readonly reason: Exclude<UsersReadFailureReason, RbacUnavailableCategory>,
+    readonly reason: Exclude<
+      UsersReadFailureReason,
+      RbacUnavailableCategory | 'storage_stream'
+    >,
     message: string,
   ) {
     super(apiError(ErrorCode.SERVICE_UNAVAILABLE, message));
@@ -69,6 +75,8 @@ export interface UsersReadAuditEvent {
  *
  * The level follows the result, so a log search by level works:
  * 2xx `log`, 4xx `warn`, 5xx `error` (the stand-in for "sent to monitoring").
+ * A failure reason is always `error`, even when the status was already 200
+ * (`storage_stream`): the read failed whatever the client's status says.
  */
 @Injectable()
 export class UsersReadAuditLogger {
@@ -86,7 +94,7 @@ export class UsersReadAuditLogger {
       requestId: currentRequestId(),
     });
 
-    if (event.result >= 500) {
+    if (event.result >= 500 || event.reason) {
       this.logger.error(line);
     } else if (event.result >= 400) {
       this.logger.warn(line);

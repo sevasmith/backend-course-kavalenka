@@ -8,6 +8,7 @@ import {
   Injectable,
   NestInterceptor,
   SetMetadata,
+  StreamableFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -43,7 +44,9 @@ type Outcome = Pick<UsersReadAuditEvent, 'result' | 'reason'> & {
  * - 200 for someone else's data (own reads are routine and not logged);
  * - 403 `ownership_denied` (no `users@read_any`), without the target id;
  * - an RBAC outage during that check (503), without the target id;
- * - 404 after admission, and 503 from the DB or storage, with the target id.
+ * - 404 after admission, and 503 from the DB or storage, with the target id;
+ * - a storage error while the photo is streamed (`storage_stream`), own
+ *   reads too: it happens after the handler returned.
  *
  * Refusals in the guards never get here and are logged there:
  * 400 by `ParamFormatGuard`, 401 by `AccessCheckGuard`, 403
@@ -87,15 +90,39 @@ export class UsersReadAuditInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       tap({
-        next: () => {
+        next: (body: unknown) => {
           if (scope === 'foreign') {
             record({ admitted: true, result: HttpStatus.OK });
+          }
+          if (body instanceof StreamableFile) {
+            // The handler is done, but the bytes are still on their way:
+            // storage can fail mid-transfer (a dropped S3 connection, a disk
+            // error). The client then gets a cut-off body, and without this
+            // the log would show only a success.
+            body.getStream().once('error', () =>
+              record({
+                admitted: true,
+                result: streamFailureStatus(reply),
+                reason: 'storage_stream',
+              }),
+            );
           }
         },
         error: (error: unknown) => record(outcomeOf(error)),
       }),
     );
   }
+}
+
+/**
+ * What the client got when the stream failed: once the headers are out the
+ * status can't change (200 and a cut-off body); before that, Fastify answers
+ * with its own 500.
+ */
+function streamFailureStatus(reply: FastifyReply | undefined): number {
+  return reply?.raw?.headersSent
+    ? HttpStatus.OK
+    : HttpStatus.INTERNAL_SERVER_ERROR;
 }
 
 function outcomeOf(error: unknown): Outcome {
