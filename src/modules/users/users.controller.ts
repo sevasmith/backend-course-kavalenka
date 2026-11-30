@@ -12,6 +12,7 @@ import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import { ParamFormat } from '@/core/http/param-format.guard';
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
@@ -21,7 +22,7 @@ import {
   toUserProfileResponse,
   UserProfileResponse,
 } from './dto/user-profile.dto';
-import { ParseUserIdPipe } from './parse-user-id.pipe';
+import { USER_ID_PATTERN } from './user-id';
 import { UsersService } from './users.service';
 
 /** The one format the photo route serves (task.md: photos are stored as WebP). */
@@ -31,9 +32,9 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
  * Reading user data (1.4).
  *
  * The order of checks is the point of this controller:
- * 1. `AccessCheckGuard`: a valid access token of an `active` user, or 401.
- * 2. `RbacGuard`: the base pair `users@read`, or 403 `permission_denied`.
- * 3. `ParseUserIdPipe`: the `userId` format, or 400.
+ * 1. `ParamFormatGuard`: the `userId` format, or 400.
+ * 2. `AccessCheckGuard`: a valid access token of an `active` user, or 401.
+ * 3. `RbacGuard`: the base pair `users@read`, or 403 `permission_denied`.
  * 4. Own id, or `users@read_any`, or 403 `ownership_denied`.
  * 5. Only now the database lookup: 404 or 200.
  *
@@ -41,6 +42,7 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
  * same 403 for an existing id and a made-up one and can't probe who exists.
  */
 @Controller('users')
+@ParamFormat({ userId: USER_ID_PATTERN })
 export class UsersController {
   private readonly publicApiBaseUrl: string;
 
@@ -57,7 +59,7 @@ export class UsersController {
   @RequirePermission('users', 'read')
   async findOne(
     @ActorUserId() actorUserId: string,
-    @Param('userId', ParseUserIdPipe) userId: string,
+    @Param('userId') userId: string,
   ): Promise<UserProfileResponse> {
     await this.assertCanRead(actorUserId, userId, 'UsersController.findOne');
 
@@ -86,7 +88,7 @@ export class UsersController {
   @RequirePermission('users', 'read')
   async findPhoto(
     @ActorUserId() actorUserId: string,
-    @Param('userId', ParseUserIdPipe) userId: string,
+    @Param('userId') userId: string,
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<StreamableFile> {
     await this.assertCanRead(actorUserId, userId, 'UsersController.findPhoto');

@@ -14,6 +14,8 @@ import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import { UserProfileSource } from './dto/user-profile.dto';
+import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
+import { USER_ID_PATTERN } from './user-id';
 import { UserStatus } from './user.types';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -50,6 +52,12 @@ describe('UsersController', () => {
       { read } as unknown as StorageAdapter,
       { get: () => BASE_URL } as unknown as ConfigService,
     );
+  });
+
+  it('declares the userId format for every route, checked before auth', () => {
+    expect(Reflect.getMetadata(PARAM_FORMAT_KEY, UsersController)).toEqual({
+      userId: USER_ID_PATTERN,
+    });
   });
 
   it('requires users@read on the route', () => {
