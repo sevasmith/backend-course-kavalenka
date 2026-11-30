@@ -2,8 +2,10 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { StorageModule } from '@/core/storage/storage.module';
+import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { User } from './user.entity';
+import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
@@ -14,9 +16,11 @@ import { UsersService } from './users.service';
     RbacModule,
     // The photo route reads objects through the `StorageAdapter`.
     StorageModule,
+    // The shared counter storage for the per-user read limits.
+    ThrottlerModule,
   ],
   controllers: [UsersController],
-  providers: [UsersService],
+  providers: [UsersService, UsersReadThrottleGuard],
   exports: [UsersService],
 })
 export class UsersModule {}

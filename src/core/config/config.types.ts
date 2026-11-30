@@ -30,6 +30,12 @@ export interface Config {
   THROTTLE_REGISTRATION_LIMIT?: number;
   THROTTLE_LOGIN_TTL?: number;
   THROTTLE_LOGIN_LIMIT?: number;
+  /** Window of the per-user read limits on `GET /users/{userId}[/photo]`, ms. */
+  THROTTLE_USERS_READ_TTL?: number;
+  /** Reads of one's own profile and photo per window (theory 1.4: 120). */
+  THROTTLE_USERS_READ_SELF_LIMIT?: number;
+  /** Reads of someone else's profile and photo per window (theory 1.4: 60). */
+  THROTTLE_USERS_READ_FOREIGN_LIMIT?: number;
 
   /**
    * Registration options

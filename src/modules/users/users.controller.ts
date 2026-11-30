@@ -23,6 +23,7 @@ import {
   UserProfileResponse,
 } from './dto/user-profile.dto';
 import { USER_ID_PATTERN } from './user-id';
+import { UsersReadThrottle } from './users-read-throttle.guard';
 import { UsersService } from './users.service';
 
 /** The one format the photo route serves (task.md: photos are stored as WebP). */
@@ -35,10 +36,12 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
  * 1. `ParamFormatGuard`: the `userId` format, or 400.
  * 2. `AccessCheckGuard`: a valid access token of an `active` user, or 401.
  * 3. `RbacGuard`: the base pair `users@read`, or 403 `permission_denied`.
- * 4. Own id, or `users@read_any`, or 403 `ownership_denied`.
- * 5. Only now the database lookup: 404 or 200.
+ * 4. `UsersReadThrottleGuard`: the per-user limit (120/min own data,
+ *    60/min someone else's), or 429 `rate_limit_exceeded`.
+ * 5. Own id, or `users@read_any`, or 403 `ownership_denied`.
+ * 6. Only now the database lookup: 404 or 200.
  *
- * Steps 1–4 never touch the target user, so a caller without rights gets the
+ * Steps 1–5 never touch the target user, so a caller without rights gets the
  * same 403 for an existing id and a made-up one and can't probe who exists.
  */
 @Controller('users')
@@ -57,6 +60,7 @@ export class UsersController {
 
   @Get(':userId')
   @RequirePermission('users', 'read')
+  @UsersReadThrottle()
   async findOne(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -86,6 +90,7 @@ export class UsersController {
    */
   @Get(':userId/photo')
   @RequirePermission('users', 'read')
+  @UsersReadThrottle()
   async findPhoto(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,

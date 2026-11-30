@@ -172,6 +172,22 @@ export const configValidationSchema = Joi.object<Config>({
   // task.md: no more than 30 login requests per minute from one IP.
   THROTTLE_LOGIN_TTL: Joi.number().optional().default(60000),
   THROTTLE_LOGIN_LIMIT: Joi.number().optional().default(30),
+  // 1.4: reading a user's profile and photo, per user per minute.
+  THROTTLE_USERS_READ_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60000),
+  THROTTLE_USERS_READ_SELF_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(120),
+  THROTTLE_USERS_READ_FOREIGN_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60),
 
   /**
    * Registration options

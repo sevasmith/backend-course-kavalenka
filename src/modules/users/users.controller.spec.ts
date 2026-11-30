@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
   StreamableFile,
 } from '@nestjs/common';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import type { FastifyReply } from 'fastify';
 import { Readable } from 'node:stream';
 
@@ -17,6 +18,7 @@ import { UserProfileSource } from './dto/user-profile.dto';
 import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
 import { USER_ID_PATTERN } from './user-id';
 import { UserStatus } from './user.types';
+import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
@@ -59,6 +61,18 @@ describe('UsersController', () => {
       userId: USER_ID_PATTERN,
     });
   });
+
+  it.each(['findOne', 'findPhoto'] as const)(
+    '%s uses the per-user read limit instead of the global per-IP one',
+    (handler) => {
+      const method = UsersController.prototype[handler];
+      expect(Reflect.getMetadata(GUARDS_METADATA, method)).toEqual([
+        UsersReadThrottleGuard,
+      ]);
+      // `@SkipThrottle()` turns off the `default` (global) throttler.
+      expect(Reflect.getMetadata('THROTTLER:SKIPdefault', method)).toBe(true);
+    },
+  );
 
   it('requires users@read on the route', () => {
     expect(

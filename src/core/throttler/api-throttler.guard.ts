@@ -30,14 +30,20 @@ export class ApiThrottlerGuard extends ThrottlerGuard {
       `Rate limit exceeded, route=${context.getClass().name}.${context.getHandler().name}, ` +
         `limit=${detail.limit}/${detail.ttl}ms`,
     );
-    return Promise.reject(
-      new HttpException(
-        apiError(ErrorCode.RATE_LIMIT_EXCEEDED, RATE_LIMIT_MESSAGE, {
-          // Seconds; at least 1, so a client never retries at once.
-          retryAfterSeconds: Math.max(1, Math.ceil(detail.timeToBlockExpire)),
-        }),
-        HttpStatus.TOO_MANY_REQUESTS,
-      ),
-    );
+    return Promise.reject(rateLimitExceeded(detail.timeToBlockExpire));
   }
+}
+
+/**
+ * The one 429 of the API, shared by every limit so they all look the same.
+ * `timeToBlockExpire` is in seconds, as the throttler storage reports it.
+ */
+export function rateLimitExceeded(timeToBlockExpire: number): HttpException {
+  return new HttpException(
+    apiError(ErrorCode.RATE_LIMIT_EXCEEDED, RATE_LIMIT_MESSAGE, {
+      // At least 1, so a client never retries at once.
+      retryAfterSeconds: Math.max(1, Math.ceil(timeToBlockExpire)),
+    }),
+    HttpStatus.TOO_MANY_REQUESTS,
+  );
 }
