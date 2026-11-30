@@ -4,6 +4,9 @@ export type EmailConfirmationMethod = 'otp' | 'magic_link';
 /** The `SameSite` value of the auth cookies (1.2, "Cookies, CORS, and CSRF"). */
 export type AuthCookieSameSite = 'strict' | 'none';
 
+/** Which StorageAdapter keeps files (task.md, "File storage layer"). */
+export type StorageDriver = 'local' | 's3';
+
 export interface Config {
   PORT: number;
   NODE_ENV: 'development' | 'production' | 'test';
@@ -80,6 +83,31 @@ export interface Config {
    * skipped and retried on the next start.
    */
   RBAC_BOOTSTRAP_ADMIN_USER_ID?: string;
+
+  /**
+   * Public API options (1.4)
+   */
+  /**
+   * The address clients use to reach this API, without a trailing slash.
+   * `photoUrl` = this + `/users/{id}/photo`. HTTPS; HTTP only outside
+   * production.
+   */
+  PUBLIC_API_BASE_URL: string;
+
+  /**
+   * File storage options (StorageAdapter)
+   */
+  /** `local` (development and test stands only) or `s3` (production). */
+  STORAGE_DRIVER: StorageDriver;
+  /** Folder for the `local` driver. Required when the driver is `local`. */
+  STORAGE_LOCAL_DIR?: string;
+  /** Custom S3 endpoint, e.g. MinIO. Omit for AWS S3. */
+  STORAGE_S3_ENDPOINT?: string;
+  /** The rest are required when the driver is `s3`. */
+  STORAGE_S3_REGION?: string;
+  STORAGE_S3_BUCKET?: string;
+  STORAGE_S3_ACCESS_KEY_ID?: string;
+  STORAGE_S3_SECRET_ACCESS_KEY?: string;
 
   /**
    * SMTP options
