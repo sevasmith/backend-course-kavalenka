@@ -4,7 +4,11 @@ import { Module } from '@nestjs/common';
 import { ConfigService } from '@/core/config/config.service';
 import { LocalStorageAdapter } from './local-storage.adapter';
 import { S3StorageAdapter } from './s3-storage.adapter';
-import { S3_TIMEOUT_MS, STORAGE_ADAPTER } from './storage.types';
+import {
+  S3_MAX_ATTEMPTS,
+  S3_TIMEOUT_MS,
+  STORAGE_ADAPTER,
+} from './storage.types';
 import type { StorageAdapter } from './storage.types';
 
 /**
@@ -17,8 +21,22 @@ export function createStorageAdapter(config: ConfigService): StorageAdapter {
     return new LocalStorageAdapter(requireSetting(config, 'STORAGE_LOCAL_DIR'));
   }
 
+  return new S3StorageAdapter(
+    createS3Client(config),
+    requireSetting(config, 'STORAGE_S3_BUCKET'),
+  );
+}
+
+/**
+ * The S3 client for the `s3` driver. `timeoutMs` is a parameter only so a
+ * test can prove the timeout works without waiting seconds.
+ */
+export function createS3Client(
+  config: ConfigService,
+  timeoutMs = S3_TIMEOUT_MS,
+): S3Client {
   const endpoint = config.get('STORAGE_S3_ENDPOINT');
-  const client = new S3Client({
+  return new S3Client({
     region: requireSetting(config, 'STORAGE_S3_REGION'),
     endpoint,
     // MinIO and most self-hosted services serve `host/bucket/key`, not
@@ -28,16 +46,15 @@ export function createStorageAdapter(config: ConfigService): StorageAdapter {
       accessKeyId: requireSetting(config, 'STORAGE_S3_ACCESS_KEY_ID'),
       secretAccessKey: requireSetting(config, 'STORAGE_S3_SECRET_ACCESS_KEY'),
     },
+    maxAttempts: S3_MAX_ATTEMPTS,
     requestHandler: {
-      connectionTimeout: S3_TIMEOUT_MS,
-      requestTimeout: S3_TIMEOUT_MS,
+      connectionTimeout: timeoutMs,
+      requestTimeout: timeoutMs,
+      // Without this, an expired `requestTimeout` only logs a warning and
+      // the request keeps waiting forever.
+      throwOnRequestTimeout: true,
     },
   });
-
-  return new S3StorageAdapter(
-    client,
-    requireSetting(config, 'STORAGE_S3_BUCKET'),
-  );
 }
 
 type StorageSetting =

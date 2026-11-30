@@ -9,8 +9,16 @@ export const STORAGE_ADAPTER = Symbol('STORAGE_ADAPTER');
 /**
  * The S3 client waits for a slow server with no limit by default. Fail fast
  * instead, so the API can answer 503 while the client is still waiting.
+ * Applies to connecting and to waiting for the response headers.
  */
 export const S3_TIMEOUT_MS = 5000;
+
+/**
+ * Tries per S3 call, the first one included. The SDK default is 3, which
+ * with the timeout above keeps a user waiting 15 s before a 503. One retry
+ * still rides out a single dropped connection; worst case is about 10 s.
+ */
+export const S3_MAX_ATTEMPTS = 2;
 
 /**
  * The result of `StorageAdapter.read()` (1.4, "The Photo Storage Boundary").
