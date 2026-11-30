@@ -7,6 +7,7 @@ import {
   Res,
   StreamableFile,
 } from '@nestjs/common';
+import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -22,6 +23,11 @@ import {
   UserProfileResponse,
 } from './dto/user-profile.dto';
 import { USER_ID_PATTERN } from './user-id';
+import {
+  ApiUserPhotoResponses,
+  ApiUserProfileErrors,
+  ApiUsersRead,
+} from './users-api-docs';
 import { UsersReadUnavailableError } from './users-read-audit';
 import { UsersReadAudit } from './users-read-audit.interceptor';
 import { UsersReadThrottle } from './users-read-throttle.guard';
@@ -49,6 +55,7 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
  * as `users.read`; the guards log their own refusals.
  */
 @Controller('users')
+@ApiUsersRead()
 @ParamFormat({ userId: USER_ID_PATTERN })
 export class UsersController {
   private readonly publicApiBaseUrl: string;
@@ -66,6 +73,14 @@ export class UsersController {
   @RequirePermission('users', 'read')
   @UsersReadThrottle()
   @UsersReadAudit('profile')
+  @ApiOperation({
+    summary: "Get a user's profile",
+    description:
+      "Own profile with `users@read`; someone else's also needs " +
+      '`users@read_any`. Returns only the safe profile fields.',
+  })
+  @ApiOkResponse({ type: UserProfileResponse })
+  @ApiUserProfileErrors()
   async findOne(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -97,6 +112,13 @@ export class UsersController {
   @RequirePermission('users', 'read')
   @UsersReadThrottle()
   @UsersReadAudit('photo')
+  @ApiOperation({
+    summary: "Get a user's photo",
+    description:
+      'Same rights as the profile. Streams the WebP; the storage address ' +
+      'is never exposed.',
+  })
+  @ApiUserPhotoResponses()
   async findPhoto(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
