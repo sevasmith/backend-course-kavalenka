@@ -14,6 +14,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import { TokenService } from '../src/modules/auth/token.service';
+import type { UserProfileResponse } from '../src/modules/users/dto/user-profile.dto';
 import { createTestApp } from './create-test-app';
 import { createTestDatabase, dropTestDatabase } from './test-database';
 
@@ -121,6 +122,9 @@ describe('Users read (e2e)', () => {
   const readPhoto = (actorId: string, targetId: string) =>
     http().get(`/users/${targetId}/photo`).set('Cookie', cookieOf(actorId));
 
+  /** Supertest types the body as `any`. */
+  const profileOf = (res: request.Response) => res.body as UserProfileResponse;
+
   const expectError = (res: request.Response, status: number, code: string) => {
     expect(res.status).toBe(status);
     expect(res.body).toMatchObject({ statusCode: status, code });
@@ -142,7 +146,7 @@ describe('Users read (e2e)', () => {
     it('returns the own profile with exactly the safe fields', async () => {
       const res = await readProfile(bobId, bobId).expect(200);
 
-      expect(Object.keys(res.body).sort()).toEqual(PROFILE_FIELDS);
+      expect(Object.keys(profileOf(res)).sort()).toEqual(PROFILE_FIELDS);
       expect(res.body).toMatchObject({
         id: bobId,
         displayName: 'Bob Builder',
@@ -150,7 +154,7 @@ describe('Users read (e2e)', () => {
         status: 'active',
       });
       // RFC 3339 in UTC.
-      expect(res.body.createdAt).toMatch(
+      expect(profileOf(res).createdAt).toMatch(
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
       );
       expect(JSON.stringify(res.body)).not.toMatch(/password|hash|photo_?key/i);
@@ -231,8 +235,8 @@ describe('Users read (e2e)', () => {
 
         const res = await readProfile(adminId, targetId).expect(200);
 
-        expect(res.body.status).toBe(status);
-        expect(res.body.photoUrl).toBe(
+        expect(profileOf(res).status).toBe(status);
+        expect(profileOf(res).photoUrl).toBe(
           hasUrl ? `${BASE_URL}/users/${targetId}/photo` : null,
         );
       });
@@ -398,7 +402,9 @@ describe('Users read (e2e)', () => {
       const res = await readProfile(daveId, daveId);
 
       expectError(res, 429, 'rate_limit_exceeded');
-      expect(res.body.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(
+        (res.body as { retryAfterSeconds: number }).retryAfterSeconds,
+      ).toBeGreaterThanOrEqual(1);
     });
 
     it("allows 60 reads of someone else's data a minute, then 429", async () => {
