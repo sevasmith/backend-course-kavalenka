@@ -12,7 +12,7 @@ import {
 
 import { setupCors } from '../src/core/http/cors';
 import { MailService } from '../src/core/mail/mail.service';
-import { generateRequestId } from '../src/core/logging/request-context';
+import { createFastifyOptions } from '../src/core/http/fastify-options';
 
 /**
  * Stands in for the SMTP mailer: keeps the last secret sent to each address,
@@ -96,8 +96,8 @@ export async function createTestApp(
     .compile();
 
   const app = moduleFixture.createNestApplication<NestFastifyApplication>(
-    // The same request ids as in main.ts.
-    new FastifyAdapter({ genReqId: generateRequestId }),
+    // The same request ids and router limits as in main.ts.
+    new FastifyAdapter(createFastifyOptions()),
     { logger: false },
   );
   // The same pipe as in main.ts.
