@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
@@ -94,6 +94,62 @@ describe('UsersService', () => {
 
     expect(repository.update).toHaveBeenCalledWith('user-id', {
       status: UserStatus.ACTIVE,
+    });
+  });
+
+  describe('1.4 reads by id', () => {
+    const id = '0b6f1c2e-6c1a-4d0e-9d3a-2f1e5b7a9c10';
+
+    it('reads only the safe profile columns', async () => {
+      await service.findProfileById(id);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { id },
+        select: {
+          id: true,
+          email: true,
+          displayName: true,
+          photoKey: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+    });
+
+    it('reads only id, status and photo key for the photo', async () => {
+      await service.findPhotoRefById(id);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { id },
+        select: { id: true, status: true, photoKey: true },
+      });
+    });
+
+    it.each([
+      ['profile', (value: string) => service.findProfileById(value)],
+      ['photo', (value: string) => service.findPhotoRefById(value)],
+    ])(
+      'returns null for a non-UUID id without a query (%s)',
+      async (_name, read) => {
+        await expect(read('abc')).resolves.toBeNull();
+
+        expect(repository.findOne).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['profile', (value: string) => service.findProfileById(value)],
+      ['photo', (value: string) => service.findPhotoRefById(value)],
+    ])('turns a database failure into 503 (%s)', async (_name, read) => {
+      repository.findOne.mockRejectedValue(new Error('connection lost'));
+
+      const error: unknown = await read(id).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ServiceUnavailableException);
+      expect((error as ServiceUnavailableException).getResponse()).toEqual(
+        expect.objectContaining({ code: 'service_unavailable' }),
+      );
     });
   });
 });
