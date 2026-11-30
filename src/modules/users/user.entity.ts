@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -8,6 +9,19 @@ import {
 
 import { UserStatus } from './user.types';
 
+/**
+ * `display_name` is trimmed and NFC-normalized by the app on write (1.5);
+ * the database only guards the final shape: 1-80 code points
+ * (`char_length` counts code points) and no C0/C1 control characters.
+ * U+0000 needs no rule: Postgres `text` cannot store it at all.
+ *
+ * `photo_key` is an opaque storage key, never a URL. The public
+ * `photoUrl` is built from config, so it is not stored here.
+ */
+@Check(
+  'CHK_users_display_name',
+  `"display_name" IS NULL OR (char_length("display_name") BETWEEN 1 AND 80 AND "display_name" !~ '[\\u0001-\\u001f\\u007f-\\u009f]')`,
+)
 @Entity('users')
 export class User {
   @PrimaryGeneratedColumn('uuid')
@@ -18,6 +32,12 @@ export class User {
 
   @Column({ name: 'password_hash', type: 'text' })
   passwordHash: string;
+
+  @Column({ name: 'display_name', type: 'text', nullable: true })
+  displayName: string | null;
+
+  @Column({ name: 'photo_key', type: 'text', nullable: true, unique: true })
+  photoKey: string | null;
 
   @Column({
     type: 'enum',
