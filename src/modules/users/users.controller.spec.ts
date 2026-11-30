@@ -131,6 +131,18 @@ describe('UsersController', () => {
     expect(result).not.toHaveProperty('photoKey');
   });
 
+  it.each([[UserStatus.DELETING], [UserStatus.DELETED]])(
+    'still returns the profile of a %s user, without photoUrl',
+    async (status) => {
+      findProfileById.mockResolvedValue({ ...profile, status });
+
+      const result = await controller.findOne(ALICE, BOB);
+
+      expect(result.status).toBe(status);
+      expect(result.photoUrl).toBeNull();
+    },
+  );
+
   it('runs the ownership check before the lookup', async () => {
     await controller.findOne(ALICE, BOB);
 
