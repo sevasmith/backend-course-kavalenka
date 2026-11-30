@@ -4,7 +4,10 @@ import {
   ServiceUnavailableException,
   StreamableFile,
 } from '@nestjs/common';
-import { GUARDS_METADATA } from '@nestjs/common/constants';
+import {
+  GUARDS_METADATA,
+  INTERCEPTORS_METADATA,
+} from '@nestjs/common/constants';
 import type { FastifyReply } from 'fastify';
 import { Readable } from 'node:stream';
 
@@ -18,6 +21,11 @@ import { UserProfileSource } from './dto/user-profile.dto';
 import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
 import { USER_ID_PATTERN } from './user-id';
 import { UserStatus } from './user.types';
+import {
+  USERS_READ_OPERATION_KEY,
+  UsersReadUnavailableError,
+} from './users-read-audit';
+import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -73,6 +81,19 @@ describe('UsersController', () => {
       expect(Reflect.getMetadata('THROTTLER:SKIPdefault', method)).toBe(true);
     },
   );
+
+  it.each([
+    ['findOne', 'profile'],
+    ['findPhoto', 'photo'],
+  ] as const)('%s is audited as the %s operation', (handler, operation) => {
+    const method = UsersController.prototype[handler];
+    expect(Reflect.getMetadata(USERS_READ_OPERATION_KEY, method)).toBe(
+      operation,
+    );
+    expect(Reflect.getMetadata(INTERCEPTORS_METADATA, method)).toEqual([
+      UsersReadAuditInterceptor,
+    ]);
+  });
 
   it('requires users@read on the route', () => {
     expect(
@@ -261,9 +282,12 @@ describe('UsersController', () => {
       },
     );
 
-    it.each([['unavailable'], ['not_found']])(
+    it.each([
+      ['unavailable', 'storage'],
+      ['not_found', 'photo_object_missing'],
+    ])(
       'answers 503 without photo headers when storage returns %s',
-      async (status) => {
+      async (status, reason) => {
         read.mockResolvedValue({ status });
 
         const error = await findPhoto().catch((e: unknown) => e);
@@ -275,6 +299,8 @@ describe('UsersController', () => {
             'User photo is temporarily unavailable',
           ),
         );
+        // The same 503 for the client; the audit line tells them apart.
+        expect((error as UsersReadUnavailableError).reason).toBe(reason);
         expect(headers).toEqual({});
       },
     );

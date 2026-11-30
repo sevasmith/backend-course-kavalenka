@@ -2,23 +2,43 @@ import {
   applyDecorators,
   CanActivate,
   ExecutionContext,
+  HttpStatus,
   Inject,
   Injectable,
-  Logger,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { SkipThrottle, ThrottlerStorage } from '@nestjs/throttler';
+import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { rateLimitExceeded } from '@/core/throttler/api-throttler.guard';
 import type { AuthenticatedRequest } from '@/modules/rbac/rbac.guard';
+import {
+  elapsedMs,
+  USERS_READ_OPERATION_KEY,
+  UsersReadAuditLogger,
+  UsersReadOperation,
+} from './users-read-audit';
 
 /** The throttler name, also the prefix of its keys in the shared storage. */
 export const USERS_READ_THROTTLER = 'users_read';
 
 /** Whose data the caller reads: decides which of the two limits applies. */
 export type ReadScope = 'self' | 'foreign';
+
+/**
+ * Self or foreign from the raw `userId` parameter, without reading the target
+ * user (no lookup before the checks). Shared with the audit interceptor, so
+ * the limit and the log always agree.
+ */
+export function readScope(
+  actorUserId: string,
+  userId: string | undefined,
+): ReadScope {
+  return userId === actorUserId ? 'self' : 'foreign';
+}
 
 type UsersReadRequest = AuthenticatedRequest & {
   params?: Record<string, string | undefined>;
@@ -46,13 +66,14 @@ type UsersReadRequest = AuthenticatedRequest & {
  */
 @Injectable()
 export class UsersReadThrottleGuard implements CanActivate {
-  private readonly logger = new Logger(UsersReadThrottleGuard.name);
   private readonly ttl: number;
   private readonly limits: Record<ReadScope, number>;
 
   constructor(
     @Inject(ThrottlerStorage) private readonly storage: ThrottlerStorage,
     config: ConfigService,
+    private readonly reflector: Reflector,
+    private readonly audit: UsersReadAuditLogger,
   ) {
     this.ttl = Number(config.get('THROTTLE_USERS_READ_TTL'));
     this.limits = {
@@ -70,8 +91,7 @@ export class UsersReadThrottleGuard implements CanActivate {
       throw new UnauthorizedException();
     }
 
-    const scope: ReadScope =
-      request.params?.userId === actorUserId ? 'self' : 'foreign';
+    const scope = readScope(actorUserId, request.params?.userId);
     const limit = this.limits[scope];
 
     const { isBlocked, timeToBlockExpire } = await this.storage.increment(
@@ -84,11 +104,23 @@ export class UsersReadThrottleGuard implements CanActivate {
     );
 
     if (isBlocked) {
-      // The route and the scope only; the full audit record is task 11.
-      this.logger.warn(
-        `Rate limit exceeded, route=${context.getClass().name}.${context.getHandler().name}, ` +
-          `scope=${scope}, limit=${limit}/${this.ttl}ms`,
+      // No `targetUserId`: the actor was not admitted to the target yet
+      // (the ownership check comes after this guard).
+      const operation = this.reflector.get<UsersReadOperation | undefined>(
+        USERS_READ_OPERATION_KEY,
+        context.getHandler(),
       );
+      if (operation) {
+        this.audit.record({
+          operation,
+          scope,
+          actorUserId,
+          result: HttpStatus.TOO_MANY_REQUESTS,
+          durationMs: elapsedMs(
+            context.switchToHttp().getResponse<FastifyReply>(),
+          ),
+        });
+      }
       throw rateLimitExceeded(timeToBlockExpire);
     }
 

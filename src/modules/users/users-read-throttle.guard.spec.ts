@@ -2,12 +2,16 @@ import {
   ExecutionContext,
   HttpException,
   HttpStatus,
-  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { ThrottlerStorage } from '@nestjs/throttler';
 
 import { ConfigService } from '@/core/config/config.service';
+import {
+  USERS_READ_OPERATION_KEY,
+  UsersReadAuditLogger,
+} from './users-read-audit';
 import {
   USERS_READ_THROTTLER,
   UsersReadThrottleGuard,
@@ -25,7 +29,10 @@ describe('UsersReadThrottleGuard', () => {
 
   let increment: jest.Mock;
   let guard: UsersReadThrottleGuard;
-  let warn: jest.SpyInstance;
+  let record: jest.Mock;
+
+  function findOne() {}
+  Reflect.defineMetadata(USERS_READ_OPERATION_KEY, 'profile', findOne);
 
   const contextFor = (
     user: { id: string } | undefined,
@@ -34,25 +41,24 @@ describe('UsersReadThrottleGuard', () => {
     ({
       switchToHttp: () => ({
         getRequest: () => ({ user, params: { userId } }),
+        getResponse: () => ({ elapsedTime: 4.6 }),
       }),
       getClass: () => ({ name: 'UsersController' }),
-      getHandler: () => ({ name: 'findOne' }),
+      getHandler: () => findOne,
     }) as unknown as ExecutionContext;
 
   beforeEach(() => {
     increment = jest
       .fn()
       .mockResolvedValue({ isBlocked: false, timeToBlockExpire: 0 });
+    record = jest.fn();
     guard = new UsersReadThrottleGuard(
       { increment } as unknown as ThrottlerStorage,
       { get: (key: string) => settings[key] } as unknown as ConfigService,
+      new Reflector(),
+      { record } as unknown as UsersReadAuditLogger,
     );
-    warn = jest
-      .spyOn(Logger.prototype, 'warn')
-      .mockImplementation(() => undefined);
   });
-
-  afterEach(() => warn.mockRestore());
 
   it('counts own reads per actor under the self limit', async () => {
     await expect(
@@ -109,16 +115,27 @@ describe('UsersReadThrottleGuard', () => {
     });
   });
 
-  it('logs the route, scope and limit, not who called', async () => {
+  it('audits a 429 with the scope and duration, but no target', async () => {
     increment.mockResolvedValue({ isBlocked: true, timeToBlockExpire: 1 });
 
     await guard
-      .canActivate(contextFor({ id: ALICE }, ALICE))
+      .canActivate(contextFor({ id: ALICE }, BOB))
       .catch(() => undefined);
 
-    expect(warn).toHaveBeenCalledWith(
-      'Rate limit exceeded, route=UsersController.findOne, scope=self, limit=120/60000ms',
-    );
+    // Not admitted yet (the ownership check comes later): no targetUserId.
+    expect(record).toHaveBeenCalledWith({
+      operation: 'profile',
+      scope: 'foreign',
+      actorUserId: ALICE,
+      result: 429,
+      durationMs: 5,
+    });
+  });
+
+  it('audits nothing while under the limit', async () => {
+    await guard.canActivate(contextFor({ id: ALICE }, BOB));
+
+    expect(record).not.toHaveBeenCalled();
   });
 
   it('refuses without an authenticated user and counts nothing', async () => {

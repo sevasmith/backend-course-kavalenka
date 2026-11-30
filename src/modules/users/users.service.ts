@@ -1,17 +1,12 @@
-import {
-  ConflictException,
-  Injectable,
-  Logger,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { User } from './user.entity';
 import { Repository } from 'typeorm';
 import { isUniqueViolation } from '@/core/database/pg-errors';
-import { apiError, ErrorCode } from '@/core/http/api-error';
 import { CreateUserData, UserStatus } from './user.types';
 import { UserProfileSource } from './dto/user-profile.dto';
+import { UsersReadUnavailableError } from './users-read-audit';
 
 /** What the photo route needs to decide: no email, name or timestamps. */
 export type UserPhotoRef = Pick<User, 'id' | 'status' | 'photoKey'>;
@@ -122,11 +117,9 @@ export class UsersService {
       this.logger.error(
         `User ${operation} read failed, reason=database: ${(error as Error).name}`,
       );
-      throw new ServiceUnavailableException(
-        apiError(
-          ErrorCode.SERVICE_UNAVAILABLE,
-          'User data is temporarily unavailable',
-        ),
+      throw new UsersReadUnavailableError(
+        'database',
+        'User data is temporarily unavailable',
       );
     }
   }

@@ -5,7 +5,6 @@ import {
   NotFoundException,
   Param,
   Res,
-  ServiceUnavailableException,
   StreamableFile,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
@@ -23,6 +22,8 @@ import {
   UserProfileResponse,
 } from './dto/user-profile.dto';
 import { USER_ID_PATTERN } from './user-id';
+import { UsersReadUnavailableError } from './users-read-audit';
+import { UsersReadAudit } from './users-read-audit.interceptor';
 import { UsersReadThrottle } from './users-read-throttle.guard';
 import { UsersService } from './users.service';
 
@@ -43,6 +44,9 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
  *
  * Steps 1–5 never touch the target user, so a caller without rights gets the
  * same 403 for an existing id and a made-up one and can't probe who exists.
+ *
+ * Audit (theory 1.4 §1.5): `@UsersReadAudit()` logs the outcome of steps 5–6
+ * as `users.read`; the guards log their own refusals.
  */
 @Controller('users')
 @ParamFormat({ userId: USER_ID_PATTERN })
@@ -61,6 +65,7 @@ export class UsersController {
   @Get(':userId')
   @RequirePermission('users', 'read')
   @UsersReadThrottle()
+  @UsersReadAudit('profile')
   async findOne(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -91,6 +96,7 @@ export class UsersController {
   @Get(':userId/photo')
   @RequirePermission('users', 'read')
   @UsersReadThrottle()
+  @UsersReadAudit('photo')
   async findPhoto(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -105,12 +111,12 @@ export class UsersController {
 
     const result = await this.storage.read(user.photoKey);
     if (result.status !== 'found') {
-      // `not_found` here means the DB and storage disagree (task 11 logs it).
-      throw new ServiceUnavailableException(
-        apiError(
-          ErrorCode.SERVICE_UNAVAILABLE,
-          'User photo is temporarily unavailable',
-        ),
+      // `not_found` here means the DB has a key but storage has no object:
+      // the row and the object disagree. Same 503 for the client; the audit
+      // line tells it apart from an outage.
+      throw new UsersReadUnavailableError(
+        result.status === 'not_found' ? 'photo_object_missing' : 'storage',
+        'User photo is temporarily unavailable',
       );
     }
 

@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 import { User } from './user.entity';
+import { UsersReadUnavailableError } from './users-read-audit';
 import { UsersService } from './users.service';
 import { UserStatus } from './user.types';
 
@@ -150,6 +151,8 @@ describe('UsersService', () => {
       expect((error as ServiceUnavailableException).getResponse()).toEqual(
         expect.objectContaining({ code: 'service_unavailable' }),
       );
+      // The audit line says which dependency failed.
+      expect((error as UsersReadUnavailableError).reason).toBe('database');
     });
   });
 });

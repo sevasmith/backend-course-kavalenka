@@ -5,6 +5,8 @@ import { StorageModule } from '@/core/storage/storage.module';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { User } from './user.entity';
+import { UsersReadAuditLogger } from './users-read-audit';
+import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -20,7 +22,12 @@ import { UsersService } from './users.service';
     ThrottlerModule,
   ],
   controllers: [UsersController],
-  providers: [UsersService, UsersReadThrottleGuard],
+  providers: [
+    UsersService,
+    UsersReadThrottleGuard,
+    UsersReadAuditLogger,
+    UsersReadAuditInterceptor,
+  ],
   exports: [UsersService],
 })
 export class UsersModule {}
