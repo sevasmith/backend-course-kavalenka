@@ -1,6 +1,18 @@
 import type { Readable } from 'node:stream';
 
 /**
+ * DI token of the active `StorageAdapter`. Callers inject the interface and
+ * never know whether `local-storage` or `s3-storage` is behind it.
+ */
+export const STORAGE_ADAPTER = Symbol('STORAGE_ADAPTER');
+
+/**
+ * The S3 client waits for a slow server with no limit by default. Fail fast
+ * instead, so the API can answer 503 while the client is still waiting.
+ */
+export const S3_TIMEOUT_MS = 5000;
+
+/**
  * The result of `StorageAdapter.read()` (1.4, "The Photo Storage Boundary").
  *
  * - `found`: the object exists; `stream` yields its bytes. The caller must
