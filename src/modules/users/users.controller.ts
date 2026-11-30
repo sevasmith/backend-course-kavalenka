@@ -1,15 +1,31 @@
-import { Controller, Get, NotFoundException, Param } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Inject,
+  NotFoundException,
+  Param,
+  Res,
+  ServiceUnavailableException,
+  StreamableFile,
+} from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
+import type { StorageAdapter } from '@/core/storage/storage.types';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
 import {
+  hasServablePhoto,
   toUserProfileResponse,
   UserProfileResponse,
 } from './dto/user-profile.dto';
 import { ParseUserIdPipe } from './parse-user-id.pipe';
 import { UsersService } from './users.service';
+
+/** The one format the photo route serves (task.md: photos are stored as WebP). */
+const PHOTO_CONTENT_TYPE = 'image/webp';
 
 /**
  * Reading user data (1.4).
@@ -31,6 +47,7 @@ export class UsersController {
   constructor(
     private readonly usersService: UsersService,
     private readonly ownership: RbacOwnershipService,
+    @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     configService: ConfigService,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
@@ -42,22 +59,81 @@ export class UsersController {
     @ActorUserId() actorUserId: string,
     @Param('userId', ParseUserIdPipe) userId: string,
   ): Promise<UserProfileResponse> {
-    await this.ownership.assertOwnerOrAny({
-      actorUserId,
-      ownerId: userId,
-      permission: 'users',
-      anyAction: 'read_any',
-      operation: 'UsersController.findOne',
-    });
+    await this.assertCanRead(actorUserId, userId, 'UsersController.findOne');
 
     // A DB failure is already a 503 inside the service.
     const user = await this.usersService.findProfileById(userId);
     if (!user) {
-      throw new NotFoundException(
-        apiError(ErrorCode.NOT_FOUND, 'User not found'),
-      );
+      throw userNotFound();
     }
 
     return toUserProfileResponse(user, this.publicApiBaseUrl);
   }
+
+  /**
+   * The photo bytes, streamed from storage through the API: the client never
+   * sees a storage address. Same checks as the profile, then:
+   * - no user, no key, or `deleting` / `deleted` → 404 without touching
+   *   storage (the same rule as `photoUrl: null`);
+   * - storage down, or no object under a key the DB has → 503: both are the
+   *   server's problem, not the client's.
+   *
+   * The photo headers are set on the reply only on success. Not `@Header()`:
+   * Nest sets those before the handler runs, so a 404 or 503 JSON body would
+   * go out as `image/webp`.
+   */
+  @Get(':userId/photo')
+  @RequirePermission('users', 'read')
+  async findPhoto(
+    @ActorUserId() actorUserId: string,
+    @Param('userId', ParseUserIdPipe) userId: string,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<StreamableFile> {
+    await this.assertCanRead(actorUserId, userId, 'UsersController.findPhoto');
+
+    const user = await this.usersService.findPhotoRefById(userId);
+    if (!user || !hasServablePhoto(user)) {
+      throw userNotFound();
+    }
+
+    const result = await this.storage.read(user.photoKey);
+    if (result.status !== 'found') {
+      // `not_found` here means the DB and storage disagree (task 11 logs it).
+      throw new ServiceUnavailableException(
+        apiError(
+          ErrorCode.SERVICE_UNAVAILABLE,
+          'User photo is temporarily unavailable',
+        ),
+      );
+    }
+
+    reply
+      .header('Content-Type', PHOTO_CONTENT_TYPE)
+      // The browser must not guess another type (e.g. HTML) from the bytes.
+      .header('X-Content-Type-Options', 'nosniff')
+      // Only the user's own browser may cache it, and only briefly: access
+      // can be revoked and the photo can change.
+      .header('Cache-Control', 'private, max-age=300');
+
+    return new StreamableFile(result.stream);
+  }
+
+  /** Own id, or someone else's with `users@read_any`; before any lookup. */
+  private assertCanRead(
+    actorUserId: string,
+    userId: string,
+    operation: string,
+  ): Promise<void> {
+    return this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'read_any',
+      operation,
+    });
+  }
+}
+
+function userNotFound(): NotFoundException {
+  return new NotFoundException(apiError(ErrorCode.NOT_FOUND, 'User not found'));
 }

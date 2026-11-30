@@ -81,11 +81,22 @@ export function toUserProfileResponse(
   };
 }
 
+/**
+ * Whether the user has a photo that may be served. The one rule behind both
+ * `photoUrl` and the photo route, so the profile never links to a photo that
+ * the route would answer with 404.
+ */
+export function hasServablePhoto<
+  T extends Pick<UserProfileSource, 'photoKey' | 'status'>,
+>(user: T): user is T & { photoKey: string } {
+  return Boolean(user.photoKey) && !STATUSES_WITHOUT_PHOTO.has(user.status);
+}
+
 function buildPhotoUrl(
   user: Pick<UserProfileSource, 'id' | 'photoKey' | 'status'>,
   publicApiBaseUrl: string,
 ): string | null {
-  if (!user.photoKey || STATUSES_WITHOUT_PHOTO.has(user.status)) {
+  if (!hasServablePhoto(user)) {
     return null;
   }
   return `${publicApiBaseUrl}/users/${encodeURIComponent(user.id)}/photo`;

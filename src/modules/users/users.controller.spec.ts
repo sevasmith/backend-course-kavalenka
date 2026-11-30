@@ -2,13 +2,17 @@ import {
   ForbiddenException,
   NotFoundException,
   ServiceUnavailableException,
+  StreamableFile,
 } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
+import { Readable } from 'node:stream';
 
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
+import type { StorageAdapter } from '@/core/storage/storage.types';
 import { UserProfileSource } from './dto/user-profile.dto';
 import { UserStatus } from './user.types';
 import { UsersController } from './users.controller';
@@ -21,6 +25,8 @@ describe('UsersController', () => {
 
   let assertOwnerOrAny: jest.Mock;
   let findProfileById: jest.Mock;
+  let findPhotoRefById: jest.Mock;
+  let read: jest.Mock;
   let controller: UsersController;
 
   const profile: UserProfileSource = {
@@ -36,9 +42,12 @@ describe('UsersController', () => {
   beforeEach(() => {
     assertOwnerOrAny = jest.fn().mockResolvedValue(undefined);
     findProfileById = jest.fn().mockResolvedValue(profile);
+    findPhotoRefById = jest.fn();
+    read = jest.fn();
     controller = new UsersController(
-      { findProfileById } as unknown as UsersService,
+      { findProfileById, findPhotoRefById } as unknown as UsersService,
       { assertOwnerOrAny } as unknown as RbacOwnershipService,
+      { read } as unknown as StorageAdapter,
       { get: () => BASE_URL } as unknown as ConfigService,
     );
   });
@@ -122,5 +131,138 @@ describe('UsersController', () => {
     findProfileById.mockRejectedValue(outage);
 
     await expect(controller.findOne(ALICE, BOB)).rejects.toBe(outage);
+  });
+
+  describe('findPhoto', () => {
+    const KEY = 'photos/bob.webp';
+    let headers: Record<string, string>;
+    let reply: FastifyReply;
+
+    const photoRef = (status: UserStatus, photoKey: string | null = KEY) => ({
+      id: BOB,
+      status,
+      photoKey,
+    });
+
+    const findPhoto = () => controller.findPhoto(ALICE, BOB, reply);
+
+    beforeEach(() => {
+      headers = {};
+      reply = {
+        header: jest.fn(function (
+          this: FastifyReply,
+          name: string,
+          value: string,
+        ) {
+          headers[name] = value;
+          return this;
+        }),
+      } as unknown as FastifyReply;
+      findPhotoRefById.mockResolvedValue(photoRef(UserStatus.ACTIVE));
+      read.mockResolvedValue({
+        status: 'found',
+        stream: Readable.from([Buffer.from('webp-bytes')]),
+      });
+    });
+
+    it('requires users@read on the route', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSION_KEY,
+          Reflect.get(UsersController.prototype, 'findPhoto') as object,
+        ),
+      ).toEqual({ permission: 'users', action: 'read' });
+    });
+
+    it('streams the object by the stored key with the photo headers', async () => {
+      const result = await findPhoto();
+
+      expect(read).toHaveBeenCalledWith(KEY);
+      expect(result).toBeInstanceOf(StreamableFile);
+      expect(headers).toEqual({
+        'Content-Type': 'image/webp',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=300',
+      });
+    });
+
+    it('checks ownership with users@read_any before the lookup', async () => {
+      await findPhoto();
+
+      expect(assertOwnerOrAny).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorUserId: ALICE,
+          ownerId: BOB,
+          anyAction: 'read_any',
+          operation: 'UsersController.findPhoto',
+        }),
+      );
+      expect(assertOwnerOrAny.mock.invocationCallOrder[0]).toBeLessThan(
+        findPhotoRefById.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('touches neither the DB nor storage when ownership is denied', async () => {
+      assertOwnerOrAny.mockRejectedValue(
+        new ForbiddenException(apiError(ErrorCode.OWNERSHIP_DENIED, 'x')),
+      );
+
+      await expect(findPhoto()).rejects.toThrow(ForbiddenException);
+      expect(findPhotoRefById).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['there is no such user', null],
+      ['there is no photo key', photoRef(UserStatus.ACTIVE, null)],
+      ['the user is deleting', photoRef(UserStatus.DELETING)],
+      ['the user is deleted', photoRef(UserStatus.DELETED)],
+    ])('answers 404 without touching storage when %s', async (_name, ref) => {
+      findPhotoRefById.mockResolvedValue(ref);
+
+      const error = await findPhoto().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(NotFoundException);
+      expect((error as NotFoundException).getResponse()).toEqual(
+        apiError(ErrorCode.NOT_FOUND, 'User not found'),
+      );
+      expect(read).not.toHaveBeenCalled();
+      expect(headers).toEqual({});
+    });
+
+    it.each([[UserStatus.PENDING], [UserStatus.BLOCKED]])(
+      'serves the photo of a %s user',
+      async (status) => {
+        findPhotoRefById.mockResolvedValue(photoRef(status));
+
+        await expect(findPhoto()).resolves.toBeInstanceOf(StreamableFile);
+      },
+    );
+
+    it.each([['unavailable'], ['not_found']])(
+      'answers 503 without photo headers when storage returns %s',
+      async (status) => {
+        read.mockResolvedValue({ status });
+
+        const error = await findPhoto().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect((error as ServiceUnavailableException).getResponse()).toEqual(
+          apiError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            'User photo is temporarily unavailable',
+          ),
+        );
+        expect(headers).toEqual({});
+      },
+    );
+
+    it('passes a database 503 through without touching storage', async () => {
+      const outage = new ServiceUnavailableException();
+      findPhotoRefById.mockRejectedValue(outage);
+
+      await expect(findPhoto()).rejects.toBe(outage);
+      expect(read).not.toHaveBeenCalled();
+    });
   });
 });
