@@ -1,0 +1,164 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Readable } from 'node:stream';
+
+import { LocalStorageAdapter } from './local-storage.adapter';
+
+const readAll = async (stream: Readable): Promise<Buffer> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+};
+
+describe('LocalStorageAdapter', () => {
+  let tmp: string;
+  let root: string;
+  let adapter: LocalStorageAdapter;
+
+  beforeEach(async () => {
+    // `root` sits inside `tmp`, so a file next to it is "outside the root".
+    tmp = await mkdtemp(path.join(os.tmpdir(), 'local-storage-'));
+    root = path.join(tmp, 'root');
+    await mkdir(root);
+    adapter = new LocalStorageAdapter(root);
+  });
+
+  afterEach(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  describe('read', () => {
+    it('streams the bytes of an existing object', async () => {
+      const bytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x00, 0xff]);
+      await writeFile(path.join(root, 'photo.webp'), bytes);
+
+      const result = await adapter.read('photo.webp');
+
+      expect(result.status).toBe('found');
+      if (result.status === 'found') {
+        expect(await readAll(result.stream)).toEqual(bytes);
+      }
+    });
+
+    it('reads a key with a folder prefix', async () => {
+      await mkdir(path.join(root, 'avatars'));
+      await writeFile(path.join(root, 'avatars', 'a.webp'), 'x');
+
+      const result = await adapter.read('avatars/a.webp');
+
+      expect(result.status).toBe('found');
+      if (result.status === 'found') {
+        result.stream.destroy();
+      }
+    });
+
+    it('returns not_found for a missing object', async () => {
+      expect(await adapter.read('missing.webp')).toEqual({
+        status: 'not_found',
+      });
+    });
+
+    it('returns not_found when a key part is a file, not a folder', async () => {
+      await writeFile(path.join(root, 'file'), 'x');
+
+      expect(await adapter.read('file/photo.webp')).toEqual({
+        status: 'not_found',
+      });
+    });
+
+    it('returns not_found for a folder', async () => {
+      await mkdir(path.join(root, 'avatars'));
+
+      expect(await adapter.read('avatars')).toEqual({ status: 'not_found' });
+    });
+
+    it.each([
+      ['a parent path', '../secret.txt'],
+      ['a nested parent path', 'avatars/../../secret.txt'],
+      ['an absolute path', '/etc/passwd'],
+      ['the root itself', '.'],
+      ['an empty key', ''],
+      ['a NUL byte', 'photo\0.webp'],
+    ])('never reads outside the root: %s', async (_case, key) => {
+      await writeFile(path.join(tmp, 'secret.txt'), 'secret');
+
+      expect(await adapter.read(key)).toEqual({ status: 'not_found' });
+    });
+
+    it('does not escape into a sibling folder with the same prefix', async () => {
+      // `<tmp>/root-other` starts with the string `<tmp>/root`.
+      await mkdir(path.join(tmp, 'root-other'));
+      await writeFile(path.join(tmp, 'root-other', 'x.webp'), 'x');
+
+      expect(await adapter.read('../root-other/x.webp')).toEqual({
+        status: 'not_found',
+      });
+    });
+
+    it('returns unavailable when the root folder is missing', async () => {
+      const broken = new LocalStorageAdapter(path.join(tmp, 'no-such-dir'));
+
+      expect(await broken.read('photo.webp')).toEqual({
+        status: 'unavailable',
+      });
+    });
+
+    it('returns unavailable when the file cannot be opened', async () => {
+      const file = path.join(root, 'locked.webp');
+      await writeFile(file, 'x', { mode: 0o000 });
+
+      const result = await adapter.read('locked.webp');
+
+      // Root ignores file permissions, so this check is meaningless there.
+      if (process.getuid?.() !== 0) {
+        expect(result).toEqual({ status: 'unavailable' });
+      }
+    });
+  });
+
+  describe('delete', () => {
+    it('deletes an existing object', async () => {
+      await writeFile(path.join(root, 'photo.webp'), 'x');
+
+      expect(await adapter.delete('photo.webp')).toEqual({ status: 'found' });
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('returns not_found for a missing object', async () => {
+      expect(await adapter.delete('missing.webp')).toEqual({
+        status: 'not_found',
+      });
+    });
+
+    it('is safe to repeat', async () => {
+      await writeFile(path.join(root, 'photo.webp'), 'x');
+
+      await adapter.delete('photo.webp');
+
+      expect(await adapter.delete('photo.webp')).toEqual({
+        status: 'not_found',
+      });
+    });
+
+    it('never deletes outside the root', async () => {
+      const secret = path.join(tmp, 'secret.txt');
+      await writeFile(secret, 'secret');
+
+      expect(await adapter.delete('../secret.txt')).toEqual({
+        status: 'not_found',
+      });
+      expect(await readdir(tmp)).toContain('secret.txt');
+    });
+
+    it('returns unavailable when the root folder is missing', async () => {
+      const broken = new LocalStorageAdapter(path.join(tmp, 'no-such-dir'));
+
+      expect(await broken.delete('photo.webp')).toEqual({
+        status: 'unavailable',
+      });
+    });
+  });
+});

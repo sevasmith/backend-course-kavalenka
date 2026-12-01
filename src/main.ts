@@ -15,7 +15,7 @@ import { AppModule } from './core/app/app.module';
 import { ConfigService } from '@/core/config/config.service';
 import { setupCors } from '@/core/http/cors';
 import { setupOpenApi } from '@/core/http/openapi';
-import { generateRequestId } from '@/core/logging/request-context';
+import { createFastifyOptions } from '@/core/http/fastify-options';
 import { RequestIdLogger } from '@/core/logging/request-id.logger';
 
 async function bootstrap() {
@@ -23,7 +23,7 @@ async function bootstrap() {
 
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ genReqId: generateRequestId }),
+    new FastifyAdapter(createFastifyOptions()),
     // Startup lines wait until the logger below is set, so they use it too.
     { bufferLogs: true },
   );

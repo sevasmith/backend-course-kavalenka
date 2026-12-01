@@ -7,6 +7,7 @@ import { HealthModule } from '@/core/health/health.module';
 import { RequestContextModule } from '@/core/logging/request-context';
 import { AllExceptionsFilter } from '@/core/http/all-exceptions.filter';
 import { CsrfGuard } from '@/core/http/csrf.guard';
+import { ParamFormatGuard } from '@/core/http/param-format.guard';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
 
 /**
@@ -40,13 +41,16 @@ import { RbacGuard } from '@/modules/rbac/rbac.guard';
      * The security chain. Global guards run in the order they are
      * registered, and all of them are listed here, in one module, so the
      * order is explicit and doesn't depend on module import order:
+     * 0. the format of path parameters (1.4: `userId` is checked first);
      * 1. who is calling (the access cookie and an `active` user);
      * 2. whether a state change may come from this origin (CSRF);
      * 3. what they may do (RBAC).
      * `useExisting` reuses the instance each module provides with its own
      * dependencies. `CsrfGuard` needs only the global `ConfigService`, so
-     * this module creates it with `useClass`.
+     * this module creates it with `useClass`, like `ParamFormatGuard`, which
+     * needs only `Reflector`.
      */
+    { provide: APP_GUARD, useClass: ParamFormatGuard },
     { provide: APP_GUARD, useExisting: AccessCheckGuard },
     { provide: APP_GUARD, useClass: CsrfGuard },
     { provide: APP_GUARD, useExisting: RbacGuard },

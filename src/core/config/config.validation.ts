@@ -70,6 +70,54 @@ function isExactOrigin(value: string): boolean {
 }
 
 /**
+ * The public address of this API, e.g. `https://api.example.com` or
+ * `https://example.com/api`. `photoUrl` is built from it (1.4), so it must
+ * be an absolute URL with no query, fragment or credentials. A trailing
+ * slash is removed so `${base}/users/{id}/photo` never has `//`.
+ *
+ * HTTPS is required (1.4). HTTP is accepted only outside production,
+ * because local development usually runs on `http://localhost`; see the
+ * open question in `docs/plans/1.4_viewing_user_data.md`.
+ */
+const publicApiBaseUrl = () =>
+  Joi.string()
+    .required()
+    .custom((value: string, helpers) => {
+      let url: URL;
+      try {
+        url = new URL(value);
+      } catch {
+        return helpers.error('string.baseUrl');
+      }
+      if (url.search || url.hash || url.username || url.password) {
+        return helpers.error('string.baseUrl');
+      }
+      // `ancestors[0]` is the whole env object being validated.
+      const [env] = helpers.state.ancestors as Partial<Config>[];
+      const httpAllowed = env.NODE_ENV !== 'production';
+      if (
+        url.protocol !== 'https:' &&
+        !(httpAllowed && url.protocol === 'http:')
+      ) {
+        return helpers.error('string.httpsOnly');
+      }
+      return value.replace(/\/+$/, '');
+    })
+    .messages({
+      'string.baseUrl':
+        '{{#label}} must be an absolute URL without query, fragment or credentials',
+      'string.httpsOnly': '{{#label}} must use https',
+    });
+
+/** A setting required only by the S3 storage driver. */
+const s3Setting = (schema: Joi.StringSchema) =>
+  schema.when('STORAGE_DRIVER', {
+    is: 's3',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  });
+
+/**
  * Keys that must never share a value (1.2: "a shared key for access, refresh,
  * and the email challenge is forbidden"). With one key, a token signed for
  * one purpose would verify for another, e.g. a refresh token passing the
@@ -124,6 +172,22 @@ export const configValidationSchema = Joi.object<Config>({
   // task.md: no more than 30 login requests per minute from one IP.
   THROTTLE_LOGIN_TTL: Joi.number().optional().default(60000),
   THROTTLE_LOGIN_LIMIT: Joi.number().optional().default(30),
+  // 1.4: reading a user's profile and photo, per user per minute.
+  THROTTLE_USERS_READ_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60000),
+  THROTTLE_USERS_READ_SELF_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(120),
+  THROTTLE_USERS_READ_FOREIGN_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60),
 
   /**
    * Registration options
@@ -175,6 +239,41 @@ export const configValidationSchema = Joi.object<Config>({
    * RBAC options
    */
   RBAC_BOOTSTRAP_ADMIN_USER_ID: Joi.string().uuid().optional(),
+
+  /**
+   * Public API address (1.4): the base of `photoUrl`
+   */
+  PUBLIC_API_BASE_URL: publicApiBaseUrl(),
+
+  /**
+   * File storage (StorageAdapter). No default: the app must not silently
+   * fall back to the local disk. `local` is for development and test
+   * stands only (task.md), so production must use `s3`.
+   */
+  STORAGE_DRIVER: Joi.string()
+    .valid('local', 's3')
+    .required()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.invalid('local').messages({
+        // Removing `local` leaves `s3` as the only allowed value, so Joi
+        // reports `any.only`.
+        'any.only': '{{#label}} must be s3 in production',
+      }),
+    }),
+  STORAGE_LOCAL_DIR: Joi.string().when('STORAGE_DRIVER', {
+    is: 'local',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  // Omitted for AWS S3; set for MinIO or another S3-compatible service.
+  STORAGE_S3_ENDPOINT: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .optional(),
+  STORAGE_S3_REGION: s3Setting(Joi.string()),
+  STORAGE_S3_BUCKET: s3Setting(Joi.string()),
+  STORAGE_S3_ACCESS_KEY_ID: s3Setting(Joi.string()),
+  STORAGE_S3_SECRET_ACCESS_KEY: s3Setting(Joi.string()),
 
   /**
    * SMTP options

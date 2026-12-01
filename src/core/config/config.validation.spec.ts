@@ -6,7 +6,7 @@ import { configValidationSchema } from './config.validation';
  * `validate()` types `value` as `any` when there is an error; checking the
  * error first narrows it to `Config`.
  */
-const parse = (env: Record<string, string>): Config => {
+const parse = (env: Record<string, string | undefined>): Config => {
   const result = configValidationSchema.validate(env);
   if (result.error) {
     throw result.error;
@@ -34,6 +34,19 @@ describe('configValidationSchema', () => {
     POSTGRES_USER: 'postgres',
     POSTGRES_PASSWORD: 'postgres',
     POSTGRES_DB: 'app',
+    PUBLIC_API_BASE_URL: 'https://api.example.test',
+    STORAGE_DRIVER: 'local',
+    STORAGE_LOCAL_DIR: './storage',
+  };
+
+  const s3Env = {
+    ...validEnv,
+    STORAGE_DRIVER: 's3',
+    STORAGE_LOCAL_DIR: undefined,
+    STORAGE_S3_REGION: 'us-east-1',
+    STORAGE_S3_BUCKET: 'avatars',
+    STORAGE_S3_ACCESS_KEY_ID: 'access-key',
+    STORAGE_S3_SECRET_ACCESS_KEY: 'secret-key',
   };
 
   describe('RBAC_BOOTSTRAP_ADMIN_USER_ID', () => {
@@ -274,6 +287,154 @@ describe('configValidationSchema', () => {
       });
 
       expect(error).toBeDefined();
+    });
+  });
+
+  describe('PUBLIC_API_BASE_URL', () => {
+    it('is required', () => {
+      const env: Record<string, string> = { ...validEnv };
+      delete env.PUBLIC_API_BASE_URL;
+
+      const { error } = configValidationSchema.validate(env);
+
+      expect(error?.message).toContain('PUBLIC_API_BASE_URL');
+    });
+
+    it.each([
+      ['https://api.example.test', 'https://api.example.test'],
+      ['https://api.example.test/', 'https://api.example.test'],
+      ['https://example.test/api/', 'https://example.test/api'],
+    ])('accepts %p as %p', (input, expected) => {
+      const value = parse({ ...validEnv, PUBLIC_API_BASE_URL: input });
+
+      expect(value.PUBLIC_API_BASE_URL).toBe(expected);
+    });
+
+    it.each([
+      'api.example.test',
+      'ftp://api.example.test',
+      'https://api.example.test?x=1',
+      'https://api.example.test#top',
+      'https://user:pass@api.example.test',
+      '',
+    ])('rejects %p', (url) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        PUBLIC_API_BASE_URL: url,
+      });
+
+      expect(error?.message).toContain('PUBLIC_API_BASE_URL');
+    });
+
+    it.each(['development', 'test'])('accepts http in %s', (env) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        NODE_ENV: env,
+        PUBLIC_API_BASE_URL: 'http://localhost:3007',
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it('rejects http in production', () => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        NODE_ENV: 'production',
+        PUBLIC_API_BASE_URL: 'http://api.example.test',
+      });
+
+      expect(error?.message).toBe('"PUBLIC_API_BASE_URL" must use https');
+    });
+  });
+
+  describe('storage', () => {
+    it('is required', () => {
+      const env: Record<string, string> = { ...validEnv };
+      delete env.STORAGE_DRIVER;
+
+      const { error } = configValidationSchema.validate(env);
+
+      expect(error?.message).toContain('STORAGE_DRIVER');
+    });
+
+    it.each(['disk', 'S3', ''])('rejects the driver %p', (driver) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        STORAGE_DRIVER: driver,
+      });
+
+      expect(error?.message).toContain('STORAGE_DRIVER');
+    });
+
+    it('requires STORAGE_LOCAL_DIR for local', () => {
+      const env: Record<string, string> = { ...validEnv };
+      delete env.STORAGE_LOCAL_DIR;
+
+      const { error } = configValidationSchema.validate(env);
+
+      expect(error?.message).toContain('STORAGE_LOCAL_DIR');
+    });
+
+    it('does not need S3 settings for local', () => {
+      const { error } = configValidationSchema.validate(validEnv);
+
+      expect(error).toBeUndefined();
+    });
+
+    it('accepts s3 without an endpoint (AWS)', () => {
+      const { error } = configValidationSchema.validate(s3Env);
+
+      expect(error).toBeUndefined();
+    });
+
+    it('accepts s3 with a MinIO endpoint', () => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        STORAGE_S3_ENDPOINT: 'http://localhost:9000',
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it('rejects an endpoint that is not a URL', () => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        STORAGE_S3_ENDPOINT: 'localhost:9000',
+      });
+
+      expect(error?.message).toContain('STORAGE_S3_ENDPOINT');
+    });
+
+    it.each([
+      'STORAGE_S3_REGION',
+      'STORAGE_S3_BUCKET',
+      'STORAGE_S3_ACCESS_KEY_ID',
+      'STORAGE_S3_SECRET_ACCESS_KEY',
+    ] as const)('requires %s for s3', (key) => {
+      const env: Record<string, string | undefined> = { ...s3Env };
+      delete env[key];
+
+      const { error } = configValidationSchema.validate(env);
+
+      expect(error?.message).toContain(key);
+    });
+
+    it('rejects local in production', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        NODE_ENV: 'production',
+      });
+
+      expect(error?.message).toBe('"STORAGE_DRIVER" must be s3 in production');
+    });
+
+    it('accepts s3 in production', () => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        NODE_ENV: 'production',
+      });
+
+      expect(error).toBeUndefined();
     });
   });
 });

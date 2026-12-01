@@ -1,0 +1,328 @@
+import {
+  ForbiddenException,
+  NotFoundException,
+  ServiceUnavailableException,
+  StreamableFile,
+} from '@nestjs/common';
+import {
+  GUARDS_METADATA,
+  INTERCEPTORS_METADATA,
+} from '@nestjs/common/constants';
+import type { FastifyReply } from 'fastify';
+import { Readable } from 'node:stream';
+
+import { ConfigService } from '@/core/config/config.service';
+import { apiError, ErrorCode } from '@/core/http/api-error';
+import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
+import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
+import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
+import type { StorageAdapter } from '@/core/storage/storage.types';
+import { UserProfileSource } from './dto/user-profile.dto';
+import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
+import { USER_ID_PATTERN } from './user-id';
+import { UserStatus } from './user.types';
+import {
+  USERS_READ_OPERATION_KEY,
+  UsersReadUnavailableError,
+} from './users-read-audit';
+import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
+import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { UsersController } from './users.controller';
+import { UsersService } from './users.service';
+
+describe('UsersController', () => {
+  const BASE_URL = 'https://api.example.test';
+  const ALICE = '0b6f3c1e-7d2a-4c5b-9e8f-1a2b3c4d5e6f';
+  const BOB = '1c7a4d2f-8e3b-4d6c-af90-2b3c4d5e6f70';
+
+  let assertOwnerOrAny: jest.Mock;
+  let findProfileById: jest.Mock;
+  let findPhotoRefById: jest.Mock;
+  let read: jest.Mock;
+  let controller: UsersController;
+
+  const profile: UserProfileSource = {
+    id: BOB,
+    email: 'bob@example.test',
+    displayName: 'Bob',
+    photoKey: 'photos/bob.webp',
+    status: UserStatus.ACTIVE,
+    createdAt: new Date('2026-01-01T12:00:00Z'),
+    updatedAt: new Date('2026-01-02T12:00:00Z'),
+  };
+
+  beforeEach(() => {
+    assertOwnerOrAny = jest.fn().mockResolvedValue(undefined);
+    findProfileById = jest.fn().mockResolvedValue(profile);
+    findPhotoRefById = jest.fn();
+    read = jest.fn();
+    controller = new UsersController(
+      { findProfileById, findPhotoRefById } as unknown as UsersService,
+      { assertOwnerOrAny } as unknown as RbacOwnershipService,
+      { read } as unknown as StorageAdapter,
+      { get: () => BASE_URL } as unknown as ConfigService,
+    );
+  });
+
+  it('declares the userId format for every route, checked before auth', () => {
+    expect(Reflect.getMetadata(PARAM_FORMAT_KEY, UsersController)).toEqual({
+      userId: USER_ID_PATTERN,
+    });
+  });
+
+  it.each(['findOne', 'findPhoto'] as const)(
+    '%s uses the per-user read limit instead of the global per-IP one',
+    (handler) => {
+      const method = UsersController.prototype[handler];
+      expect(Reflect.getMetadata(GUARDS_METADATA, method)).toEqual([
+        UsersReadThrottleGuard,
+      ]);
+      // `@SkipThrottle()` turns off the `default` (global) throttler.
+      expect(Reflect.getMetadata('THROTTLER:SKIPdefault', method)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['findOne', 'profile'],
+    ['findPhoto', 'photo'],
+  ] as const)('%s is audited as the %s operation', (handler, operation) => {
+    const method = UsersController.prototype[handler];
+    expect(Reflect.getMetadata(USERS_READ_OPERATION_KEY, method)).toBe(
+      operation,
+    );
+    expect(Reflect.getMetadata(INTERCEPTORS_METADATA, method)).toEqual([
+      UsersReadAuditInterceptor,
+    ]);
+  });
+
+  it('requires users@read on the route', () => {
+    expect(
+      Reflect.getMetadata(
+        REQUIRED_PERMISSION_KEY,
+        Reflect.get(UsersController.prototype, 'findOne') as object,
+      ),
+    ).toEqual({ permission: 'users', action: 'read' });
+  });
+
+  it('checks ownership with users@read_any, actor and target as given', async () => {
+    await controller.findOne(ALICE, BOB);
+
+    expect(assertOwnerOrAny).toHaveBeenCalledWith({
+      actorUserId: ALICE,
+      ownerId: BOB,
+      permission: 'users',
+      anyAction: 'read_any',
+      operation: 'UsersController.findOne',
+    });
+  });
+
+  it('returns the safe profile, without photoKey', async () => {
+    const result = await controller.findOne(ALICE, BOB);
+
+    expect(result).toEqual({
+      id: BOB,
+      email: 'bob@example.test',
+      displayName: 'Bob',
+      photoUrl: `${BASE_URL}/users/${BOB}/photo`,
+      status: UserStatus.ACTIVE,
+      createdAt: '2026-01-01T12:00:00.000Z',
+      updatedAt: '2026-01-02T12:00:00.000Z',
+    });
+    expect(result).not.toHaveProperty('photoKey');
+  });
+
+  it.each([[UserStatus.DELETING], [UserStatus.DELETED]])(
+    'still returns the profile of a %s user, without photoUrl',
+    async (status) => {
+      findProfileById.mockResolvedValue({ ...profile, status });
+
+      const result = await controller.findOne(ALICE, BOB);
+
+      expect(result.status).toBe(status);
+      expect(result.photoUrl).toBeNull();
+    },
+  );
+
+  it('runs the ownership check before the lookup', async () => {
+    await controller.findOne(ALICE, BOB);
+
+    expect(assertOwnerOrAny.mock.invocationCallOrder[0]).toBeLessThan(
+      findProfileById.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('never looks up the target when ownership is denied', async () => {
+    assertOwnerOrAny.mockRejectedValue(
+      new ForbiddenException(apiError(ErrorCode.OWNERSHIP_DENIED, 'x')),
+    );
+
+    await expect(controller.findOne(ALICE, BOB)).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(findProfileById).not.toHaveBeenCalled();
+  });
+
+  it('passes an RBAC outage through and never looks up the target', async () => {
+    const outage = new RbacPolicyUnavailableError('rbac_snapshot');
+    assertOwnerOrAny.mockRejectedValue(outage);
+
+    await expect(controller.findOne(ALICE, BOB)).rejects.toBe(outage);
+    expect(findProfileById).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 not_found when there is no such user', async () => {
+    findProfileById.mockResolvedValue(null);
+
+    const error = await controller.findOne(ALICE, BOB).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect((error as NotFoundException).getResponse()).toEqual(
+      apiError(ErrorCode.NOT_FOUND, 'User not found'),
+    );
+  });
+
+  it('passes a database 503 through', async () => {
+    const outage = new ServiceUnavailableException();
+    findProfileById.mockRejectedValue(outage);
+
+    await expect(controller.findOne(ALICE, BOB)).rejects.toBe(outage);
+  });
+
+  describe('findPhoto', () => {
+    const KEY = 'photos/bob.webp';
+    let headers: Record<string, string>;
+    let reply: FastifyReply;
+
+    const photoRef = (status: UserStatus, photoKey: string | null = KEY) => ({
+      id: BOB,
+      status,
+      photoKey,
+    });
+
+    const findPhoto = () => controller.findPhoto(ALICE, BOB, reply);
+
+    beforeEach(() => {
+      headers = {};
+      reply = {
+        header: jest.fn(function (
+          this: FastifyReply,
+          name: string,
+          value: string,
+        ) {
+          headers[name] = value;
+          return this;
+        }),
+      } as unknown as FastifyReply;
+      findPhotoRefById.mockResolvedValue(photoRef(UserStatus.ACTIVE));
+      read.mockResolvedValue({
+        status: 'found',
+        stream: Readable.from([Buffer.from('webp-bytes')]),
+      });
+    });
+
+    it('requires users@read on the route', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSION_KEY,
+          Reflect.get(UsersController.prototype, 'findPhoto') as object,
+        ),
+      ).toEqual({ permission: 'users', action: 'read' });
+    });
+
+    it('streams the object by the stored key with the photo headers', async () => {
+      const result = await findPhoto();
+
+      expect(read).toHaveBeenCalledWith(KEY);
+      expect(result).toBeInstanceOf(StreamableFile);
+      expect(headers).toEqual({
+        'Content-Type': 'image/webp',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=300',
+      });
+    });
+
+    it('checks ownership with users@read_any before the lookup', async () => {
+      await findPhoto();
+
+      expect(assertOwnerOrAny).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorUserId: ALICE,
+          ownerId: BOB,
+          anyAction: 'read_any',
+          operation: 'UsersController.findPhoto',
+        }),
+      );
+      expect(assertOwnerOrAny.mock.invocationCallOrder[0]).toBeLessThan(
+        findPhotoRefById.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('touches neither the DB nor storage when ownership is denied', async () => {
+      assertOwnerOrAny.mockRejectedValue(
+        new ForbiddenException(apiError(ErrorCode.OWNERSHIP_DENIED, 'x')),
+      );
+
+      await expect(findPhoto()).rejects.toThrow(ForbiddenException);
+      expect(findPhotoRefById).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['there is no such user', null],
+      ['there is no photo key', photoRef(UserStatus.ACTIVE, null)],
+      ['the user is deleting', photoRef(UserStatus.DELETING)],
+      ['the user is deleted', photoRef(UserStatus.DELETED)],
+    ])('answers 404 without touching storage when %s', async (_name, ref) => {
+      findPhotoRefById.mockResolvedValue(ref);
+
+      const error = await findPhoto().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(NotFoundException);
+      expect((error as NotFoundException).getResponse()).toEqual(
+        apiError(ErrorCode.NOT_FOUND, 'User not found'),
+      );
+      expect(read).not.toHaveBeenCalled();
+      expect(headers).toEqual({});
+    });
+
+    it.each([[UserStatus.PENDING], [UserStatus.BLOCKED]])(
+      'serves the photo of a %s user',
+      async (status) => {
+        findPhotoRefById.mockResolvedValue(photoRef(status));
+
+        await expect(findPhoto()).resolves.toBeInstanceOf(StreamableFile);
+      },
+    );
+
+    it.each([
+      ['unavailable', 'storage'],
+      ['not_found', 'photo_object_missing'],
+    ])(
+      'answers 503 without photo headers when storage returns %s',
+      async (status, reason) => {
+        read.mockResolvedValue({ status });
+
+        const error = await findPhoto().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect((error as ServiceUnavailableException).getResponse()).toEqual(
+          apiError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            'User photo is temporarily unavailable',
+          ),
+        );
+        // The same 503 for the client; the audit line tells them apart.
+        expect((error as UsersReadUnavailableError).reason).toBe(reason);
+        expect(headers).toEqual({});
+      },
+    );
+
+    it('passes a database 503 through without touching storage', async () => {
+      const outage = new ServiceUnavailableException();
+      findPhotoRefById.mockRejectedValue(outage);
+
+      await expect(findPhoto()).rejects.toBe(outage);
+      expect(read).not.toHaveBeenCalled();
+    });
+  });
+});
