@@ -36,6 +36,14 @@ export interface Config {
   THROTTLE_USERS_READ_SELF_LIMIT?: number;
   /** Reads of someone else's profile and photo per window (theory 1.4: 60). */
   THROTTLE_USERS_READ_FOREIGN_LIMIT?: number;
+  /** Window of the per-user limit on PATCH and photo changes, ms. */
+  THROTTLE_USERS_WRITE_TTL?: number;
+  /** Changing requests per window (theory 1.5: 30 per hour). */
+  THROTTLE_USERS_WRITE_LIMIT?: number;
+  /** Window of the per-user limit on email-change emails, ms. */
+  THROTTLE_EMAIL_CHANGE_TTL?: number;
+  /** Email-change emails (start + resend) per window (theory 1.5: 5 per hour). */
+  THROTTLE_EMAIL_CHANGE_LIMIT?: number;
 
   /**
    * Registration options
@@ -79,6 +87,16 @@ export interface Config {
    * or a same-site frontend; `none` only for a frontend on another site.
    */
   AUTH_COOKIE_SAME_SITE: AuthCookieSameSite;
+
+  /**
+   * Email change options (1.5)
+   */
+  /** The single method the server uses for new email-change challenges. */
+  EMAIL_CHANGE_METHOD: EmailConfirmationMethod;
+  /** HMAC-SHA256 key for email-change codes and link secrets. At least 32 bytes. */
+  EMAIL_CHANGE_HMAC_KEY: string;
+  /** Page the email-change magic link opens; the token goes after `#`. */
+  EMAIL_CHANGE_CONFIRM_URL?: string;
 
   /**
    * RBAC options

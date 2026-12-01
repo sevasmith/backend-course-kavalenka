@@ -24,6 +24,7 @@ describe('configValidationSchema', () => {
     JWT_REFRESH_SECRET: 'r'.repeat(32),
     LOGIN_CHALLENGE_HMAC_KEY: 'l'.repeat(32),
     AUDIT_LOG_HMAC_KEY: 'g'.repeat(32),
+    EMAIL_CHANGE_HMAC_KEY: 'e'.repeat(32),
     JWT_ISSUER: 'test-issuer',
     JWT_AUDIENCE: 'test-audience',
     SMTP_HOST: 'localhost',
@@ -82,6 +83,7 @@ describe('configValidationSchema', () => {
       'LOGIN_CHALLENGE_HMAC_KEY',
       'REGISTRATION_CHALLENGE_HMAC_KEY',
       'AUDIT_LOG_HMAC_KEY',
+      'EMAIL_CHANGE_HMAC_KEY',
     ] as const;
 
     it.each(keys)('%s is required', (key) => {
@@ -138,6 +140,9 @@ describe('configValidationSchema', () => {
       ['JWT_REFRESH_SECRET', 'LOGIN_CHALLENGE_HMAC_KEY'],
       ['LOGIN_CHALLENGE_HMAC_KEY', 'REGISTRATION_CHALLENGE_HMAC_KEY'],
       ['LOGIN_CHALLENGE_HMAC_KEY', 'AUDIT_LOG_HMAC_KEY'],
+      ['JWT_ACCESS_SECRET', 'EMAIL_CHANGE_HMAC_KEY'],
+      ['LOGIN_CHALLENGE_HMAC_KEY', 'EMAIL_CHANGE_HMAC_KEY'],
+      ['REGISTRATION_CHALLENGE_HMAC_KEY', 'EMAIL_CHANGE_HMAC_KEY'],
     ])('rejects %s equal to %s', (first, second) => {
       const shared = 's'.repeat(32);
 
@@ -210,6 +215,77 @@ describe('configValidationSchema', () => {
       });
 
       expect(error).toBeUndefined();
+    });
+  });
+
+  describe('email change', () => {
+    it('uses the otp method by default', () => {
+      expect(parse(validEnv).EMAIL_CHANGE_METHOD).toBe('otp');
+    });
+
+    it.each(['sms', 'OTP', ''])('rejects the method %p', (method) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        EMAIL_CHANGE_METHOD: method,
+      });
+
+      expect(error?.message).toContain('EMAIL_CHANGE_METHOD');
+    });
+
+    it('requires EMAIL_CHANGE_CONFIRM_URL for magic_link', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        EMAIL_CHANGE_METHOD: 'magic_link',
+      });
+
+      expect(error?.message).toContain('EMAIL_CHANGE_CONFIRM_URL');
+    });
+
+    it('accepts magic_link with a URL', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        EMAIL_CHANGE_METHOD: 'magic_link',
+        EMAIL_CHANGE_CONFIRM_URL: 'http://localhost:3000/email-change/confirm',
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it('rejects a confirm URL that is not http(s)', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        EMAIL_CHANGE_METHOD: 'magic_link',
+        EMAIL_CHANGE_CONFIRM_URL: 'javascript:alert(1)',
+      });
+
+      expect(error?.message).toContain('EMAIL_CHANGE_CONFIRM_URL');
+    });
+  });
+
+  describe('users write and email-change throttling', () => {
+    it('defaults to the theory limits', () => {
+      const value = parse(validEnv);
+
+      expect(value.THROTTLE_USERS_WRITE_TTL).toBe(3600000);
+      expect(value.THROTTLE_USERS_WRITE_LIMIT).toBe(30);
+      expect(value.THROTTLE_EMAIL_CHANGE_TTL).toBe(3600000);
+      expect(value.THROTTLE_EMAIL_CHANGE_LIMIT).toBe(5);
+    });
+
+    it.each([
+      'THROTTLE_USERS_WRITE_TTL',
+      'THROTTLE_USERS_WRITE_LIMIT',
+      'THROTTLE_EMAIL_CHANGE_TTL',
+      'THROTTLE_EMAIL_CHANGE_LIMIT',
+    ])('%s rejects zero and fractions', (key) => {
+      for (const value of ['0', '-1', '1.5']) {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          [key]: value,
+        });
+
+        expect(error?.message).toContain(key);
+      }
     });
   });
 
