@@ -5,6 +5,7 @@ import {
   HeadObjectCommand,
   NoSuchKey,
   NotFound,
+  PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -82,6 +83,42 @@ describe('S3StorageAdapter', () => {
 
     it('returns not_found for an empty key without calling S3', async () => {
       expect(await adapter.read('')).toEqual({ status: 'not_found' });
+      expect(s3.calls()).toHaveLength(0);
+    });
+  });
+
+  describe('write', () => {
+    const bytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x00, 0xff]);
+
+    it('puts the bytes under the key', async () => {
+      s3.on(PutObjectCommand).resolves({});
+
+      expect(await adapter.write('a.webp', bytes)).toEqual({
+        status: 'written',
+      });
+      expect(s3.commandCalls(PutObjectCommand)[0].args[0].input).toEqual({
+        Bucket: BUCKET,
+        Key: 'a.webp',
+        Body: bytes,
+        ContentLength: bytes.length,
+      });
+    });
+
+    it.each([
+      ['a missing bucket', s3Error('NoSuchBucket', 404)],
+      ['access denied', s3Error('AccessDenied', 403)],
+      ['a server error', s3Error('InternalError', 500)],
+      ['a network error', new Error('connect ECONNREFUSED')],
+    ])('returns unavailable for %s', async (_case, error) => {
+      s3.on(PutObjectCommand).rejects(error);
+
+      expect(await adapter.write('a.webp', bytes)).toEqual({
+        status: 'unavailable',
+      });
+    });
+
+    it('returns unavailable for an empty key without calling S3', async () => {
+      expect(await adapter.write('', bytes)).toEqual({ status: 'unavailable' });
       expect(s3.calls()).toHaveLength(0);
     });
   });

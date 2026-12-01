@@ -2,6 +2,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { OnModuleDestroy } from '@nestjs/common';
@@ -11,6 +12,7 @@ import type {
   StorageAdapter,
   StorageDeleteResult,
   StorageReadResult,
+  StorageWriteResult,
 } from './storage.types';
 
 /**
@@ -59,6 +61,31 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
       return isNotFound(error)
         ? { status: 'not_found' }
         : { status: 'unavailable' };
+    }
+  }
+
+  /**
+   * One `PutObject` with the whole buffer. S3 stores an object only when all
+   * of its bytes arrived, so a failed upload never leaves a partial object.
+   * `ContentLength` is sent so the SDK doesn't need to measure the body.
+   */
+  async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+    if (!key) {
+      return { status: 'unavailable' };
+    }
+
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: data,
+          ContentLength: data.length,
+        }),
+      );
+      return { status: 'written' };
+    } catch {
+      return { status: 'unavailable' };
     }
   }
 

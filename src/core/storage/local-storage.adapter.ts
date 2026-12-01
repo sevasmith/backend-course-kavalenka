@@ -1,10 +1,19 @@
-import { access, open, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  access,
+  mkdir,
+  open,
+  rename,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 
 import type {
   StorageAdapter,
   StorageDeleteResult,
   StorageReadResult,
+  StorageWriteResult,
 } from './storage.types';
 
 /** Errors that mean "no such file" rather than "storage is broken". */
@@ -54,6 +63,41 @@ export class LocalStorageAdapter implements StorageAdapter {
       return { status: 'found', stream: handle.createReadStream() };
     } catch (error) {
       return this.missingOrUnavailable(error);
+    }
+  }
+
+  /**
+   * Writes to a temporary file next to the target, then renames it. A rename
+   * in one folder is atomic, so a parallel `read()` sees either no file or
+   * the whole file, and a crash mid-write leaves only a `.tmp` file, never
+   * a broken object under the real key.
+   */
+  async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+    const filePath = this.resolveKey(key);
+    // A key outside the root can't be stored. Our keys are generated, so
+    // this is a bug; the caller treats it like any other failed write.
+    if (!filePath) {
+      return { status: 'unavailable' };
+    }
+    // Without this check, `mkdir({ recursive: true })` would quietly create
+    // a missing (unmounted, misconfigured) root, and files would land in a
+    // folder nobody reads.
+    if (!(await this.rootExists())) {
+      return { status: 'unavailable' };
+    }
+
+    const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+    try {
+      // Keys may have a folder prefix, e.g. `avatars/<id>.webp`.
+      await mkdir(path.dirname(filePath), { recursive: true });
+      // `wx`: fail instead of overwriting, in case the name is ever reused.
+      await writeFile(tmpPath, data, { flag: 'wx' });
+      await rename(tmpPath, filePath);
+      return { status: 'written' };
+    } catch {
+      // Best effort: the temp file may not exist if the write never started.
+      await unlink(tmpPath).catch(() => undefined);
+      return { status: 'unavailable' };
     }
   }
 

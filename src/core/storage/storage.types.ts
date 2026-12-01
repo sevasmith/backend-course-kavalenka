@@ -47,6 +47,21 @@ export type StorageDeleteResult =
   | { status: 'unavailable' };
 
 /**
+ * The result of `StorageAdapter.write()`.
+ *
+ * - `written`: the whole object is stored under the key. A reader never
+ *   sees a half-written object.
+ * - `unavailable`: storage could not store it (disk error, network, auth,
+ *   or a key the adapter refuses). Nothing usable is left under the key.
+ *
+ * The caller (photo upload, 1.5) answers 503 for `unavailable` and must not
+ * point `users.photo_key` at the key.
+ */
+export type StorageWriteResult =
+  | { status: 'written' }
+  | { status: 'unavailable' };
+
+/**
  * The file storage boundary (task.md, "File storage layer"). The rest of the
  * app knows only an opaque key, never a path, bucket or URL, so the backend
  * (`local-storage` or `s3-storage`) can change without touching the HTTP
@@ -56,5 +71,10 @@ export type StorageDeleteResult =
  */
 export interface StorageAdapter {
   read(key: string): Promise<StorageReadResult>;
+  /**
+   * Stores `data` under `key`, replacing an object with the same key. Keys
+   * are random (1.5), so a replace means a bug, not a normal case.
+   */
+  write(key: string, data: Buffer): Promise<StorageWriteResult>;
   delete(key: string): Promise<StorageDeleteResult>;
 }
