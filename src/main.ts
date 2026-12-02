@@ -25,7 +25,9 @@ async function bootstrap() {
     AppModule,
     new FastifyAdapter(createFastifyOptions()),
     // Startup lines wait until the logger below is set, so they use it too.
-    { bufferLogs: true },
+    // `rawBody`: keeps the request bytes in `request.rawBody`, so strict
+    // routes can find a repeated JSON key (`@UpdateUserBody()`).
+    { bufferLogs: true, rawBody: true },
   );
   app.useLogger(new RequestIdLogger());
 

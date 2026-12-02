@@ -96,9 +96,9 @@ export async function createTestApp(
     .compile();
 
   const app = moduleFixture.createNestApplication<NestFastifyApplication>(
-    // The same request ids and router limits as in main.ts.
+    // The same request ids, router limits and raw body as in main.ts.
     new FastifyAdapter(createFastifyOptions()),
-    { logger: false },
+    { logger: false, rawBody: true },
   );
   // The same pipe as in main.ts.
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
