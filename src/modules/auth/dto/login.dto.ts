@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsString, MaxLength, MinLength } from 'class-validator';
+
+import { IsUserEmail } from '@/modules/users/dto/user-fields';
 
 /**
  * The email is normalized the same way as in `RegisterDto`, so it matches the
@@ -14,11 +15,7 @@ export class LoginDto {
     example: 'user@example.com',
     description: 'Trimmed and lowercased before validation.',
   })
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toLowerCase() : value,
-  )
-  @IsEmail({}, { message: 'email must be a valid email address' })
-  @MaxLength(254)
+  @IsUserEmail()
   email: string;
 
   @ApiProperty({
