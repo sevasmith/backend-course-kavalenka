@@ -41,11 +41,11 @@ describe('@UpdateUserBody()', () => {
 
   afterAll(() => app.close());
 
-  const patch = (payload: string) =>
+  const patch = (payload: string, contentType = 'application/json') =>
     app.inject({
       method: 'PATCH',
       url: '/',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': contentType },
       payload,
     });
 
@@ -122,5 +122,37 @@ describe('@UpdateUserBody()', () => {
         message: ['property role should not exist'],
       });
     });
+  });
+
+  describe('content type', () => {
+    it.each(['application/json; charset=utf-8', 'Application/JSON'])(
+      'accepts %s',
+      async (contentType) => {
+        const response = await patch('{"displayName":"Ann"}', contentType);
+
+        expect(response.statusCode).toBe(200);
+      },
+    );
+
+    it.each([
+      ['a form body', 'application/x-www-form-urlencoded', 'displayName=Ann'],
+      // The body that froze the process before the fix: an unclosed quote.
+      [
+        'a form body with a quote',
+        'application/x-www-form-urlencoded',
+        'displayName="Ann',
+      ],
+      ['plain text', 'text/plain', '{"displayName":"Ann"}'],
+    ])(
+      'rejects %s with 415 unsupported_media_type',
+      async (_name, contentType, payload) => {
+        const response = await patch(payload, contentType);
+
+        expect(response.statusCode).toBe(415);
+        expect(response.json()).toMatchObject({
+          message: 'Content-Type must be application/json',
+        });
+      },
+    );
   });
 });

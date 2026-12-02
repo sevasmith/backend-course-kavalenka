@@ -25,4 +25,14 @@ describe('containsRepeatedKey', () => {
   ])('is true for %s', (_name, text) => {
     expect(containsRepeatedKey(text)).toBe(true);
   });
+
+  // Not JSON at all: the answer means nothing, but the call must return.
+  // An unbounded loop here once froze the whole process (review of 1.5).
+  it.each([
+    ['an unclosed quote (form body)', 'displayName="Ann'],
+    ['a lone quote', '"'],
+    ['a trailing backslash in a string', '{"a\\'],
+  ])('returns instead of hanging on %s', (_name, text) => {
+    expect(typeof containsRepeatedKey(text)).toBe('boolean');
+  });
 });

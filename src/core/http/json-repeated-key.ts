@@ -8,10 +8,13 @@
  * app the last) is a known way to smuggle a value past a check, so routes
  * with a strict body reject it (theory 1.5).
  *
- * Only call it after the body was parsed successfully: it doesn't check the
- * syntax. Walks the text once and keeps a stack: a set of seen keys for each
- * open object, `null` for each open array. Keys are decoded before comparing,
- * so `"a"` and `"a"` count as the same key.
+ * Only meaningful for a body that was parsed as JSON: it doesn't check the
+ * syntax. On other text it still returns (never hangs), but the answer means
+ * nothing, so callers must check the content type first.
+ *
+ * Walks the text once and keeps a stack: a set of seen keys for each open
+ * object, `null` for each open array. Keys are decoded before comparing, so
+ * `"a"` and `"\u0061"` count as the same key.
  */
 export function containsRepeatedKey(text: string): boolean {
   const stack: (Set<string> | null)[] = [];
@@ -22,9 +25,16 @@ export function containsRepeatedKey(text: string): boolean {
 
     if (char === '"') {
       const end = endOfString(text, i);
+      if (end >= text.length) {
+        // An unclosed string: not JSON, nothing more to compare.
+        return false;
+      }
       const keys = stack[stack.length - 1];
       if (keys && expectKey) {
-        const key = JSON.parse(text.slice(i, end + 1)) as string;
+        const key = decodeKey(text.slice(i, end + 1));
+        if (key === null) {
+          return false;
+        }
         if (keys.has(key)) {
           return true;
         }
@@ -48,10 +58,24 @@ export function containsRepeatedKey(text: string): boolean {
   return false;
 }
 
-/** Index of the closing quote of the string that starts at `start`. */
+/** A quoted JSON key decoded, or `null` if it is not a valid JSON string. */
+function decodeKey(quoted: string): string | null {
+  try {
+    return JSON.parse(quoted) as string;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Index of the closing quote of the string that starts at `start`, or the
+ * end of the text if there is none. The bound matters: on text that is not
+ * valid JSON (an unclosed `"`), an unbounded loop would never end and
+ * freeze the whole process.
+ */
 function endOfString(text: string, start: number): number {
   let i = start + 1;
-  while (text[i] !== '"') {
+  while (i < text.length && text[i] !== '"') {
     // Skip the escaped character, so `\"` doesn't end the string.
     i += text[i] === '\\' ? 2 : 1;
   }

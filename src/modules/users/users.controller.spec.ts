@@ -17,6 +17,7 @@ import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import type { StorageAdapter } from '@/core/storage/storage.types';
+import type { UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileSource } from './dto/user-profile.dto';
 import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
 import { USER_ID_PATTERN } from './user-id';
@@ -371,7 +372,7 @@ describe('UsersController', () => {
       expect(updateProfile).toHaveBeenCalledWith(ALICE, { displayName: 'Ann' });
     });
 
-    it.each([
+    it.each<[string, UpdateUserDto]>([
       ['email', { email: 'new@example.test' }],
       ['status', { status: UserStatus.BLOCKED }],
       ['email with displayName', { displayName: 'A', email: 'a@example.test' }],

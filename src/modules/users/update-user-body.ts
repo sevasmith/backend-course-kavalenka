@@ -6,10 +6,12 @@ import {
   Injectable,
   PipeTransform,
   RawBodyRequest,
+  UnsupportedMediaTypeException,
   ValidationPipe,
 } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 
+import { apiError, ErrorCode } from '@/core/http/api-error';
 import { containsRepeatedKey } from '@/core/http/json-repeated-key';
 import { UPDATE_USER_FIELDS, UpdateUserDto } from './dto/update-user.dto';
 
@@ -67,7 +69,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * The parsed request body, or a 400 if its JSON repeated a key.
+ * Whether the request says its body is JSON: `application/json`, any case,
+ * with or without parameters such as `; charset=utf-8`.
+ */
+function isJsonContentType(header: string | undefined): boolean {
+  const mediaType = header?.split(';')[0].trim().toLowerCase();
+  return mediaType === 'application/json';
+}
+
+/**
+ * The parsed request body, or an error:
+ * - 415 if the body is not JSON. Fastify also parses form and plain-text
+ *   bodies, but this route's contract is JSON only, and the repeated-key
+ *   scan below is only meaningful on JSON text;
+ * - 400 if its JSON repeated a key.
  *
  * A custom decorator on purpose: the global `ValidationPipe` skips custom
  * decorators, so it can't strip unknown fields before `UpdateUserBodyPipe`
@@ -84,7 +99,16 @@ const StrictJsonBody = createParamDecorator(
       .switchToHttp()
       .getRequest<RawBodyRequest<FastifyRequest>>();
     if (request.body === undefined) {
+      // No body at all: `UpdateUserBodyPipe` answers 400.
       return undefined;
+    }
+    if (!isJsonContentType(request.headers['content-type'])) {
+      throw new UnsupportedMediaTypeException(
+        apiError(
+          ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+          'Content-Type must be application/json',
+        ),
+      );
     }
     if (request.rawBody === undefined) {
       throw new Error('rawBody is missing: create the app with rawBody: true');
