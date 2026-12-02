@@ -1,14 +1,23 @@
-import { createHmac, randomBytes, randomInt } from 'node:crypto';
+import {
+  createHmac,
+  randomBytes,
+  randomInt,
+  timingSafeEqual,
+} from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { isUUID } from 'class-validator';
 import { IsNull, Repository } from 'typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import {
   CreatedEmailChangeChallenge,
+  EMAIL_CHANGE_CHALLENGE_TTL_SECONDS,
+  EMAIL_CHANGE_MAX_ATTEMPTS,
   EMAIL_CHANGE_RESEND_AFTER_SECONDS,
+  EmailChangeMagicLinkToken,
   EmailChangeChallengeConsumedReason,
   EmailChangeChallengeMethod,
 } from './email-change-challenge.types';
@@ -16,11 +25,16 @@ import {
 const OTP_MAX = 1_000_000;
 const OTP_LENGTH = 6;
 const MAGIC_LINK_SECRET_BYTES = 32;
+/**
+ * 32 bytes in base64url without padding: ceil(32 * 4 / 3) = 43 characters.
+ */
+const MAGIC_LINK_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const TOKEN_SEPARATOR = '.';
 
 /**
  * Rows of `email_change_challenges` and their secrets: generation, HMAC,
- * the magic link token and the 60-second pause.
+ * the constant-time check, the magic link token, the TTL, the OTP counter
+ * and the 60-second pause.
  *
  * No transactions and no SMTP here: `EmailChangeService` opens the
  * transaction, decides the lock order and sends the email after the commit.
@@ -109,6 +123,29 @@ export class EmailChangeChallengeService {
     return { challenge: { ...challenge, ...changes }, secret };
   }
 
+  /**
+   * Counts a wrong OTP. The fifth one also consumes the challenge as
+   * `attempts_exhausted` in the same `UPDATE`, so the counter and the reason
+   * can't get out of step. The row is locked by the caller, so reading
+   * `attempts` and writing `attempts + 1` cannot race.
+   */
+  async registerWrongOtp(
+    challenge: EmailChangeChallenge,
+  ): Promise<EmailChangeChallenge> {
+    const attempts = challenge.attempts + 1;
+    const exhausted = attempts >= EMAIL_CHANGE_MAX_ATTEMPTS;
+    const changes = {
+      attempts,
+      consumedAt: exhausted ? new Date() : null,
+      consumedReason: exhausted
+        ? EmailChangeChallengeConsumedReason.ATTEMPTS_EXHAUSTED
+        : null,
+    };
+
+    await this.challengesRepository.update(challenge.id, changes);
+    return { ...challenge, ...changes };
+  }
+
   async consume(
     challenge: EmailChangeChallenge,
     reason: EmailChangeChallengeConsumedReason,
@@ -142,11 +179,55 @@ export class EmailChangeChallengeService {
   }
 
   /**
+   * Constant-time comparison of the HMACs: `===` stops at the first
+   * different character, and the response time would leak how much matched.
+   */
+  secretMatches(challenge: EmailChangeChallenge, secret: string): boolean {
+    const expected = Buffer.from(challenge.secretHash, 'hex');
+    const actual = Buffer.from(this.hashSecret(secret), 'hex');
+
+    // timingSafeEqual throws on different lengths; a stored hash is always 32 bytes.
+    return (
+      expected.length === actual.length && timingSafeEqual(expected, actual)
+    );
+  }
+
+  /**
    * The token that goes into the email link (in the URL fragment):
    * `challengeId.secret`, so confirm can find the challenge by its id.
    */
   buildMagicLinkToken(challengeId: string, secret: string): string {
     return `${challengeId}${TOKEN_SEPARATOR}${secret}`;
+  }
+
+  /**
+   * Splits `challengeId.secret`. Returns null for any other shape, so the
+   * caller answers 400 without touching the database. Neither part can
+   * contain a dot (UUID and base64url), so the token has exactly one.
+   */
+  parseMagicLinkToken(token: string): EmailChangeMagicLinkToken | null {
+    const parts = token.split(TOKEN_SEPARATOR);
+    if (parts.length !== 2) {
+      return null;
+    }
+
+    const [challengeId, secret] = parts;
+    if (!isUUID(challengeId) || !MAGIC_LINK_SECRET_PATTERN.test(secret)) {
+      return null;
+    }
+    return { challengeId, secret };
+  }
+
+  /**
+   * Expired at exactly `last_sent_at + 10 min` and later. Computed, not
+   * stored: the table has no `expires_at` (BCNF), and a resend moves
+   * `last_sent_at`, so it restarts the TTL.
+   */
+  isExpired(challenge: EmailChangeChallenge, now: Date = new Date()): boolean {
+    const expiresAt =
+      challenge.lastSentAt.getTime() +
+      EMAIL_CHANGE_CHALLENGE_TTL_SECONDS * 1000;
+    return now.getTime() >= expiresAt;
   }
 
   /**

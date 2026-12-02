@@ -28,7 +28,11 @@ describe('EmailChangeService', () => {
 
   let service: EmailChangeService;
   let config: Record<string, string>;
-  let usersService: { findByIdForUpdate: jest.Mock; findByEmail: jest.Mock };
+  let usersService: {
+    findByIdForUpdate: jest.Mock;
+    findByEmail: jest.Mock;
+    changeEmailOrConflict: jest.Mock;
+  };
   let challengeService: {
     findActiveForUserForUpdate: jest.Mock;
     findByIdForUpdate: jest.Mock;
@@ -37,6 +41,10 @@ describe('EmailChangeService', () => {
     consume: jest.Mock;
     secondsUntilResend: jest.Mock;
     buildMagicLinkToken: jest.Mock;
+    isExpired: jest.Mock;
+    secretMatches: jest.Mock;
+    registerWrongOtp: jest.Mock;
+    parseMagicLinkToken: jest.Mock;
   };
   let mailService: {
     sendEmailChangeOtp: jest.Mock;
@@ -81,6 +89,9 @@ describe('EmailChangeService', () => {
         status: UserStatus.ACTIVE,
       }),
       findByEmail: jest.fn().mockResolvedValue(null),
+      changeEmailOrConflict: jest
+        .fn()
+        .mockResolvedValue({ id: userId, email: newEmail }),
     };
     challengeService = {
       findActiveForUserForUpdate: jest.fn().mockResolvedValue(null),
@@ -100,6 +111,19 @@ describe('EmailChangeService', () => {
       buildMagicLinkToken: jest.fn(
         (id: string, secret: string) => `${id}.${secret}`,
       ),
+      isExpired: jest.fn().mockReturnValue(false),
+      secretMatches: jest.fn().mockReturnValue(true),
+      registerWrongOtp: jest.fn((challenge: EmailChangeChallenge) =>
+        Promise.resolve({
+          ...challenge,
+          attempts: challenge.attempts + 1,
+          consumedAt: challenge.attempts + 1 >= 5 ? new Date() : null,
+        }),
+      ),
+      parseMagicLinkToken: jest.fn((token: string) => {
+        const [id, secret] = token.split('.');
+        return id === challengeId ? { challengeId: id, secret } : null;
+      }),
     };
     mailService = {
       sendEmailChangeOtp: jest.fn().mockResolvedValue(undefined),
@@ -303,6 +327,193 @@ describe('EmailChangeService', () => {
 
       expect(status).toBe(429);
       expect(challengeService.rotateSecret).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('confirm', () => {
+    const otp = { challengeId, code: '123456' };
+    const consumedAs = (reason: EmailChangeChallengeConsumedReason) =>
+      challengeWith({ consumedAt: new Date(), consumedReason: reason });
+
+    it('changes the email, consumes as confirmed and returns the profile', async () => {
+      const profile = await service.confirm(userId, otp);
+
+      expect(usersService.changeEmailOrConflict).toHaveBeenCalledWith(
+        userId,
+        newEmail,
+      );
+      expect(challengeService.consume).toHaveBeenCalledWith(
+        expect.objectContaining({ id: challengeId }),
+        EmailChangeChallengeConsumedReason.CONFIRMED,
+      );
+      expect(profile).toEqual({ id: userId, email: newEmail });
+    });
+
+    it('locks the user before the challenge, and looks it up by owner', async () => {
+      await service.confirm(userId, otp);
+
+      expect(challengeService.findByIdForUpdate).toHaveBeenCalledWith(
+        challengeId,
+        userId,
+      );
+      expect(
+        usersService.findByIdForUpdate.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        challengeService.findByIdForUpdate.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('accepts the magic link form for a magic link challenge', async () => {
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ method: EmailChangeChallengeMethod.MAGIC_LINK }),
+      );
+
+      await service.confirm(userId, { token: `${challengeId}.secret` });
+
+      expect(challengeService.secretMatches).toHaveBeenCalledWith(
+        expect.anything(),
+        'secret',
+      );
+      expect(usersService.changeEmailOrConflict).toHaveBeenCalled();
+    });
+
+    it('a malformed token is a 400 without a database query', async () => {
+      const { status } = await caught(
+        service.confirm(userId, { token: 'not-a-token' }),
+      );
+
+      expect(status).toBe(400);
+      expect(usersService.findByIdForUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['missing or foreign', () => null],
+      [
+        'sent with the other method',
+        () => challengeWith({ method: EmailChangeChallengeMethod.MAGIC_LINK }),
+      ],
+    ])('a %s challenge is a 400', async (_name, found) => {
+      challengeService.findByIdForUpdate.mockResolvedValue(found());
+
+      const { status } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(400);
+      expect(usersService.changeEmailOrConflict).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [EmailChangeChallengeConsumedReason.REPLACED, 400],
+      [EmailChangeChallengeConsumedReason.CONFIRMED, 400],
+      [EmailChangeChallengeConsumedReason.USER_INACTIVE, 400],
+      [EmailChangeChallengeConsumedReason.ATTEMPTS_EXHAUSTED, 429],
+      [EmailChangeChallengeConsumedReason.ADMIN_OVERRIDE, 409],
+      [EmailChangeChallengeConsumedReason.EMAIL_CONFLICT, 409],
+    ])('a challenge consumed as %s is a %i', async (reason, code) => {
+      challengeService.findByIdForUpdate.mockResolvedValue(consumedAs(reason));
+
+      const { status } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(code);
+      expect(challengeService.secretMatches).not.toHaveBeenCalled();
+    });
+
+    it('an expired challenge is a 400 without counting an attempt', async () => {
+      challengeService.isExpired.mockReturnValue(true);
+
+      const { status } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(400);
+      expect(challengeService.registerWrongOtp).not.toHaveBeenCalled();
+      expect(challengeService.secretMatches).not.toHaveBeenCalled();
+    });
+
+    it('a user no longer active: consumes as user_inactive and answers 401', async () => {
+      usersService.findByIdForUpdate.mockResolvedValue({
+        id: userId,
+        status: UserStatus.BLOCKED,
+      });
+
+      const { status } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(401);
+      expect(challengeService.consume).toHaveBeenCalledWith(
+        expect.anything(),
+        EmailChangeChallengeConsumedReason.USER_INACTIVE,
+      );
+      expect(usersService.changeEmailOrConflict).not.toHaveBeenCalled();
+    });
+
+    it('a wrong OTP is counted and answered with 400', async () => {
+      challengeService.secretMatches.mockReturnValue(false);
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ attempts: 1 }),
+      );
+
+      const { status } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(400);
+      expect(challengeService.registerWrongOtp).toHaveBeenCalled();
+      expect(usersService.changeEmailOrConflict).not.toHaveBeenCalled();
+    });
+
+    it('the fifth wrong OTP is a 400 that says to start again', async () => {
+      challengeService.secretMatches.mockReturnValue(false);
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ attempts: 4 }),
+      );
+
+      const { status, body } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(400);
+      expect(body).toMatchObject({
+        message: expect.stringMatching(/again/) as string,
+      });
+    });
+
+    it('the fifth entry can still succeed', async () => {
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ attempts: 4 }),
+      );
+
+      await expect(service.confirm(userId, otp)).resolves.toBeDefined();
+    });
+
+    it('a wrong magic link is a 400 without a counter', async () => {
+      challengeService.secretMatches.mockReturnValue(false);
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ method: EmailChangeChallengeMethod.MAGIC_LINK }),
+      );
+
+      const { status } = await caught(
+        service.confirm(userId, { token: `${challengeId}.wrong` }),
+      );
+
+      expect(status).toBe(400);
+      expect(challengeService.registerWrongOtp).not.toHaveBeenCalled();
+    });
+
+    it('a taken address: consumes as email_conflict and answers 409', async () => {
+      usersService.changeEmailOrConflict.mockResolvedValue(null);
+
+      const { status } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(409);
+      expect(challengeService.consume).toHaveBeenCalledWith(
+        expect.anything(),
+        EmailChangeChallengeConsumedReason.EMAIL_CONFLICT,
+      );
+      expect(challengeService.consume).not.toHaveBeenCalledWith(
+        expect.anything(),
+        EmailChangeChallengeConsumedReason.CONFIRMED,
+      );
+    });
+
+    it('a database failure is a 503', async () => {
+      usersService.changeEmailOrConflict.mockRejectedValue(new Error('down'));
+
+      const { status } = await caught(service.confirm(userId, otp));
+
+      expect(status).toBe(503);
     });
   });
 });

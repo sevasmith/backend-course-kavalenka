@@ -36,6 +36,7 @@ describe('UsersService', () => {
     save: jest.Mock;
     findOne: jest.Mock;
     update: jest.Mock;
+    query: jest.Mock;
   };
   let policyChange: {
     lockPolicy: jest.Mock;
@@ -56,6 +57,7 @@ describe('UsersService', () => {
       save: jest.fn(),
       findOne: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn().mockResolvedValue(undefined),
     };
     policyChange = {
       lockPolicy: jest.fn().mockResolvedValue(undefined),
@@ -491,6 +493,65 @@ describe('UsersService', () => {
         );
         expect(reasons).toEqual(['admin_override', 'user_inactive']);
       });
+    });
+  });
+
+  describe('changeEmailOrConflict', () => {
+    const id = '0b6f3c1e-7d2a-4c5b-9e8f-1a2b3c4d5e6f';
+    const sql = () => repository.query.mock.calls.map(([q]) => q as string);
+
+    it('updates under a savepoint, releases it and returns the profile', async () => {
+      repository.findOne.mockResolvedValue({
+        id,
+        email: 'new@example.com',
+        displayName: null,
+        photoKey: null,
+        status: UserStatus.ACTIVE,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        passwordHash: undefined,
+      });
+
+      const profile = await service.changeEmailOrConflict(
+        id,
+        'new@example.com',
+      );
+
+      expect(repository.update).toHaveBeenCalledWith(id, {
+        email: 'new@example.com',
+      });
+      expect(sql()).toEqual([
+        'SAVEPOINT email_change_update',
+        'RELEASE SAVEPOINT email_change_update',
+      ]);
+      expect(profile).toMatchObject({ id, email: 'new@example.com' });
+      expect(profile).not.toHaveProperty('passwordHash');
+    });
+
+    it('on a unique violation rolls back to the savepoint and returns null', async () => {
+      const driverError = Object.assign(new Error('duplicate key'), {
+        code: '23505',
+      });
+      repository.update.mockRejectedValue(
+        new QueryFailedError('UPDATE ...', [], driverError),
+      );
+
+      await expect(
+        service.changeEmailOrConflict(id, 'taken@example.com'),
+      ).resolves.toBeNull();
+      expect(sql()).toEqual([
+        'SAVEPOINT email_change_update',
+        'ROLLBACK TO SAVEPOINT email_change_update',
+      ]);
+    });
+
+    it('lets any other error through (the whole transaction rolls back)', async () => {
+      const failure = new Error('connection lost');
+      repository.update.mockRejectedValue(failure);
+
+      await expect(
+        service.changeEmailOrConflict(id, 'new@example.com'),
+      ).rejects.toBe(failure);
     });
   });
 });

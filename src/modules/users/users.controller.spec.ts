@@ -45,6 +45,7 @@ describe('UsersController', () => {
   let read: jest.Mock;
   let start: jest.Mock;
   let resend: jest.Mock;
+  let confirm: jest.Mock;
   let controller: UsersController;
 
   const profile: UserProfileSource = {
@@ -74,6 +75,7 @@ describe('UsersController', () => {
     read = jest.fn();
     start = jest.fn().mockResolvedValue(accepted);
     resend = jest.fn().mockResolvedValue(accepted);
+    confirm = jest.fn().mockResolvedValue(profile);
     controller = new UsersController(
       {
         findProfileById,
@@ -85,7 +87,7 @@ describe('UsersController', () => {
         assertExtraPermission,
       } as unknown as RbacOwnershipService,
       { read } as unknown as StorageAdapter,
-      { start, resend } as unknown as EmailChangeService,
+      { start, resend, confirm } as unknown as EmailChangeService,
       { get: () => BASE_URL } as unknown as ConfigService,
     );
   });
@@ -501,6 +503,41 @@ describe('UsersController', () => {
       expect(serviceMock()).not.toHaveBeenCalled();
       // `users@update_any` does not open this route.
       expect(assertOwnerOrAny).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('confirmEmailChange', () => {
+    const dto = { challengeId: accepted.challengeId, code: '123456' };
+
+    it('requires users@update and answers 200', () => {
+      const handler = Reflect.get(
+        UsersController.prototype,
+        'confirmEmailChange',
+      ) as object;
+
+      expect(Reflect.getMetadata(REQUIRED_PERMISSION_KEY, handler)).toEqual({
+        permission: 'users',
+        action: 'update',
+      });
+      expect(Reflect.getMetadata('__httpCode__', handler)).toBe(200);
+    });
+
+    it('returns the safe profile, without photoKey', async () => {
+      const result = await controller.confirmEmailChange(BOB, BOB, dto);
+
+      expect(confirm).toHaveBeenCalledWith(BOB, dto);
+      expect(result).toMatchObject({ id: BOB, email: 'bob@example.test' });
+      expect(result).not.toHaveProperty('photoKey');
+    });
+
+    it("someone else's id: 403 ownership_denied before the service", async () => {
+      await expect(
+        controller.confirmEmailChange(ALICE, BOB, dto),
+      ).rejects.toMatchObject({
+        status: 403,
+        response: { code: ErrorCode.OWNERSHIP_DENIED },
+      });
+      expect(confirm).not.toHaveBeenCalled();
     });
   });
 });

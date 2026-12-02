@@ -46,6 +46,12 @@ export const EMAIL_CHANGE_CHALLENGE_TTL_SECONDS = 600;
  */
 export const EMAIL_CHANGE_RESEND_AFTER_SECONDS = 60;
 
+/**
+ * OTP entries per challenge. The fifth can still succeed; the fifth wrong
+ * one consumes the challenge as `attempts_exhausted`.
+ */
+export const EMAIL_CHANGE_MAX_ATTEMPTS = 5;
+
 /** 400: the challenge is unknown, not this user's, or no longer usable. */
 export const INVALID_EMAIL_CHANGE_CHALLENGE_MESSAGE =
   'Invalid or expired email change challenge';
@@ -87,4 +93,13 @@ export interface EmailChangeAccepted {
   challengeId: string;
   expiresInSeconds: number;
   resendAfterSeconds: number;
+}
+
+/**
+ * Parts of the magic link token `challengeId.secret`. The secret is never
+ * stored.
+ */
+export interface EmailChangeMagicLinkToken {
+  challengeId: string;
+  secret: string;
 }

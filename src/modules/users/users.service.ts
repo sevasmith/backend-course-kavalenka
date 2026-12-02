@@ -24,6 +24,9 @@ import { UsersReadUnavailableError } from './users-read-audit';
 export type UserPhotoRef = Pick<User, 'id' | 'status' | 'photoKey'>;
 
 /** The columns of the safe profile: never `password_hash`. */
+/** Fixed name: never built from input, so safe to put into the SQL. */
+const EMAIL_CHANGE_SAVEPOINT = 'email_change_update';
+
 const PROFILE_COLUMNS = {
   id: true,
   email: true,
@@ -226,6 +229,51 @@ export class UsersService {
       throw new Error('The locked user disappeared during the update');
     }
     // A loaded entity still has every key (`passwordHash: undefined`).
+    return this.toProfileSource(updated);
+  }
+
+  /**
+   * The final step of a Self email change (1.5 §1.3.3, steps 8-9): set the
+   * confirmed address, or report that another user already has it.
+   * Must be called inside the caller's transaction, with the user locked.
+   *
+   * The unique index on `users.email` picks the winner of a race. A failed
+   * statement aborts the whole Postgres transaction, so the `UPDATE` runs
+   * under a savepoint: on a unique violation only the `UPDATE` is undone and
+   * the caller can still commit (it consumes the challenge as
+   * `email_conflict`). Plain SQL on purpose: `Propagation.NESTED` of
+   * `typeorm-transactional` opens a new connection, not a savepoint.
+   *
+   * Returns the updated profile, or `null` on a conflict.
+   */
+  async changeEmailOrConflict(
+    id: string,
+    email: string,
+  ): Promise<UserProfileSource | null> {
+    await this.usersRepository.query(`SAVEPOINT ${EMAIL_CHANGE_SAVEPOINT}`);
+    try {
+      // TypeORM also sets `updated_at` (`@UpdateDateColumn`).
+      await this.usersRepository.update(id, { email });
+    } catch (error) {
+      if (!isUniqueViolation(error)) {
+        throw error;
+      }
+      await this.usersRepository.query(
+        `ROLLBACK TO SAVEPOINT ${EMAIL_CHANGE_SAVEPOINT}`,
+      );
+      return null;
+    }
+    await this.usersRepository.query(
+      `RELEASE SAVEPOINT ${EMAIL_CHANGE_SAVEPOINT}`,
+    );
+
+    const updated = await this.usersRepository.findOne({
+      where: { id },
+      select: PROFILE_COLUMNS,
+    });
+    if (!updated) {
+      throw new Error('The locked user disappeared during the email change');
+    }
     return this.toProfileSource(updated);
   }
 

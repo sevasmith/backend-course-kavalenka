@@ -36,6 +36,7 @@ import {
 } from './dto/user-profile.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import {
+  ConfirmEmailChangeDto,
   EmailChangeAcceptedDto,
   ResendEmailChangeDto,
   StartEmailChangeDto,
@@ -292,6 +293,41 @@ export class UsersController {
   ): Promise<EmailChangeAcceptedDto> {
     this.assertSelf(actorUserId, userId, 'UsersController.resendEmailChange');
     return this.emailChangeService.resend(userId, dto.challengeId);
+  }
+
+  /**
+   * Confirming a Self email change (1.5 §1.3.3). Needs both the secret from
+   * the new mailbox **and** this user's valid session: the same guards and
+   * Self check as `startEmailChange`, so a leaked link alone is not enough.
+   * The magic link page reads the token from the URL fragment and POSTs it
+   * here; opening the link (a GET) changes nothing.
+   *
+   * 200 with the safe profile (new email); 400 for a bad, expired or used
+   * challenge or a wrong code (the fifth wrong code too); 401 if the user
+   * is no longer `active`; 409 if the address was taken first or an admin
+   * cancelled the change; 429 after the fifth wrong code; 503 if nothing
+   * was committed.
+   */
+  @Post(':userId/email-change/confirm')
+  @RequirePermission('users', 'update')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Confirm your new email',
+    description:
+      'Own id only, with `users@update`. Send `{challengeId, code}` (OTP) ' +
+      'or `{token}` (magic link), never both. Changes the email and returns ' +
+      'the safe profile.',
+  })
+  @ApiBody({ type: ConfirmEmailChangeDto })
+  @ApiOkResponse({ type: UserProfileResponse })
+  async confirmEmailChange(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @Body() dto: ConfirmEmailChangeDto,
+  ): Promise<UserProfileResponse> {
+    this.assertSelf(actorUserId, userId, 'UsersController.confirmEmailChange');
+    const user = await this.emailChangeService.confirm(userId, dto);
+    return toUserProfileResponse(user, this.publicApiBaseUrl);
   }
 
   /**

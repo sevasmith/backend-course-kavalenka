@@ -22,23 +22,28 @@ import {
   EMAIL_CHANGE_CHALLENGE_TTL_SECONDS,
   EMAIL_CHANGE_RESEND_AFTER_SECONDS,
   EMAIL_CHANGE_TOO_SOON_MESSAGE,
+  EMAIL_CHANGE_MAX_ATTEMPTS,
   EmailChangeAccepted,
   EmailChangeChallengeConsumedReason,
   EmailChangeChallengeMethod,
   EMAIL_UNAVAILABLE_MESSAGE,
   INVALID_EMAIL_CHANGE_CHALLENGE_MESSAGE,
 } from './email-change-challenge.types';
+import type { ConfirmEmailChangeDto } from './dto/email-change.dto';
+import type { UserProfileSource } from './dto/user-profile.dto';
 import { User } from './user.entity';
 import { UserStatus } from './user.types';
 import { UsersService } from './users.service';
 
 /**
- * Self email change (1.5 §1.3.2): start a challenge and resend it.
+ * Self email change (1.5 §1.3.2, §1.3.3): start a challenge, resend it,
+ * confirm it.
  *
  * Every write runs in one transaction that locks the user, then the
  * challenge: the same order as PATCH, confirm and deletion, so two of them
  * never wait for each other in a cycle (a deadlock). The email goes out only
- * after the commit, and only to the new address.
+ * after the commit, and only to the new address. The email address itself
+ * changes only at confirm, which also needs this user's valid session.
  *
  * The route checks the session, `users@update` and Self before calling this.
  */
@@ -145,9 +150,7 @@ export class EmailChangeService {
       this.logger.warn(
         `Email change resend rejected, reason=not_found, challengeId=${challengeId}, userId=${userId}`,
       );
-      throw new BadRequestException(
-        apiError(ErrorCode.BAD_REQUEST, INVALID_EMAIL_CHANGE_CHALLENGE_MESSAGE),
-      );
+      throw invalidChallengeError();
     }
     if (challenge.consumedAt !== null) {
       this.rejectConsumed(challenge);
@@ -155,6 +158,174 @@ export class EmailChangeService {
 
     this.rejectIfTooSoon(challenge);
     return this.challengeService.rotateSecret(challenge);
+  }
+
+  /**
+   * `POST /users/{userId}/email-change/confirm` (1.5 §1.3.3). The checks
+   * and writes run in `applyConfirmation` (one transaction), which returns
+   * an outcome instead of throwing: a wrong OTP, `user_inactive` and
+   * `email_conflict` must be **committed** even though the client gets an
+   * error, and a throw inside the transaction would roll them back.
+   *
+   * If nothing was committed (e.g. the database is down), the challenge is
+   * untouched and can be confirmed again: 503.
+   */
+  async confirm(
+    userId: string,
+    dto: ConfirmEmailChangeDto,
+  ): Promise<UserProfileSource> {
+    const target = this.parseConfirmation(dto);
+    if (!target) {
+      this.logger.warn(
+        `Email change confirmation rejected, reason=bad_token, userId=${userId}`,
+      );
+      throw invalidChallengeError();
+    }
+
+    const outcome = await this.commitOr503(
+      () => this.applyConfirmation(userId, target),
+      userId,
+    );
+
+    if (outcome.confirmed) {
+      this.logger.log(
+        `Email change confirmed, method=${target.method}, ` +
+          `challengeId=${target.challengeId}, userId=${userId}`,
+      );
+      return outcome.profile;
+    }
+
+    const { reason, consumedReason, attempts } = outcome;
+    this.logger.warn(
+      `Email change confirmation rejected, reason=${reason}` +
+        (consumedReason ? `, consumedReason=${consumedReason}` : '') +
+        `, method=${target.method}, challengeId=${target.challengeId}, userId=${userId}` +
+        (attempts !== undefined
+          ? `, attempts=${attempts}/${EMAIL_CHANGE_MAX_ATTEMPTS}`
+          : ''),
+    );
+
+    switch (reason) {
+      case 'consumed':
+        throw consumedChallengeError(consumedReason ?? null);
+      case 'attempts_exhausted':
+        // The fifth wrong code itself is a 400; only the next request is 429.
+        throw new BadRequestException(
+          apiError(
+            ErrorCode.BAD_REQUEST,
+            EMAIL_CHANGE_ATTEMPTS_EXHAUSTED_MESSAGE,
+          ),
+        );
+      case 'user_inactive':
+        throw sessionNoLongerValidError();
+      case 'email_conflict':
+        throw new ConflictException(
+          apiError(ErrorCode.CONFLICT, EMAIL_UNAVAILABLE_MESSAGE),
+        );
+      default:
+        throw invalidChallengeError();
+    }
+  }
+
+  /**
+   * One transaction, in the order of 1.5 §1.3.3:
+   * 1. Lock the user, then the challenge by id **and** owner (the order of
+   *    every user/challenge transaction, so they never deadlock).
+   * 2. Missing, or sent with the other method's body → 400.
+   * 3. Already consumed → by its reason.
+   * 4. Expired (`last_sent_at + 10 min`) → 400, the counter is not touched.
+   * 5. User no longer `active` → consume as `user_inactive`, 401.
+   * 6. The secret, compared in constant time. A wrong OTP is counted (the
+   *    fifth consumes the challenge); a wrong link is not (32 random bytes
+   *    can't be guessed).
+   * 7. Match: the `UPDATE` under a savepoint. A unique conflict consumes the
+   *    challenge as `email_conflict` (409); success as `confirmed` (200).
+   */
+  @Transactional()
+  private async applyConfirmation(
+    userId: string,
+    target: ConfirmationTarget,
+  ): Promise<ConfirmOutcome> {
+    const user = await this.usersService.findByIdForUpdate(userId);
+    const challenge = await this.challengeService.findByIdForUpdate(
+      target.challengeId,
+      userId,
+    );
+    if (!challenge) {
+      return { confirmed: false, reason: 'not_found' };
+    }
+    if (challenge.method !== target.method) {
+      return { confirmed: false, reason: 'wrong_method' };
+    }
+    if (challenge.consumedAt !== null) {
+      return {
+        confirmed: false,
+        reason: 'consumed',
+        consumedReason: challenge.consumedReason,
+      };
+    }
+    if (this.challengeService.isExpired(challenge)) {
+      return { confirmed: false, reason: 'expired' };
+    }
+
+    if (user?.status !== UserStatus.ACTIVE) {
+      await this.challengeService.consume(
+        challenge,
+        EmailChangeChallengeConsumedReason.USER_INACTIVE,
+      );
+      return { confirmed: false, reason: 'user_inactive' };
+    }
+
+    if (!this.challengeService.secretMatches(challenge, target.secret)) {
+      if (challenge.method !== EmailChangeChallengeMethod.OTP) {
+        return { confirmed: false, reason: 'wrong_secret' };
+      }
+      const counted = await this.challengeService.registerWrongOtp(challenge);
+      return {
+        confirmed: false,
+        reason:
+          counted.consumedAt !== null ? 'attempts_exhausted' : 'wrong_secret',
+        attempts: counted.attempts,
+      };
+    }
+
+    const profile = await this.usersService.changeEmailOrConflict(
+      userId,
+      challenge.newEmail,
+    );
+    if (!profile) {
+      await this.challengeService.consume(
+        challenge,
+        EmailChangeChallengeConsumedReason.EMAIL_CONFLICT,
+      );
+      return { confirmed: false, reason: 'email_conflict' };
+    }
+
+    await this.challengeService.consume(
+      challenge,
+      EmailChangeChallengeConsumedReason.CONFIRMED,
+    );
+    return { confirmed: true, profile };
+  }
+
+  /**
+   * Which challenge, secret and method the body is for. Null for a token
+   * that is not `challengeId.secret`: a 400 without a database query.
+   */
+  private parseConfirmation(
+    dto: ConfirmEmailChangeDto,
+  ): ConfirmationTarget | null {
+    if (dto.token !== undefined) {
+      const parsed = this.challengeService.parseMagicLinkToken(dto.token);
+      return (
+        parsed && { ...parsed, method: EmailChangeChallengeMethod.MAGIC_LINK }
+      );
+    }
+    return {
+      challengeId: dto.challengeId!,
+      secret: dto.code!,
+      method: EmailChangeChallengeMethod.OTP,
+    };
   }
 
   /**
@@ -168,9 +339,7 @@ export class EmailChangeService {
       this.logger.warn(
         `Email change rejected, reason=user_inactive, userId=${userId}`,
       );
-      throw new UnauthorizedException(
-        apiError(ErrorCode.INVALID_SESSION, 'Session is no longer valid'),
-      );
+      throw sessionNoLongerValidError();
     }
     return user;
   }
@@ -202,43 +371,13 @@ export class EmailChangeService {
     );
   }
 
-  /**
-   * 1.5 §1.3.2: `attempts_exhausted` → 429; `admin_override` and
-   * `email_conflict` → 409 (someone else decided); anything else
-   * (`replaced`, `confirmed`, `user_inactive`) → 400, like a missing one.
-   */
+  /** Logs why a resend was refused and throws the answer for that reason. */
   private rejectConsumed(challenge: EmailChangeChallenge): never {
-    const reason = challenge.consumedReason;
     this.logger.warn(
-      `Email change resend rejected, reason=${reason}, method=${challenge.method}, ` +
-        `challengeId=${challenge.id}, userId=${challenge.userId}`,
+      `Email change resend rejected, reason=${challenge.consumedReason}, ` +
+        `method=${challenge.method}, challengeId=${challenge.id}, userId=${challenge.userId}`,
     );
-
-    switch (reason) {
-      case EmailChangeChallengeConsumedReason.ATTEMPTS_EXHAUSTED:
-        throw new HttpException(
-          apiError(
-            ErrorCode.RATE_LIMIT_EXCEEDED,
-            EMAIL_CHANGE_ATTEMPTS_EXHAUSTED_MESSAGE,
-          ),
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      case EmailChangeChallengeConsumedReason.ADMIN_OVERRIDE:
-      case EmailChangeChallengeConsumedReason.EMAIL_CONFLICT:
-        throw new ConflictException(
-          apiError(
-            ErrorCode.CONFLICT,
-            EMAIL_CHANGE_CHALLENGE_CANCELLED_MESSAGE,
-          ),
-        );
-      default:
-        throw new BadRequestException(
-          apiError(
-            ErrorCode.BAD_REQUEST,
-            INVALID_EMAIL_CHANGE_CHALLENGE_MESSAGE,
-          ),
-        );
-    }
+    throw consumedChallengeError(challenge.consumedReason);
   }
 
   /** 429 with `retryAfterSeconds` while `last_sent_at + 60 s` is ahead. */
@@ -354,3 +493,71 @@ export class EmailChangeService {
     return url.toString();
   }
 }
+
+/**
+ * The answer for a challenge that is already consumed, the same for resend
+ * and confirm (1.5 §1.3.2, §1.3.3):
+ * - `attempts_exhausted` → 429: start a new email change;
+ * - `admin_override`, `email_conflict` → 409: someone else decided;
+ * - `replaced`, `confirmed`, `user_inactive` → 400, like a missing one.
+ */
+function consumedChallengeError(
+  reason: EmailChangeChallengeConsumedReason | null,
+): HttpException {
+  switch (reason) {
+    case EmailChangeChallengeConsumedReason.ATTEMPTS_EXHAUSTED:
+      return new HttpException(
+        apiError(
+          ErrorCode.RATE_LIMIT_EXCEEDED,
+          EMAIL_CHANGE_ATTEMPTS_EXHAUSTED_MESSAGE,
+        ),
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    case EmailChangeChallengeConsumedReason.ADMIN_OVERRIDE:
+    case EmailChangeChallengeConsumedReason.EMAIL_CONFLICT:
+      return new ConflictException(
+        apiError(ErrorCode.CONFLICT, EMAIL_CHANGE_CHALLENGE_CANCELLED_MESSAGE),
+      );
+    default:
+      return invalidChallengeError();
+  }
+}
+
+function invalidChallengeError(): BadRequestException {
+  return new BadRequestException(
+    apiError(ErrorCode.BAD_REQUEST, INVALID_EMAIL_CHANGE_CHALLENGE_MESSAGE),
+  );
+}
+
+/** 401 `invalid_session`: the user stopped being `active` mid-flow. */
+function sessionNoLongerValidError(): UnauthorizedException {
+  return new UnauthorizedException(
+    apiError(ErrorCode.INVALID_SESSION, 'Session is no longer valid'),
+  );
+}
+
+interface ConfirmationTarget {
+  challengeId: string;
+  secret: string;
+  /** Which body form was sent: `code` → OTP, `token` → magic link. */
+  method: EmailChangeChallengeMethod;
+}
+
+/** What `applyConfirmation` decided; turned into a response after commit. */
+type ConfirmOutcome =
+  | { confirmed: true; profile: UserProfileSource }
+  | {
+      confirmed: false;
+      reason:
+        | 'not_found'
+        | 'wrong_method'
+        | 'consumed'
+        | 'expired'
+        | 'user_inactive'
+        | 'wrong_secret'
+        | 'attempts_exhausted'
+        | 'email_conflict';
+      consumedReason?: EmailChangeChallengeConsumedReason | null;
+      /** Wrong OTP entries so far, for the log. */
+      attempts?: number;
+    };

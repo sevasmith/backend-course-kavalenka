@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -11,6 +11,13 @@ import {
   EmailChangeChallengeConsumedReason,
   EmailChangeChallengeMethod,
 } from './email-change-challenge.types';
+
+// Wraps the real function so a test can check that it is used.
+jest.mock('node:crypto', () => {
+  const actual =
+    jest.requireActual<typeof import('node:crypto')>('node:crypto');
+  return { ...actual, timingSafeEqual: jest.fn(actual.timingSafeEqual) };
+});
 
 describe('EmailChangeChallengeService', () => {
   const hmacKey = 'e'.repeat(32);
@@ -180,6 +187,86 @@ describe('EmailChangeChallengeService', () => {
           now,
         ),
       ).toBe(0);
+    });
+  });
+
+  describe('registerWrongOtp', () => {
+    it('counts a wrong code without consuming before the fifth', async () => {
+      const counted = await service.registerWrongOtp(
+        challengeWith({ attempts: 3 }),
+      );
+
+      expect(counted).toMatchObject({
+        attempts: 4,
+        consumedAt: null,
+        consumedReason: null,
+      });
+    });
+
+    it('consumes as attempts_exhausted on the fifth wrong code, in one UPDATE', async () => {
+      const counted = await service.registerWrongOtp(
+        challengeWith({ attempts: 4 }),
+      );
+
+      expect(counted.attempts).toBe(5);
+      expect(counted.consumedReason).toBe(
+        EmailChangeChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+      );
+      expect(repository.update).toHaveBeenCalledTimes(1);
+      expect(repository.update).toHaveBeenCalledWith(challengeId, {
+        attempts: 5,
+        consumedAt: expect.any(Date) as Date,
+        consumedReason: EmailChangeChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+      });
+    });
+  });
+
+  describe('secretMatches', () => {
+    it('accepts the right secret and rejects a wrong one', () => {
+      const challenge = challengeWith({ secretHash: hmac('123456') });
+
+      expect(service.secretMatches(challenge, '123456')).toBe(true);
+      expect(service.secretMatches(challenge, '123457')).toBe(false);
+    });
+
+    it('compares in constant time', () => {
+      service.secretMatches(challengeWith({ secretHash: hmac('1') }), '1');
+      expect(timingSafeEqual).toHaveBeenCalled();
+    });
+  });
+
+  describe('parseMagicLinkToken', () => {
+    const secret = 'A'.repeat(43);
+
+    it('splits challengeId.secret', () => {
+      expect(service.parseMagicLinkToken(`${challengeId}.${secret}`)).toEqual({
+        challengeId,
+        secret,
+      });
+    });
+
+    it.each([
+      ['no dot', `${challengeId}${secret}`],
+      ['two dots', `${challengeId}.${secret}.x`],
+      ['not a UUID', `abc.${secret}`],
+      ['short secret', `${challengeId}.${'A'.repeat(42)}`],
+      ['bad characters', `${challengeId}.${'+'.repeat(43)}`],
+    ])('returns null for %s', (_name, token) => {
+      expect(service.parseMagicLinkToken(token)).toBeNull();
+    });
+  });
+
+  describe('isExpired', () => {
+    const now = new Date('2026-12-02T12:00:00Z');
+    const sentAgo = (ms: number) =>
+      challengeWith({ lastSentAt: new Date(now.getTime() - ms) });
+
+    it('is valid just before 10 minutes', () => {
+      expect(service.isExpired(sentAgo(599_999), now)).toBe(false);
+    });
+
+    it('is expired at exactly 10 minutes', () => {
+      expect(service.isExpired(sentAgo(600_000), now)).toBe(true);
     });
   });
 });

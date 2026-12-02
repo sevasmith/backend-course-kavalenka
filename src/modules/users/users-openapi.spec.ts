@@ -55,6 +55,7 @@ describe('Users OpenAPI document', () => {
   const PHOTO = '/users/{userId}/photo';
   const EMAIL_CHANGE = '/users/{userId}/email-change';
   const EMAIL_CHANGE_RESEND = '/users/{userId}/email-change/resend';
+  const EMAIL_CHANGE_CONFIRM = '/users/{userId}/email-change/confirm';
 
   const get = (path: string): OperationObject => {
     const found = document.paths[path]?.get;
@@ -67,10 +68,17 @@ describe('Users OpenAPI document', () => {
 
   it('documents the read routes, the profile PATCH and the email change (1.5)', () => {
     expect(Object.keys(document.paths).sort()).toEqual(
-      [PROFILE, PHOTO, EMAIL_CHANGE, EMAIL_CHANGE_RESEND].sort(),
+      [
+        PROFILE,
+        PHOTO,
+        EMAIL_CHANGE,
+        EMAIL_CHANGE_RESEND,
+        EMAIL_CHANGE_CONFIRM,
+      ].sort(),
     );
     expect(Object.keys(document.paths[EMAIL_CHANGE])).toEqual(['post']);
     expect(Object.keys(document.paths[EMAIL_CHANGE_RESEND])).toEqual(['post']);
+    expect(Object.keys(document.paths[EMAIL_CHANGE_CONFIRM])).toEqual(['post']);
     expect(Object.keys(document.paths[PROFILE]).sort()).toEqual([
       'get',
       'patch',
