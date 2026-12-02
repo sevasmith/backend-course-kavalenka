@@ -25,8 +25,10 @@ import {
   EmailChangeAccepted,
   EmailChangeChallengeConsumedReason,
   EmailChangeChallengeMethod,
+  EMAIL_UNAVAILABLE_MESSAGE,
   INVALID_EMAIL_CHANGE_CHALLENGE_MESSAGE,
 } from './email-change-challenge.types';
+import { User } from './user.entity';
 import { UserStatus } from './user.types';
 import { UsersService } from './users.service';
 
@@ -38,8 +40,7 @@ import { UsersService } from './users.service';
  * never wait for each other in a cycle (a deadlock). The email goes out only
  * after the commit, and only to the new address.
  *
- * The route (Self check, `users@update`) and the "address taken or current"
- * 409 are not here yet: they come with the controller.
+ * The route checks the session, `users@update` and Self before calling this.
  */
 @Injectable()
 export class EmailChangeService {
@@ -91,8 +92,9 @@ export class EmailChangeService {
    * One transaction:
    * 1. Lock the user; recheck `active` (a block may have landed after the
    *    access check).
-   * 2. Lock the open challenge; inside the 60-second pause → 429.
-   * 3. Consume it as `replaced`, then insert the new one: the partial unique
+   * 2. The new address is the current one or taken by any `users` row → 409.
+   * 3. Lock the open challenge; inside the 60-second pause → 429.
+   * 4. Consume it as `replaced`, then insert the new one: the partial unique
    *    index allows only one unconsumed challenge per user.
    * Rejections come before any write, so throwing rolls back nothing.
    */
@@ -101,7 +103,8 @@ export class EmailChangeService {
     userId: string,
     newEmail: string,
   ): Promise<CreatedEmailChangeChallenge> {
-    await this.lockActiveUser(userId);
+    const user = await this.lockActiveUser(userId);
+    await this.rejectUnavailableEmail(user, newEmail);
 
     const previous =
       await this.challengeService.findActiveForUserForUpdate(userId);
@@ -159,7 +162,7 @@ export class EmailChangeService {
    * since; under the lock it cannot change until the commit. A blocked user
    * has no open challenge left (blocking consumes it as `user_inactive`).
    */
-  private async lockActiveUser(userId: string): Promise<void> {
+  private async lockActiveUser(userId: string): Promise<User> {
     const user = await this.usersService.findByIdForUpdate(userId);
     if (user?.status !== UserStatus.ACTIVE) {
       this.logger.warn(
@@ -169,6 +172,34 @@ export class EmailChangeService {
         apiError(ErrorCode.INVALID_SESSION, 'Session is no longer valid'),
       );
     }
+    return user;
+  }
+
+  /**
+   * 409 when the address is the user's own or belongs to any other row
+   * (`pending`, `blocked` and `deleting` users too: the unique index covers
+   * all of them). The same message for both, so the answer does not say
+   * whether someone else has the address.
+   *
+   * Only a friendlier early answer, not a reservation: another user can take
+   * the address after this check. The unique index on `users.email` decides
+   * at confirm time.
+   */
+  private async rejectUnavailableEmail(
+    user: User,
+    newEmail: string,
+  ): Promise<void> {
+    const isCurrent = user.email === newEmail;
+    if (!isCurrent && !(await this.usersService.findByEmail(newEmail))) {
+      return;
+    }
+
+    this.logger.warn(
+      `Email change rejected, reason=${isCurrent ? 'same_email' : 'email_taken'}, userId=${user.id}`,
+    );
+    throw new ConflictException(
+      apiError(ErrorCode.CONFLICT, EMAIL_UNAVAILABLE_MESSAGE),
+    );
   }
 
   /**

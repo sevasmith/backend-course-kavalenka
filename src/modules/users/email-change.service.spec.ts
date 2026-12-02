@@ -28,7 +28,7 @@ describe('EmailChangeService', () => {
 
   let service: EmailChangeService;
   let config: Record<string, string>;
-  let usersService: { findByIdForUpdate: jest.Mock };
+  let usersService: { findByIdForUpdate: jest.Mock; findByEmail: jest.Mock };
   let challengeService: {
     findActiveForUserForUpdate: jest.Mock;
     findByIdForUpdate: jest.Mock;
@@ -75,9 +75,12 @@ describe('EmailChangeService', () => {
       EMAIL_CHANGE_CONFIRM_URL: 'https://app.example.com/confirm-email',
     };
     usersService = {
-      findByIdForUpdate: jest
-        .fn()
-        .mockResolvedValue({ id: userId, status: UserStatus.ACTIVE }),
+      findByIdForUpdate: jest.fn().mockResolvedValue({
+        id: userId,
+        email: 'old@example.com',
+        status: UserStatus.ACTIVE,
+      }),
+      findByEmail: jest.fn().mockResolvedValue(null),
     };
     challengeService = {
       findActiveForUserForUpdate: jest.fn().mockResolvedValue(null),
@@ -186,6 +189,27 @@ describe('EmailChangeService', () => {
       expect(status).toBe(429);
       expect(body).toMatchObject({ details: { retryAfterSeconds: 42 } });
       expect(challengeService.consume).not.toHaveBeenCalled();
+      expect(challengeService.create).not.toHaveBeenCalled();
+      expect(mailService.sendEmailChangeOtp).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 for the current address, before touching challenges', async () => {
+      const { status } = await caught(service.start(userId, 'old@example.com'));
+
+      expect(status).toBe(409);
+      expect(
+        challengeService.findActiveForUserForUpdate,
+      ).not.toHaveBeenCalled();
+      expect(challengeService.create).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 for an address another user has', async () => {
+      usersService.findByEmail.mockResolvedValue({ id: 'someone-else' });
+
+      const { status } = await caught(service.start(userId, newEmail));
+
+      expect(status).toBe(409);
+      expect(usersService.findByEmail).toHaveBeenCalledWith(newEmail);
       expect(challengeService.create).not.toHaveBeenCalled();
       expect(mailService.sendEmailChangeOtp).not.toHaveBeenCalled();
     });

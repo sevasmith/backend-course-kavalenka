@@ -58,6 +58,13 @@ export const EMAIL_CHANGE_ATTEMPTS_EXHAUSTED_MESSAGE =
 export const EMAIL_CHANGE_CHALLENGE_CANCELLED_MESSAGE =
   'Email change was cancelled, start it again if still needed';
 
+/**
+ * 409: the new address is the current one or already used. One message for
+ * both, so a client cannot learn whether another account has the address.
+ */
+export const EMAIL_UNAVAILABLE_MESSAGE =
+  'This email address cannot be used, choose another one';
+
 /** 429: an email for this challenge was sent less than 60 seconds ago. */
 export const EMAIL_CHANGE_TOO_SOON_MESSAGE =
   'Confirmation email was sent recently, try again later';

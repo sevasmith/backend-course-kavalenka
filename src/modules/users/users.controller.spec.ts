@@ -29,6 +29,7 @@ import {
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
+import { EmailChangeService } from './email-change.service';
 import { UsersService } from './users.service';
 
 describe('UsersController', () => {
@@ -42,6 +43,8 @@ describe('UsersController', () => {
   let findProfileById: jest.Mock;
   let findPhotoRefById: jest.Mock;
   let read: jest.Mock;
+  let start: jest.Mock;
+  let resend: jest.Mock;
   let controller: UsersController;
 
   const profile: UserProfileSource = {
@@ -54,6 +57,14 @@ describe('UsersController', () => {
     updatedAt: new Date('2026-01-02T12:00:00Z'),
   };
 
+  const accepted = {
+    confirmationRequired: true,
+    method: 'otp',
+    challengeId: '3f1c2b9e-8d4a-4c6b-9e1f-2a7d5c8b0e41',
+    expiresInSeconds: 600,
+    resendAfterSeconds: 60,
+  };
+
   beforeEach(() => {
     assertOwnerOrAny = jest.fn().mockResolvedValue(undefined);
     assertExtraPermission = jest.fn().mockResolvedValue(undefined);
@@ -61,6 +72,8 @@ describe('UsersController', () => {
     findProfileById = jest.fn().mockResolvedValue(profile);
     findPhotoRefById = jest.fn();
     read = jest.fn();
+    start = jest.fn().mockResolvedValue(accepted);
+    resend = jest.fn().mockResolvedValue(accepted);
     controller = new UsersController(
       {
         findProfileById,
@@ -72,6 +85,7 @@ describe('UsersController', () => {
         assertExtraPermission,
       } as unknown as RbacOwnershipService,
       { read } as unknown as StorageAdapter,
+      { start, resend } as unknown as EmailChangeService,
       { get: () => BASE_URL } as unknown as ConfigService,
     );
   });
@@ -448,6 +462,45 @@ describe('UsersController', () => {
       await expect(
         controller.update(ALICE, BOB, { displayName: 'Bob' }),
       ).rejects.toBe(notFound);
+    });
+  });
+
+  describe.each([
+    ['startEmailChange', () => start, { newEmail: 'new@example.com' }],
+    ['resendEmailChange', () => resend, { challengeId: accepted.challengeId }],
+  ] as const)('%s', (method, serviceMock, body) => {
+    const call = (actor: string, target: string): Promise<unknown> => {
+      const handler = controller[method].bind(controller) as (
+        a: string,
+        t: string,
+        b: unknown,
+      ) => Promise<unknown>;
+      return handler(actor, target, body);
+    };
+
+    it('requires users@update and answers 202', () => {
+      const handler = Reflect.get(UsersController.prototype, method) as object;
+
+      expect(Reflect.getMetadata(REQUIRED_PERMISSION_KEY, handler)).toEqual({
+        permission: 'users',
+        action: 'update',
+      });
+      expect(Reflect.getMetadata('__httpCode__', handler)).toBe(202);
+    });
+
+    it('returns the 202 body for your own id', async () => {
+      await expect(call(BOB, BOB)).resolves.toEqual(accepted);
+      expect(serviceMock()).toHaveBeenCalledWith(BOB, Object.values(body)[0]);
+    });
+
+    it("someone else's id: 403 ownership_denied before the service", async () => {
+      await expect(call(ALICE, BOB)).rejects.toMatchObject({
+        status: 403,
+        response: { code: ErrorCode.OWNERSHIP_DENIED },
+      });
+      expect(serviceMock()).not.toHaveBeenCalled();
+      // `users@update_any` does not open this route.
+      expect(assertOwnerOrAny).not.toHaveBeenCalled();
     });
   });
 });

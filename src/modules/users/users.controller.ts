@@ -1,14 +1,25 @@
 import {
+  Body,
   Controller,
+  ForbiddenException,
   Get,
+  HttpCode,
+  HttpStatus,
   Inject,
+  Logger,
   NotFoundException,
   Param,
   Patch,
+  Post,
   Res,
   StreamableFile,
 } from '@nestjs/common';
-import { ApiBody, ApiOkResponse, ApiOperation } from '@nestjs/swagger';
+import {
+  ApiAcceptedResponse,
+  ApiBody,
+  ApiOkResponse,
+  ApiOperation,
+} from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -24,6 +35,12 @@ import {
   UserProfileResponse,
 } from './dto/user-profile.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import {
+  EmailChangeAcceptedDto,
+  ResendEmailChangeDto,
+  StartEmailChangeDto,
+} from './dto/email-change.dto';
+import { EmailChangeService } from './email-change.service';
 import { UpdateUserBody } from './update-user-body';
 import { USER_ID_PATTERN } from './user-id';
 import {
@@ -61,12 +78,14 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
 @ApiUsersRead()
 @ParamFormat({ userId: USER_ID_PATTERN })
 export class UsersController {
+  private readonly logger = new Logger(UsersController.name);
   private readonly publicApiBaseUrl: string;
 
   constructor(
     private readonly usersService: UsersService,
     private readonly ownership: RbacOwnershipService,
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
+    private readonly emailChangeService: EmailChangeService,
     configService: ConfigService,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
@@ -214,6 +233,93 @@ export class UsersController {
 
     const user = await this.usersService.updateProfile(userId, body);
     return toUserProfileResponse(user, this.publicApiBaseUrl);
+  }
+
+  /**
+   * Starting a Self email change (1.5 §1.3.2):
+   * 1. guards: `userId` format (400), access token of an `active` user
+   *    (401), CSRF (403), `users@update` (403 `permission_denied`);
+   * 2. the body (400): `newEmail`, normalized like at registration;
+   * 3. Self only (403 `ownership_denied`), before any lookup: an admin
+   *    changes someone's email directly with PATCH, so `users@update_any`
+   *    does not open this route for someone else's id;
+   * 4. the service: 401 if no longer `active`, 409 for the current or a
+   *    taken address, 429 inside the 60-second pause, 503 if nothing was
+   *    committed or the email failed after the commit.
+   */
+  @Post(':userId/email-change')
+  @RequirePermission('users', 'update')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Start changing your own email',
+    description:
+      'Own id only, with `users@update`. Sends a code or link (the server ' +
+      'picks the method) to the new address; the email changes only after ' +
+      'confirm. A new request replaces the previous challenge.',
+  })
+  @ApiBody({ type: StartEmailChangeDto })
+  @ApiAcceptedResponse({ type: EmailChangeAcceptedDto })
+  async startEmailChange(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @Body() dto: StartEmailChangeDto,
+  ): Promise<EmailChangeAcceptedDto> {
+    this.assertSelf(actorUserId, userId, 'UsersController.startEmailChange');
+    return this.emailChangeService.start(userId, dto.newEmail);
+  }
+
+  /**
+   * Same checks as `startEmailChange`. The challenge is looked up by id and
+   * owner, so another user's `challengeId` is a 400 like a missing one.
+   * 400 / 409 / 429 for a used-up challenge by its reason, 429 inside the
+   * pause.
+   */
+  @Post(':userId/email-change/resend')
+  @RequirePermission('users', 'update')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Send a new email change code or link',
+    description:
+      'Own id only, with `users@update`. Same method and address, new ' +
+      'secret: the old code or link stops working.',
+  })
+  @ApiBody({ type: ResendEmailChangeDto })
+  @ApiAcceptedResponse({ type: EmailChangeAcceptedDto })
+  async resendEmailChange(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @Body() dto: ResendEmailChangeDto,
+  ): Promise<EmailChangeAcceptedDto> {
+    this.assertSelf(actorUserId, userId, 'UsersController.resendEmailChange');
+    return this.emailChangeService.resend(userId, dto.challengeId);
+  }
+
+  /**
+   * Self-only routes: someone else's id is a 403 whatever the actor's
+   * rights, before any lookup, so it can't tell whether the id exists.
+   *
+   * `ownership_denied`, like the 1.3 helper for someone else's data (the
+   * plan notes leave the exact code for the mentor to confirm). Not through
+   * `RbacOwnershipService`: no `*_any` right can open these routes, so there
+   * is no RBAC decision to make or log.
+   */
+  private assertSelf(
+    actorUserId: string,
+    userId: string,
+    operation: string,
+  ): void {
+    if (actorUserId === userId) {
+      return;
+    }
+    this.logger.warn(
+      `Self-only route refused, operation=${operation}, actorUserId=${actorUserId}, category=ownership_denied`,
+    );
+    throw new ForbiddenException(
+      apiError(
+        ErrorCode.OWNERSHIP_DENIED,
+        'Not allowed to access this resource',
+      ),
+    );
   }
 
   /** Own id, or someone else's with `users@read_any`; before any lookup. */

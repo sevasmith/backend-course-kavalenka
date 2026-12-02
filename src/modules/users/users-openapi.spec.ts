@@ -15,6 +15,7 @@ import { USER_ID_PATTERN } from './user-id';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
+import { EmailChangeService } from './email-change.service';
 import { UsersService } from './users.service';
 
 /**
@@ -32,6 +33,7 @@ describe('Users OpenAPI document', () => {
         { provide: UsersService, useValue: {} },
         { provide: RbacOwnershipService, useValue: {} },
         { provide: STORAGE_ADAPTER, useValue: {} },
+        { provide: EmailChangeService, useValue: {} },
         { provide: ConfigService, useValue: { get: () => '' } },
       ],
     })
@@ -51,6 +53,8 @@ describe('Users OpenAPI document', () => {
 
   const PROFILE = '/users/{userId}';
   const PHOTO = '/users/{userId}/photo';
+  const EMAIL_CHANGE = '/users/{userId}/email-change';
+  const EMAIL_CHANGE_RESEND = '/users/{userId}/email-change/resend';
 
   const get = (path: string): OperationObject => {
     const found = document.paths[path]?.get;
@@ -61,8 +65,12 @@ describe('Users OpenAPI document', () => {
   const response = (path: string, status: string) =>
     get(path).responses[status] as ResponseObject;
 
-  it('documents the two read routes and the profile PATCH (1.5)', () => {
-    expect(Object.keys(document.paths).sort()).toEqual([PROFILE, PHOTO].sort());
+  it('documents the read routes, the profile PATCH and the email change (1.5)', () => {
+    expect(Object.keys(document.paths).sort()).toEqual(
+      [PROFILE, PHOTO, EMAIL_CHANGE, EMAIL_CHANGE_RESEND].sort(),
+    );
+    expect(Object.keys(document.paths[EMAIL_CHANGE])).toEqual(['post']);
+    expect(Object.keys(document.paths[EMAIL_CHANGE_RESEND])).toEqual(['post']);
     expect(Object.keys(document.paths[PROFILE]).sort()).toEqual([
       'get',
       'patch',
