@@ -84,6 +84,8 @@ import { UserRole } from './user-role.entity';
     RbacOwnershipService,
     // Registration assigns the `user` role on activation.
     RbacDefaultRoleService,
+    // Blocking a user takes the shared RBAC lock and checks the invariant.
+    RbacPolicyChangeService,
   ],
 })
 export class RbacModule {}

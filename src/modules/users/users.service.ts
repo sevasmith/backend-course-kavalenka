@@ -1,15 +1,62 @@
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { User } from './user.entity';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
+import { Transactional } from 'typeorm-transactional';
 import { isUniqueViolation } from '@/core/database/pg-errors';
-import { CreateUserData, UserStatus } from './user.types';
+import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
+import { LoginChallengeConsumedReason } from '@/modules/auth/login-challenge.types';
+import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
+import { UserStatus } from './user.types';
+import type { CreateUserData, UserProfileChanges } from './user.types';
 import { UserProfileSource } from './dto/user-profile.dto';
+import { EmailChangeChallenge } from './email-change-challenge.entity';
+import { EmailChangeChallengeConsumedReason } from './email-change-challenge.types';
 import { UsersReadUnavailableError } from './users-read-audit';
 
 /** What the photo route needs to decide: no email, name or timestamps. */
 export type UserPhotoRef = Pick<User, 'id' | 'status' | 'photoKey'>;
+
+/** The columns of the safe profile: never `password_hash`. */
+const PROFILE_COLUMNS = {
+  id: true,
+  email: true,
+  displayName: true,
+  photoKey: true,
+  status: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
+/**
+ * The statuses a profile can be changed in (theory 1.5 §1.3.1, step 7).
+ * `pending` isn't confirmed yet; `deleting` and `deleted` are on their way
+ * out. Changing them is a 409, not a 404: the user exists.
+ */
+const EDITABLE_STATUSES: readonly UserStatus[] = [
+  UserStatus.ACTIVE,
+  UserStatus.BLOCKED,
+];
+
+/** The target is `pending`, `deleting` or `deleted`: 409 `conflict`. */
+export class UserNotEditableError extends ConflictException {
+  constructor() {
+    super('The user cannot be changed in the current status');
+  }
+}
+
+/** Another user already has this email: 409 `conflict`. */
+export class EmailTakenError extends ConflictException {
+  constructor() {
+    super('The email is already in use');
+  }
+}
 
 @Injectable()
 export class UsersService {
@@ -17,6 +64,14 @@ export class UsersService {
 
   constructor(
     @InjectRepository(User) private readonly usersRepository: Repository<User>,
+    // Blocking takes the shared RBAC lock and checks the `rbac@manage` rule.
+    private readonly policyChange: RbacPolicyChangeService,
+    // The repositories, not the auth services: `AuthModule` already imports
+    // `UsersModule`, so importing it back would be a cycle.
+    @InjectRepository(LoginChallenge)
+    private readonly loginChallengesRepository: Repository<LoginChallenge>,
+    @InjectRepository(EmailChangeChallenge)
+    private readonly emailChallengesRepository: Repository<EmailChangeChallenge>,
   ) {}
 
   async createUser(data: CreateUserData): Promise<User> {
@@ -74,15 +129,7 @@ export class UsersService {
    * `null` when there is no such user.
    */
   findProfileById(id: string): Promise<UserProfileSource | null> {
-    return this.readById(id, 'profile', {
-      id: true,
-      email: true,
-      displayName: true,
-      photoKey: true,
-      status: true,
-      createdAt: true,
-      updatedAt: true,
-    });
+    return this.readById(id, 'profile', PROFILE_COLUMNS);
   }
 
   /** Only what the photo route needs to decide whether to touch storage. */
@@ -92,6 +139,153 @@ export class UsersService {
       status: true,
       photoKey: true,
     });
+  }
+
+  /**
+   * `PATCH /users/{userId}` after the rights checks (theory 1.5 §1.3.1,
+   * steps 6-13). Everything runs in one transaction, so any error leaves the
+   * user and the challenges as they were.
+   *
+   * 1. Blocking only: take the shared RBAC lock **first**, so blocking and
+   *    RBAC changes run one at a time (lock order: policy state, then user).
+   * 2. Lock the user row: 404 if missing, 409 unless `active` / `blocked`.
+   * 3. Keep only the fields whose value really changes. Nothing left: return
+   *    the profile as it is, without touching `updatedAt`.
+   * 4. `active` -> `blocked`: 409 if it would leave no active `rbac@manage`
+   *    holder.
+   * 5. One `UPDATE` of the changed columns (TypeORM sets `updated_at`).
+   *    A taken email hits the unique index: 409.
+   * 6. Consume the challenges the change makes stale.
+   */
+  @Transactional()
+  async updateProfile(
+    id: string,
+    changes: UserProfileChanges,
+  ): Promise<UserProfileSource> {
+    // Not a UUID: can't exist, and Postgres would fail the cast.
+    if (!isUUID(id)) {
+      throw new NotFoundException('User not found');
+    }
+
+    if (changes.status === UserStatus.BLOCKED) {
+      await this.policyChange.lockPolicy();
+    }
+
+    const user = await this.findByIdForUpdate(id);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    if (!EDITABLE_STATUSES.includes(user.status)) {
+      throw new UserNotEditableError();
+    }
+
+    const changed = this.changedFields(user, changes);
+    if (Object.keys(changed).length === 0) {
+      return this.toProfileSource(user);
+    }
+
+    const isBlocking = changed.status === UserStatus.BLOCKED;
+    if (isBlocking) {
+      await this.policyChange.assertOtherActiveRbacManager(user.id);
+    }
+
+    try {
+      await this.usersRepository.update(user.id, changed);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new EmailTakenError();
+      }
+      throw error;
+    }
+
+    // An email change first: a pending Self change must not overwrite the
+    // admin's decision later. If the same PATCH also blocks, the challenge
+    // is already consumed and keeps the `admin_override` reason.
+    if (changed.email !== undefined) {
+      await this.consumeEmailChallenges(
+        user.id,
+        EmailChangeChallengeConsumedReason.ADMIN_OVERRIDE,
+      );
+    }
+    if (isBlocking) {
+      // A blocked user can't finish a login or an email change. Access and
+      // refresh already stop working through the status check.
+      await this.consumeLoginChallenges(user.id);
+      await this.consumeEmailChallenges(
+        user.id,
+        EmailChangeChallengeConsumedReason.USER_INACTIVE,
+      );
+    }
+
+    // Re-read for the new `updatedAt` set by the database.
+    const updated = await this.usersRepository.findOne({
+      where: { id: user.id },
+      select: PROFILE_COLUMNS,
+    });
+    if (!updated) {
+      throw new Error('The locked user disappeared during the update');
+    }
+    // A loaded entity still has every key (`passwordHash: undefined`).
+    return this.toProfileSource(updated);
+  }
+
+  /**
+   * Only the fields whose value differs from the stored one. Values are
+   * already normalized by the DTO, so a plain comparison is enough: an
+   * email equal to the current one is a no-op, not a change.
+   */
+  private changedFields(
+    user: User,
+    changes: UserProfileChanges,
+  ): UserProfileChanges {
+    const changed: UserProfileChanges = {};
+    if (
+      changes.displayName !== undefined &&
+      changes.displayName !== user.displayName
+    ) {
+      changed.displayName = changes.displayName;
+    }
+    if (changes.email !== undefined && changes.email !== user.email) {
+      changed.email = changes.email;
+    }
+    if (changes.status !== undefined && changes.status !== user.status) {
+      changed.status = changes.status;
+    }
+    return changed;
+  }
+
+  /** The profile columns of a loaded user; drops `passwordHash`. */
+  private toProfileSource(user: User): UserProfileSource {
+    return {
+      id: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      photoKey: user.photoKey,
+      status: user.status,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
+  }
+
+  /** At most one row: the partial unique index allows one unconsumed. */
+  private async consumeEmailChallenges(
+    userId: string,
+    reason: EmailChangeChallengeConsumedReason,
+  ): Promise<void> {
+    await this.emailChallengesRepository.update(
+      { userId, consumedAt: IsNull() },
+      { consumedAt: new Date(), consumedReason: reason },
+    );
+  }
+
+  private async consumeLoginChallenges(userId: string): Promise<void> {
+    await this.loginChallengesRepository.update(
+      { userId, consumedAt: IsNull() },
+      {
+        consumedAt: new Date(),
+        consumedReason: LoginChallengeConsumedReason.USER_INACTIVE,
+      },
+    );
   }
 
   /**

@@ -1,7 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsIn, ValidateIf } from 'class-validator';
 
-import { UserStatus } from '../user.types';
+import { UserProfileChanges, UserStatus } from '../user.types';
 import { IsDisplayName, IsUserEmail } from './user-fields';
 
 /** The only statuses PATCH may set (theory 1.5 §1.3.1). */
@@ -21,7 +21,7 @@ export const UPDATE_USER_FIELDS = ['displayName', 'email', 'status'] as const;
  * means "not sent". Who may send `email` and `status` is checked by the
  * route (task 8), not here.
  */
-export class UpdateUserDto {
+export class UpdateUserDto implements UserProfileChanges {
   @ApiPropertyOptional({
     type: String,
     nullable: true,
