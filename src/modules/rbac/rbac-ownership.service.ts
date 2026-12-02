@@ -20,6 +20,18 @@ export interface OwnershipCheck {
   operation: string;
 }
 
+/** An extra right a handler needs beyond the route's base pair. */
+export interface ExtraPermissionCheck {
+  /** The trusted id from `request.user.id`. */
+  actorUserId: string;
+  /** The target, logged only when the actor is admitted. */
+  targetId: string;
+  permission: string;
+  action: string;
+  /** The operation name for the audit log. */
+  operation: string;
+}
+
 /**
  * The shared ownership rule for handlers (1.3 §1.3.4).
  *
@@ -82,6 +94,44 @@ export class RbacOwnershipService {
       apiError(
         ErrorCode.OWNERSHIP_DENIED,
         'Not allowed to access this resource',
+      ),
+    );
+  }
+
+  /**
+   * An extra right that depends on **what** is changed, not whose data it
+   * is: e.g. `users@update_any` for `email` or `status` in a PATCH, even on
+   * the actor's own profile (theory 1.5 §1.3.1, step 5).
+   *
+   * Errors and audit as in `assertOwnerOrAny`, but the 403 is
+   * `permission_denied`: the actor may edit this profile, just not these
+   * fields, so ownership is not the reason.
+   */
+  async assertExtraPermission(check: ExtraPermissionCheck): Promise<void> {
+    const decision = await this.authorizationService.authorize(
+      check.actorUserId,
+      check.permission,
+      check.action,
+    );
+    const event = {
+      actorUserId: check.actorUserId,
+      permission: check.permission,
+      action: check.action,
+      operation: check.operation,
+      requestId: currentRequestId(),
+      policyVersion: decision.policyVersion,
+    };
+
+    if (decision.allowed) {
+      this.audit.accessGranted({ ...event, targetId: check.targetId });
+      return;
+    }
+
+    this.audit.accessDenied(event, ForbiddenCategory.PERMISSION_DENIED);
+    throw new ForbiddenException(
+      apiError(
+        ErrorCode.PERMISSION_DENIED,
+        'Not allowed to change these fields',
       ),
     );
   }

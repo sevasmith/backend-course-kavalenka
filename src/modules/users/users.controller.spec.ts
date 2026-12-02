@@ -36,6 +36,8 @@ describe('UsersController', () => {
   const BOB = '1c7a4d2f-8e3b-4d6c-af90-2b3c4d5e6f70';
 
   let assertOwnerOrAny: jest.Mock;
+  let assertExtraPermission: jest.Mock;
+  let updateProfile: jest.Mock;
   let findProfileById: jest.Mock;
   let findPhotoRefById: jest.Mock;
   let read: jest.Mock;
@@ -53,12 +55,21 @@ describe('UsersController', () => {
 
   beforeEach(() => {
     assertOwnerOrAny = jest.fn().mockResolvedValue(undefined);
+    assertExtraPermission = jest.fn().mockResolvedValue(undefined);
+    updateProfile = jest.fn().mockResolvedValue(profile);
     findProfileById = jest.fn().mockResolvedValue(profile);
     findPhotoRefById = jest.fn();
     read = jest.fn();
     controller = new UsersController(
-      { findProfileById, findPhotoRefById } as unknown as UsersService,
-      { assertOwnerOrAny } as unknown as RbacOwnershipService,
+      {
+        findProfileById,
+        findPhotoRefById,
+        updateProfile,
+      } as unknown as UsersService,
+      {
+        assertOwnerOrAny,
+        assertExtraPermission,
+      } as unknown as RbacOwnershipService,
       { read } as unknown as StorageAdapter,
       { get: () => BASE_URL } as unknown as ConfigService,
     );
@@ -323,6 +334,119 @@ describe('UsersController', () => {
 
       await expect(findPhoto()).rejects.toBe(outage);
       expect(read).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('update', () => {
+    const forbidden = () =>
+      new ForbiddenException(
+        apiError(ErrorCode.PERMISSION_DENIED, 'Not allowed'),
+      );
+
+    it('requires users@update on the route', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSION_KEY,
+          Reflect.get(UsersController.prototype, 'update') as object,
+        ),
+      ).toEqual({ permission: 'users', action: 'update' });
+    });
+
+    it('checks ownership with users@update_any, actor and target as given', async () => {
+      await controller.update(ALICE, BOB, { displayName: 'Bob' });
+
+      expect(assertOwnerOrAny).toHaveBeenCalledWith({
+        actorUserId: ALICE,
+        ownerId: BOB,
+        permission: 'users',
+        anyAction: 'update_any',
+        operation: 'UsersController.update',
+      });
+    });
+
+    it('Self changing only displayName needs no extra right', async () => {
+      await controller.update(ALICE, ALICE, { displayName: 'Ann' });
+
+      expect(assertExtraPermission).not.toHaveBeenCalled();
+      expect(updateProfile).toHaveBeenCalledWith(ALICE, { displayName: 'Ann' });
+    });
+
+    it.each([
+      ['email', { email: 'new@example.test' }],
+      ['status', { status: UserStatus.BLOCKED }],
+      ['email with displayName', { displayName: 'A', email: 'a@example.test' }],
+    ])(
+      'Self sending %s needs users@update_any (permission_denied otherwise)',
+      async (_name, body) => {
+        assertExtraPermission.mockRejectedValue(forbidden());
+
+        await expect(
+          controller.update(ALICE, ALICE, body),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(assertExtraPermission).toHaveBeenCalledWith({
+          actorUserId: ALICE,
+          targetId: ALICE,
+          permission: 'users',
+          action: 'update_any',
+          operation: 'UsersController.update',
+        });
+        // Rights first: the database is never reached.
+        expect(updateProfile).not.toHaveBeenCalled();
+      },
+    );
+
+    it('an admin may change their own email directly', async () => {
+      await controller.update(ALICE, ALICE, { email: 'new@example.test' });
+
+      expect(updateProfile).toHaveBeenCalledWith(ALICE, {
+        email: 'new@example.test',
+      });
+    });
+
+    it('for someone else, the ownership check already covers email and status', async () => {
+      await controller.update(ALICE, BOB, { status: UserStatus.BLOCKED });
+
+      expect(assertExtraPermission).not.toHaveBeenCalled();
+      expect(updateProfile).toHaveBeenCalledWith(BOB, {
+        status: UserStatus.BLOCKED,
+      });
+    });
+
+    it('a foreign target without users@update_any: 403 before any lookup', async () => {
+      assertOwnerOrAny.mockRejectedValue(
+        new ForbiddenException(apiError(ErrorCode.OWNERSHIP_DENIED, 'No')),
+      );
+
+      await expect(
+        controller.update(ALICE, BOB, { displayName: 'Bob' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('returns the safe profile, without photoKey', async () => {
+      const result = await controller.update(ALICE, BOB, {
+        displayName: 'Bob',
+      });
+
+      expect(result).toEqual({
+        id: BOB,
+        email: 'bob@example.test',
+        displayName: 'Bob',
+        photoUrl: `${BASE_URL}/users/${BOB}/photo`,
+        status: UserStatus.ACTIVE,
+        createdAt: '2026-01-01T12:00:00.000Z',
+        updatedAt: '2026-01-02T12:00:00.000Z',
+      });
+      expect(result).not.toHaveProperty('photoKey');
+    });
+
+    it('passes 404 and 409 from the service through unchanged', async () => {
+      const notFound = new NotFoundException('User not found');
+      updateProfile.mockRejectedValue(notFound);
+
+      await expect(
+        controller.update(ALICE, BOB, { displayName: 'Bob' }),
+      ).rejects.toBe(notFound);
     });
   });
 });

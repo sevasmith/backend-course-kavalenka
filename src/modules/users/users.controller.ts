@@ -4,10 +4,11 @@ import {
   Inject,
   NotFoundException,
   Param,
+  Patch,
   Res,
   StreamableFile,
 } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
+import { ApiBody, ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -22,6 +23,8 @@ import {
   toUserProfileResponse,
   UserProfileResponse,
 } from './dto/user-profile.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
+import { UpdateUserBody } from './update-user-body';
 import { USER_ID_PATTERN } from './user-id';
 import {
   ApiUserPhotoResponses,
@@ -151,6 +154,66 @@ export class UsersController {
       .header('Cache-Control', 'private, max-age=300');
 
     return new StreamableFile(result.stream);
+  }
+
+  /**
+   * Changing a profile (1.5). The same check order as the reads, with
+   * `users@update` as the base pair:
+   * 1. guards: `userId` format (400), access token (401), CSRF (403),
+   *    `users@update` (403 `permission_denied`);
+   * 2. the body shape (400, `@UpdateUserBody()`);
+   * 3. someone else's id needs `users@update_any` (403 `ownership_denied`);
+   * 4. `email` or `status` needs `users@update_any` even on the actor's own
+   *    profile (403 `permission_denied`): Self changes the email through the
+   *    confirmation flow, and can't block or unblock themselves;
+   * 5. only now the database: 404, 409 or 200 with the safe profile.
+   *
+   * Steps 1-4 never touch the target, so a caller without rights gets the
+   * same 403 for an existing id and a made-up one.
+   */
+  @Patch(':userId')
+  @RequirePermission('users', 'update')
+  @ApiOperation({
+    summary: "Change a user's profile",
+    description:
+      "Own `displayName` with `users@update`. Someone else's profile, " +
+      '`email` and `status` (`active` / `blocked`) also need ' +
+      '`users@update_any`, even on your own profile. Returns the safe ' +
+      'profile; a request that changes nothing keeps `updatedAt`.',
+  })
+  @ApiBody({ type: UpdateUserDto })
+  @ApiOkResponse({ type: UserProfileResponse })
+  async update(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @UpdateUserBody() body: UpdateUserDto,
+  ): Promise<UserProfileResponse> {
+    const operation = 'UsersController.update';
+
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'update_any',
+      operation,
+    });
+
+    // For someone else's id `update_any` was just checked; for your own id
+    // these two fields still need it.
+    const changesAdminFields =
+      body.email !== undefined || body.status !== undefined;
+    if (actorUserId === userId && changesAdminFields) {
+      await this.ownership.assertExtraPermission({
+        actorUserId,
+        targetId: userId,
+        permission: 'users',
+        action: 'update_any',
+        operation,
+      });
+    }
+
+    const user = await this.usersService.updateProfile(userId, body);
+    return toUserProfileResponse(user, this.publicApiBaseUrl);
   }
 
   /** Own id, or someone else's with `users@read_any`; before any lookup. */

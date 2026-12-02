@@ -91,4 +91,60 @@ describe('RbacOwnershipService', () => {
     );
     expect(accessDenied).not.toHaveBeenCalled();
   });
+
+  describe('assertExtraPermission', () => {
+    const extra = {
+      actorUserId: 'alice',
+      targetId: 'alice',
+      permission: 'users',
+      action: 'update_any',
+      operation: 'UsersController.update',
+    };
+    const extraEvent = {
+      ...event,
+      action: 'update_any',
+      operation: 'UsersController.update',
+    };
+
+    it('asks RBAC even for the own profile, and logs the admission', async () => {
+      authorize.mockResolvedValue({ allowed: true, policyVersion: 5 });
+
+      await expect(
+        service.assertExtraPermission(extra),
+      ).resolves.toBeUndefined();
+      expect(authorize).toHaveBeenCalledWith('alice', 'users', 'update_any');
+      expect(accessGranted).toHaveBeenCalledWith({
+        ...extraEvent,
+        targetId: 'alice',
+      });
+    });
+
+    it('denies with permission_denied, not ownership_denied', async () => {
+      authorize.mockResolvedValue({ allowed: false, policyVersion: 5 });
+
+      const error = await service
+        .assertExtraPermission(extra)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ForbiddenException);
+      const body = (error as ForbiddenException).getResponse();
+      expect(body).toMatchObject({ code: ErrorCode.PERMISSION_DENIED });
+      expect(JSON.stringify(body)).not.toMatch(/update_any/);
+      expect(accessDenied).toHaveBeenCalledWith(
+        extraEvent,
+        'permission_denied',
+      );
+    });
+
+    it('keeps an unavailable snapshot as 503, never a 403', async () => {
+      authorize.mockRejectedValue(
+        new RbacPolicyUnavailableError('rbac_snapshot'),
+      );
+
+      await expect(service.assertExtraPermission(extra)).rejects.toBeInstanceOf(
+        RbacPolicyUnavailableError,
+      );
+      expect(accessDenied).not.toHaveBeenCalled();
+    });
+  });
 });

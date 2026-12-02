@@ -61,11 +61,13 @@ describe('Users OpenAPI document', () => {
   const response = (path: string, status: string) =>
     get(path).responses[status] as ResponseObject;
 
-  it('documents exactly the two read routes', () => {
+  it('documents the two read routes and the profile PATCH (1.5)', () => {
     expect(Object.keys(document.paths).sort()).toEqual([PROFILE, PHOTO].sort());
-    for (const path of [PROFILE, PHOTO]) {
-      expect(Object.keys(document.paths[path])).toEqual(['get']);
-    }
+    expect(Object.keys(document.paths[PROFILE]).sort()).toEqual([
+      'get',
+      'patch',
+    ]);
+    expect(Object.keys(document.paths[PHOTO])).toEqual(['get']);
   });
 
   it.each([PROFILE, PHOTO])('%s uses the access_token cookie', (path) => {
