@@ -10,6 +10,8 @@ import { User } from './user.entity';
 import { IsNull, Repository } from 'typeorm';
 import { Transactional } from 'typeorm-transactional';
 import { isUniqueViolation } from '@/core/database/pg-errors';
+import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
+import { StorageCleanupJobReason } from '@/core/storage/storage-cleanup-job.types';
 import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { LoginChallengeConsumedReason } from '@/modules/auth/login-challenge.types';
 import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
@@ -75,6 +77,9 @@ export class UsersService {
     private readonly loginChallengesRepository: Repository<LoginChallenge>,
     @InjectRepository(EmailChangeChallenge)
     private readonly emailChallengesRepository: Repository<EmailChangeChallenge>,
+    // A replaced photo's object is deleted later by the cleanup worker.
+    @InjectRepository(StorageCleanupJob)
+    private readonly cleanupJobsRepository: Repository<StorageCleanupJob>,
   ) {}
 
   async createUser(data: CreateUserData): Promise<User> {
@@ -174,13 +179,7 @@ export class UsersService {
       await this.policyChange.lockPolicy();
     }
 
-    const user = await this.findByIdForUpdate(id);
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-    if (!EDITABLE_STATUSES.includes(user.status)) {
-      throw new UserNotEditableError();
-    }
+    const user = await this.lockEditableUser(id);
 
     const changed = this.changedFields(user, changes);
     if (Object.keys(changed).length === 0) {
@@ -220,16 +219,39 @@ export class UsersService {
       );
     }
 
-    // Re-read for the new `updatedAt` set by the database.
-    const updated = await this.usersRepository.findOne({
-      where: { id: user.id },
-      select: PROFILE_COLUMNS,
-    });
-    if (!updated) {
-      throw new Error('The locked user disappeared during the update');
+    return this.reloadProfile(user.id);
+  }
+
+  /**
+   * `PUT /users/{userId}/photo` after the new object is already in storage
+   * (1.5 §1.3.4, saving steps 3-5). One transaction:
+   *
+   * 1. Lock the user: 404 if missing, 409 unless `active` / `blocked`.
+   * 2. Point `photo_key` at the new object (TypeORM sets `updated_at`).
+   * 3. If there was an old photo, queue its deletion as a `photo_replaced`
+   *    cleanup job. In the same transaction: the old key is never lost,
+   *    and never deleted while the profile still points to it.
+   *
+   * Any error rolls everything back; the caller then removes the new object.
+   */
+  @Transactional()
+  async replacePhoto(id: string, photoKey: string): Promise<UserProfileSource> {
+    if (!isUUID(id)) {
+      throw new NotFoundException('User not found');
     }
-    // A loaded entity still has every key (`passwordHash: undefined`).
-    return this.toProfileSource(updated);
+
+    const user = await this.lockEditableUser(id);
+    const oldPhotoKey = user.photoKey;
+
+    await this.usersRepository.update(user.id, { photoKey });
+    if (oldPhotoKey) {
+      await this.cleanupJobsRepository.insert({
+        objectKey: oldPhotoKey,
+        reason: StorageCleanupJobReason.PHOTO_REPLACED,
+      });
+    }
+
+    return this.reloadProfile(user.id);
   }
 
   /**
@@ -300,6 +322,34 @@ export class UsersService {
       changed.status = changes.status;
     }
     return changed;
+  }
+
+  /**
+   * Locks the user row for a profile or photo change: 404 if missing, 409
+   * unless `active` / `blocked`. Must run inside a transaction.
+   */
+  private async lockEditableUser(id: string): Promise<User> {
+    const user = await this.findByIdForUpdate(id);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    if (!EDITABLE_STATUSES.includes(user.status)) {
+      throw new UserNotEditableError();
+    }
+    return user;
+  }
+
+  /** Re-reads the profile after an update, for the `updatedAt` the DB set. */
+  private async reloadProfile(id: string): Promise<UserProfileSource> {
+    const updated = await this.usersRepository.findOne({
+      where: { id },
+      select: PROFILE_COLUMNS,
+    });
+    if (!updated) {
+      throw new Error('The locked user disappeared during the update');
+    }
+    // A loaded entity still has every key (`passwordHash: undefined`).
+    return this.toProfileSource(updated);
   }
 
   /** The profile columns of a loaded user; drops `passwordHash`. */

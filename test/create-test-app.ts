@@ -13,6 +13,7 @@ import {
 import { setupCors } from '../src/core/http/cors';
 import { MailService } from '../src/core/mail/mail.service';
 import { createFastifyOptions } from '../src/core/http/fastify-options';
+import { registerMultipart } from '../src/core/http/multipart';
 
 /**
  * Stands in for the SMTP mailer: keeps the last secret sent to each address,
@@ -104,6 +105,8 @@ export async function createTestApp(
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   // The same cookie plugin and CORS as in main.ts.
   await app.register(fastifyCookie);
+  // The same multipart parser and limits as in main.ts.
+  await registerMultipart(app);
   setupCors(app);
   await app.init();
   await app.getHttpAdapter().getInstance().ready();

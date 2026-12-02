@@ -11,6 +11,7 @@ import {
   RbacManageInvariantError,
   RbacPolicyChangeService,
 } from '@/modules/rbac/rbac-policy-change.service';
+import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { User } from './user.entity';
 import { UsersReadUnavailableError } from './users-read-audit';
@@ -44,6 +45,7 @@ describe('UsersService', () => {
   };
   let loginChallenges: { update: jest.Mock };
   let emailChallenges: { update: jest.Mock };
+  let cleanupJobs: { insert: jest.Mock };
 
   const data = {
     email: 'user@example.com',
@@ -65,6 +67,7 @@ describe('UsersService', () => {
     };
     loginChallenges = { update: jest.fn().mockResolvedValue(undefined) };
     emailChallenges = { update: jest.fn().mockResolvedValue(undefined) };
+    cleanupJobs = { insert: jest.fn().mockResolvedValue(undefined) };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -78,6 +81,10 @@ describe('UsersService', () => {
         {
           provide: getRepositoryToken(EmailChangeChallenge),
           useValue: emailChallenges,
+        },
+        {
+          provide: getRepositoryToken(StorageCleanupJob),
+          useValue: cleanupJobs,
         },
       ],
     }).compile();
@@ -552,6 +559,105 @@ describe('UsersService', () => {
       await expect(
         service.changeEmailOrConflict(id, 'new@example.com'),
       ).rejects.toBe(failure);
+    });
+  });
+
+  describe('replacePhoto', () => {
+    const id = '0b6f1c2e-6c1a-4d0e-9d3a-2f1e5b7a9c10';
+    const newKey = 'avatars/new.webp';
+
+    const storedUser = (overrides: Partial<User> = {}): User => ({
+      id,
+      email: 'ann@example.com',
+      passwordHash: 'hash',
+      displayName: 'Ann',
+      photoKey: 'avatars/old.webp',
+      status: UserStatus.ACTIVE,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      updatedAt: new Date('2026-02-01T00:00:00Z'),
+      ...overrides,
+    });
+
+    /** First `findOne` is the locked read, the second the re-read. */
+    const givenUser = (user: User | null) => {
+      repository.findOne.mockResolvedValueOnce(user);
+      if (user) {
+        repository.findOne.mockResolvedValueOnce({
+          ...user,
+          photoKey: newKey,
+          updatedAt: new Date('2026-03-01T00:00:00Z'),
+        });
+      }
+    };
+
+    it('locks the user, switches photo_key and queues the old object', async () => {
+      givenUser(storedUser());
+
+      const result = await service.replacePhoto(id, newKey);
+
+      expect(repository.findOne).toHaveBeenNthCalledWith(1, {
+        where: { id },
+        lock: { mode: 'for_no_key_update' },
+      });
+      expect(repository.update).toHaveBeenCalledWith(id, {
+        photoKey: newKey,
+      });
+      expect(cleanupJobs.insert).toHaveBeenCalledWith({
+        objectKey: 'avatars/old.webp',
+        reason: 'photo_replaced',
+      });
+      expect(result).toEqual({
+        id,
+        email: 'ann@example.com',
+        displayName: 'Ann',
+        photoKey: newKey,
+        status: UserStatus.ACTIVE,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-03-01T00:00:00Z'),
+      });
+      expect(result).not.toHaveProperty('passwordHash');
+    });
+
+    it('creates no cleanup job when there was no photo', async () => {
+      givenUser(storedUser({ photoKey: null }));
+
+      await service.replacePhoto(id, newKey);
+
+      expect(repository.update).toHaveBeenCalled();
+      expect(cleanupJobs.insert).not.toHaveBeenCalled();
+    });
+
+    it('is 404 for a missing user, and for a non-UUID without a query', async () => {
+      givenUser(null);
+      await expect(service.replacePhoto(id, newKey)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+
+      repository.findOne.mockClear();
+      await expect(
+        service.replacePhoto('not-a-uuid', newKey),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(repository.findOne).not.toHaveBeenCalled();
+      expect(repository.update).not.toHaveBeenCalled();
+    });
+
+    it.each([UserStatus.PENDING, UserStatus.DELETING, UserStatus.DELETED])(
+      'is 409 for a %s user and changes nothing',
+      async (status) => {
+        givenUser(storedUser({ status }));
+
+        await expect(service.replacePhoto(id, newKey)).rejects.toBeInstanceOf(
+          UserNotEditableError,
+        );
+        expect(repository.update).not.toHaveBeenCalled();
+        expect(cleanupJobs.insert).not.toHaveBeenCalled();
+      },
+    );
+
+    it('allows a blocked user (an admin may change their photo)', async () => {
+      givenUser(storedUser({ status: UserStatus.BLOCKED }));
+
+      await expect(service.replacePhoto(id, newKey)).resolves.toBeDefined();
     });
   });
 });

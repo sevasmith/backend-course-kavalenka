@@ -3,12 +3,13 @@ import {
   NotFoundException,
   ServiceUnavailableException,
   StreamableFile,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import {
   GUARDS_METADATA,
   INTERCEPTORS_METADATA,
 } from '@nestjs/common/constants';
-import type { FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { Readable } from 'node:stream';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -30,6 +31,7 @@ import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
+import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
 
 describe('UsersController', () => {
@@ -46,6 +48,7 @@ describe('UsersController', () => {
   let start: jest.Mock;
   let resend: jest.Mock;
   let confirm: jest.Mock;
+  let replace: jest.Mock;
   let controller: UsersController;
 
   const profile: UserProfileSource = {
@@ -76,6 +79,7 @@ describe('UsersController', () => {
     start = jest.fn().mockResolvedValue(accepted);
     resend = jest.fn().mockResolvedValue(accepted);
     confirm = jest.fn().mockResolvedValue(profile);
+    replace = jest.fn().mockResolvedValue(profile);
     controller = new UsersController(
       {
         findProfileById,
@@ -88,6 +92,7 @@ describe('UsersController', () => {
       } as unknown as RbacOwnershipService,
       { read } as unknown as StorageAdapter,
       { start, resend, confirm } as unknown as EmailChangeService,
+      { replace } as unknown as UserPhotoService,
       { get: () => BASE_URL } as unknown as ConfigService,
     );
   });
@@ -538,6 +543,54 @@ describe('UsersController', () => {
         response: { code: ErrorCode.OWNERSHIP_DENIED },
       });
       expect(confirm).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('replacePhoto', () => {
+    /** A request whose body is never reached in these tests. */
+    const notMultipart = () => {
+      const isMultipart = jest.fn().mockReturnValue(false);
+      return {
+        isMultipart,
+        request: { isMultipart } as unknown as FastifyRequest,
+      };
+    };
+
+    it('requires users@update on the route', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSION_KEY,
+          Reflect.get(UsersController.prototype, 'replacePhoto') as object,
+        ),
+      ).toEqual({ permission: 'users', action: 'update' });
+    });
+
+    it('checks ownership with users@update_any', async () => {
+      const { request } = notMultipart();
+
+      await expect(
+        controller.replacePhoto(ALICE, BOB, request),
+      ).rejects.toBeInstanceOf(UnsupportedMediaTypeException);
+      expect(assertOwnerOrAny).toHaveBeenCalledWith({
+        actorUserId: ALICE,
+        ownerId: BOB,
+        permission: 'users',
+        anyAction: 'update_any',
+        operation: 'UsersController.replacePhoto',
+      });
+    });
+
+    it('refuses before reading the upload', async () => {
+      assertOwnerOrAny.mockRejectedValue(
+        new ForbiddenException(apiError(ErrorCode.OWNERSHIP_DENIED, 'No')),
+      );
+      const { request, isMultipart } = notMultipart();
+
+      await expect(
+        controller.replacePhoto(ALICE, BOB, request),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(isMultipart).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
     });
   });
 });

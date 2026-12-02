@@ -16,6 +16,7 @@ import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
+import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
 
 /**
@@ -34,6 +35,7 @@ describe('Users OpenAPI document', () => {
         { provide: RbacOwnershipService, useValue: {} },
         { provide: STORAGE_ADAPTER, useValue: {} },
         { provide: EmailChangeService, useValue: {} },
+        { provide: UserPhotoService, useValue: {} },
         { provide: ConfigService, useValue: { get: () => '' } },
       ],
     })
@@ -66,7 +68,7 @@ describe('Users OpenAPI document', () => {
   const response = (path: string, status: string) =>
     get(path).responses[status] as ResponseObject;
 
-  it('documents the read routes, the profile PATCH and the email change (1.5)', () => {
+  it('documents the read routes, the profile PATCH, the email change and the photo upload (1.5)', () => {
     expect(Object.keys(document.paths).sort()).toEqual(
       [
         PROFILE,
@@ -83,7 +85,7 @@ describe('Users OpenAPI document', () => {
       'get',
       'patch',
     ]);
-    expect(Object.keys(document.paths[PHOTO])).toEqual(['get']);
+    expect(Object.keys(document.paths[PHOTO]).sort()).toEqual(['get', 'put']);
   });
 
   it.each([PROFILE, PHOTO])('%s uses the access_token cookie', (path) => {

@@ -11,16 +11,19 @@ import {
   Param,
   Patch,
   Post,
+  Put,
+  Req,
   Res,
   StreamableFile,
 } from '@nestjs/common';
 import {
   ApiAcceptedResponse,
   ApiBody,
+  ApiConsumes,
   ApiOkResponse,
   ApiOperation,
 } from '@nestjs/swagger';
-import type { FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
@@ -42,7 +45,9 @@ import {
   StartEmailChangeDto,
 } from './dto/email-change.dto';
 import { EmailChangeService } from './email-change.service';
+import { PHOTO_FIELD_NAME, readPhotoUpload } from './photo-upload';
 import { UpdateUserBody } from './update-user-body';
+import { UserPhotoService } from './user-photo.service';
 import { USER_ID_PATTERN } from './user-id';
 import {
   ApiUserPhotoResponses,
@@ -87,6 +92,7 @@ export class UsersController {
     private readonly ownership: RbacOwnershipService,
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     private readonly emailChangeService: EmailChangeService,
+    private readonly userPhotoService: UserPhotoService,
     configService: ConfigService,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
@@ -233,6 +239,55 @@ export class UsersController {
     }
 
     const user = await this.usersService.updateProfile(userId, body);
+    return toUserProfileResponse(user, this.publicApiBaseUrl);
+  }
+
+  /**
+   * Uploading a photo (1.5 §1.3.4). The same rights as PATCH:
+   * 1. guards: `userId` format (400), access token (401), CSRF (403),
+   *    `users@update` (403 `permission_denied`);
+   * 2. someone else's id needs `users@update_any` (403 `ownership_denied`),
+   *    before the upload is read or the target looked up;
+   * 3. the body: exactly one `file` part (400), at most 5 MiB (413),
+   *    `multipart/form-data` (415);
+   * 4. `UserPhotoService`: image checks (400 / 415), the storage write
+   *    (503), then the transaction (404, 409).
+   *
+   * 200 with the safe profile and its new `photoUrl`.
+   */
+  @Put(':userId/photo')
+  @RequirePermission('users', 'update')
+  @ApiOperation({
+    summary: "Upload or replace a user's photo",
+    description:
+      "Own photo with `users@update`; someone else's also needs " +
+      '`users@update_any`. One JPEG, PNG or WebP of at most 5 MiB, ' +
+      '64-4096 px; stored as a WebP of at most 1024×1024 without metadata.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: [PHOTO_FIELD_NAME],
+      properties: { [PHOTO_FIELD_NAME]: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOkResponse({ type: UserProfileResponse })
+  async replacePhoto(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @Req() request: FastifyRequest,
+  ): Promise<UserProfileResponse> {
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'update_any',
+      operation: 'UsersController.replacePhoto',
+    });
+
+    const upload = await readPhotoUpload(request);
+    const user = await this.userPhotoService.replace(userId, upload);
     return toUserProfileResponse(user, this.publicApiBaseUrl);
   }
 
