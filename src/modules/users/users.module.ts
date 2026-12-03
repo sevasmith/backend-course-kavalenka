@@ -9,6 +9,7 @@ import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
+import { EmailChangeAuditLogger } from './email-change-audit';
 import { EmailChangeSendLimiter } from './email-change-send-limiter';
 import { EmailChangeService } from './email-change.service';
 import { PhotoOrphanSweepService } from './photo-orphan-sweep.service';
@@ -18,6 +19,8 @@ import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { UsersWriteAuditLogger } from './users-write-audit';
+import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -56,6 +59,9 @@ import { UsersService } from './users.service';
     UsersWriteThrottleGuard,
     UsersReadAuditLogger,
     UsersReadAuditInterceptor,
+    UsersWriteAuditLogger,
+    UsersWriteAuditInterceptor,
+    EmailChangeAuditLogger,
   ],
   exports: [UsersService],
 })

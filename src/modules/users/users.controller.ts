@@ -59,6 +59,7 @@ import {
 import { UsersReadUnavailableError } from './users-read-audit';
 import { UsersReadAudit } from './users-read-audit.interceptor';
 import { UsersReadThrottle } from './users-read-throttle.guard';
+import { UsersWriteAudit } from './users-write-audit.interceptor';
 import { UsersWriteThrottle } from './users-write-throttle.guard';
 import { UsersService } from './users.service';
 
@@ -204,6 +205,7 @@ export class UsersController {
   @Patch(':userId')
   @RequirePermission('users', 'update')
   @UsersWriteThrottle()
+  @UsersWriteAudit('profile_update')
   @ApiOperation({
     summary: "Change a user's profile",
     description:
@@ -263,6 +265,7 @@ export class UsersController {
   @Put(':userId/photo')
   @RequirePermission('users', 'update')
   @UsersWriteThrottle()
+  @UsersWriteAudit('photo_replace')
   @ApiOperation({
     summary: "Upload or replace a user's photo",
     description:
@@ -308,6 +311,7 @@ export class UsersController {
   @Delete(':userId/photo')
   @RequirePermission('users', 'update')
   @UsersWriteThrottle()
+  @UsersWriteAudit('photo_clear')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: "Remove a user's photo",

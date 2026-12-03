@@ -1,18 +1,12 @@
-import {
-  Inject,
-  Injectable,
-  Logger,
-  NotFoundException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 
-import { apiError, ErrorCode } from '@/core/http/api-error';
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import { UserProfileSource } from './dto/user-profile.dto';
 import { PhotoPipelineService } from './photo-pipeline.service';
 import type { PhotoUpload } from './photo-upload';
+import { UsersWriteUnavailableError } from './users-write-audit';
 import { UsersService } from './users.service';
 
 /**
@@ -58,11 +52,10 @@ export class UserPhotoService {
       this.logger.warn(
         `Photo upload refused, userId=${userId}, reason=storage_unavailable`,
       );
-      throw new ServiceUnavailableException(
-        apiError(
-          ErrorCode.SERVICE_UNAVAILABLE,
-          'Photo storage is temporarily unavailable',
-        ),
+      // `storage` in the `users.write` audit line; a neutral 503 body.
+      throw new UsersWriteUnavailableError(
+        'storage',
+        'Photo storage is temporarily unavailable',
       );
     }
 

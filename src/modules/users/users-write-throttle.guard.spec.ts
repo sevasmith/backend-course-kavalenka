@@ -4,9 +4,14 @@ import {
   HttpStatus,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { ThrottlerStorage } from '@nestjs/throttler';
 
 import { ConfigService } from '@/core/config/config.service';
+import {
+  USERS_WRITE_OPERATION_KEY,
+  UsersWriteAuditLogger,
+} from './users-write-audit';
 import {
   USERS_WRITE_THROTTLER,
   UsersWriteThrottleGuard,
@@ -23,8 +28,10 @@ describe('UsersWriteThrottleGuard', () => {
 
   let increment: jest.Mock;
   let guard: UsersWriteThrottleGuard;
+  let record: jest.Mock;
 
   function update() {}
+  Reflect.defineMetadata(USERS_WRITE_OPERATION_KEY, 'profile_update', update);
 
   const contextFor = (
     user: { id: string } | undefined,
@@ -33,6 +40,7 @@ describe('UsersWriteThrottleGuard', () => {
     ({
       switchToHttp: () => ({
         getRequest: () => ({ user, params: { userId } }),
+        getResponse: () => ({ elapsedTime: 2.4 }),
       }),
       getClass: () => ({ name: 'UsersController' }),
       getHandler: () => update,
@@ -42,9 +50,12 @@ describe('UsersWriteThrottleGuard', () => {
     increment = jest
       .fn()
       .mockResolvedValue({ isBlocked: false, timeToBlockExpire: 0 });
+    record = jest.fn();
     guard = new UsersWriteThrottleGuard(
       { increment } as unknown as ThrottlerStorage,
       { get: (key: string) => settings[key] } as unknown as ConfigService,
+      new Reflector(),
+      { record } as unknown as UsersWriteAuditLogger,
     );
   });
 
@@ -89,6 +100,28 @@ describe('UsersWriteThrottleGuard', () => {
       code: 'rate_limit_exceeded',
       details: { retryAfterSeconds: 1800 },
     });
+  });
+
+  it('audits a 429 as users.write, without the target', async () => {
+    increment.mockResolvedValue({ isBlocked: true, timeToBlockExpire: 1 });
+
+    await guard
+      .canActivate(contextFor({ id: ALICE }, BOB))
+      .catch(() => undefined);
+
+    expect(record).toHaveBeenCalledWith({
+      operation: 'profile_update',
+      actorUserId: ALICE,
+      result: 429,
+      reason: 'rate_limited',
+      durationMs: 2,
+    });
+  });
+
+  it('audits nothing while under the limit', async () => {
+    await guard.canActivate(contextFor({ id: ALICE }, ALICE));
+
+    expect(record).not.toHaveBeenCalled();
   });
 
   it('refuses without an authenticated user and counts nothing', async () => {

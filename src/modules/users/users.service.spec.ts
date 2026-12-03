@@ -15,6 +15,7 @@ import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { User } from './user.entity';
 import { UsersReadUnavailableError } from './users-read-audit';
+import { UsersWriteAuditLogger } from './users-write-audit';
 import {
   EmailTakenError,
   UserNotEditableError,
@@ -56,6 +57,8 @@ describe('UsersService', () => {
   let loginChallenges: { update: jest.Mock };
   let emailChallenges: { update: jest.Mock };
   let cleanupJobs: { insert: jest.Mock };
+  let audit: { change: jest.Mock };
+  const CLEANUP_JOB_ID = '7d3e9a10-2b4c-4f6e-8a1b-9c0d1e2f3a4b';
 
   const data = {
     email: 'user@example.com',
@@ -77,7 +80,12 @@ describe('UsersService', () => {
     };
     loginChallenges = { update: jest.fn().mockResolvedValue(undefined) };
     emailChallenges = { update: jest.fn().mockResolvedValue(undefined) };
-    cleanupJobs = { insert: jest.fn().mockResolvedValue(undefined) };
+    cleanupJobs = {
+      insert: jest
+        .fn()
+        .mockResolvedValue({ identifiers: [{ id: CLEANUP_JOB_ID }] }),
+    };
+    audit = { change: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -96,6 +104,7 @@ describe('UsersService', () => {
           provide: getRepositoryToken(StorageCleanupJob),
           useValue: cleanupJobs,
         },
+        { provide: UsersWriteAuditLogger, useValue: audit },
       ],
     }).compile();
 
@@ -362,6 +371,8 @@ describe('UsersService', () => {
       expect(repository.update).not.toHaveBeenCalled();
       expect(emailChallenges.update).not.toHaveBeenCalled();
       expect(profile.updatedAt).toBe(oldUpdatedAt);
+      // Nothing changed, so no transition is logged.
+      expect(audit.change).not.toHaveBeenCalled();
       expect(profile).not.toHaveProperty('passwordHash');
     });
 
@@ -421,6 +432,50 @@ describe('UsersService', () => {
     });
 
     describe('status', () => {
+      it('logs the active -> blocked transition after the commit', async () => {
+        givenUser(storedUser());
+
+        await service.updateProfile(id, { status: UserStatus.BLOCKED });
+
+        expect(audit.change).toHaveBeenCalledWith({
+          event: 'status_changed',
+          targetUserId: id,
+          from: 'active',
+          to: 'blocked',
+        });
+      });
+
+      it('logs the blocked -> active transition', async () => {
+        givenUser(storedUser({ status: UserStatus.BLOCKED }));
+
+        await service.updateProfile(id, { status: UserStatus.ACTIVE });
+
+        expect(audit.change).toHaveBeenCalledWith(
+          expect.objectContaining({ from: 'blocked', to: 'active' }),
+        );
+      });
+
+      it('logs no transition when the change is refused', async () => {
+        givenUser(storedUser());
+        policyChange.assertOtherActiveRbacManager.mockRejectedValue(
+          new Error('refused'),
+        );
+
+        await service
+          .updateProfile(id, { status: UserStatus.BLOCKED })
+          .catch(() => undefined);
+
+        expect(audit.change).not.toHaveBeenCalled();
+      });
+
+      it('logs no transition for a name-only change', async () => {
+        givenUser(storedUser());
+
+        await service.updateProfile(id, { displayName: 'Bob' });
+
+        expect(audit.change).not.toHaveBeenCalled();
+      });
+
       it('blocking: RBAC lock, then user lock, then the rule, then the UPDATE', async () => {
         givenUser(storedUser());
 
@@ -650,6 +705,39 @@ describe('UsersService', () => {
       expect(result).not.toHaveProperty('passwordHash');
     });
 
+    it('logs photo_replaced with the cleanup job id, never the key', async () => {
+      givenUser(storedUser());
+
+      await service.replacePhoto(id, newKey);
+
+      expect(audit.change).toHaveBeenCalledWith({
+        event: 'photo_replaced',
+        targetUserId: id,
+        cleanupJobId: CLEANUP_JOB_ID,
+      });
+    });
+
+    it('logs photo_uploaded without a cleanup job for a first photo', async () => {
+      givenUser(storedUser({ photoKey: null }));
+
+      await service.replacePhoto(id, newKey);
+
+      expect(audit.change).toHaveBeenCalledWith({
+        event: 'photo_uploaded',
+        targetUserId: id,
+        cleanupJobId: undefined,
+      });
+    });
+
+    it('logs nothing when the transaction fails', async () => {
+      givenUser(storedUser());
+      cleanupJobs.insert.mockRejectedValue(new Error('connection lost'));
+
+      await service.replacePhoto(id, newKey).catch(() => undefined);
+
+      expect(audit.change).not.toHaveBeenCalled();
+    });
+
     it('creates no cleanup job when there was no photo', async () => {
       givenUser(storedUser({ photoKey: null }));
 
@@ -730,12 +818,25 @@ describe('UsersService', () => {
       });
     });
 
+    it('logs photo_cleared with the cleanup job id', async () => {
+      repository.findOne.mockResolvedValueOnce(storedUser());
+
+      await service.clearPhoto(id);
+
+      expect(audit.change).toHaveBeenCalledWith({
+        event: 'photo_cleared',
+        targetUserId: id,
+        cleanupJobId: CLEANUP_JOB_ID,
+      });
+    });
+
     it('changes nothing when there is no photo (updatedAt stays)', async () => {
       repository.findOne.mockResolvedValueOnce(storedUser({ photoKey: null }));
 
       await expect(service.clearPhoto(id)).resolves.toBeUndefined();
       expect(repository.update).not.toHaveBeenCalled();
       expect(cleanupJobs.insert).not.toHaveBeenCalled();
+      expect(audit.change).not.toHaveBeenCalled();
     });
 
     it('is 404 for a missing user, and for a non-UUID without a query', async () => {

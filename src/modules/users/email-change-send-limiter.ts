@@ -1,8 +1,9 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ThrottlerStorage } from '@nestjs/throttler';
 
 import { ConfigService } from '@/core/config/config.service';
 import { rateLimitExceeded } from '@/core/throttler/api-throttler.guard';
+import { EmailChangeAuditLogger } from './email-change-audit';
 
 /** The throttler name, also the prefix of its keys in the shared storage. */
 export const EMAIL_CHANGE_THROTTLER = 'email_change';
@@ -23,13 +24,13 @@ export const EMAIL_CHANGE_THROTTLER = 'email_change';
  */
 @Injectable()
 export class EmailChangeSendLimiter {
-  private readonly logger = new Logger(EmailChangeSendLimiter.name);
   private readonly ttl: number;
   private readonly limit: number;
 
   constructor(
     @Inject(ThrottlerStorage) private readonly storage: ThrottlerStorage,
     config: ConfigService,
+    private readonly audit: EmailChangeAuditLogger,
   ) {
     this.ttl = Number(config.get('THROTTLE_EMAIL_CHANGE_TTL'));
     this.limit = Number(config.get('THROTTLE_EMAIL_CHANGE_LIMIT'));
@@ -46,9 +47,12 @@ export class EmailChangeSendLimiter {
     );
 
     if (isBlocked) {
-      this.logger.warn(
-        `Rate limit exceeded, limit=email_change, userId=${userId}`,
-      );
+      this.audit.record({
+        event: 'rate_limited',
+        userId,
+        reason: 'hourly_limit',
+        retryAfterSeconds: Math.max(1, Math.ceil(timeToBlockExpire)),
+      });
       throw rateLimitExceeded(timeToBlockExpire);
     }
   }

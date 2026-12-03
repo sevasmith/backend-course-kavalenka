@@ -4,7 +4,6 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
-  Logger,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -13,6 +12,10 @@ import { Transactional } from 'typeorm-transactional';
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { MailService } from '@/core/mail/mail.service';
+import {
+  EmailChangeAuditEventName,
+  EmailChangeAuditLogger,
+} from './email-change-audit';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
 import { EmailChangeSendLimiter } from './email-change-send-limiter';
@@ -23,7 +26,6 @@ import {
   EMAIL_CHANGE_CHALLENGE_TTL_SECONDS,
   EMAIL_CHANGE_RESEND_AFTER_SECONDS,
   EMAIL_CHANGE_TOO_SOON_MESSAGE,
-  EMAIL_CHANGE_MAX_ATTEMPTS,
   EmailChangeAccepted,
   EmailChangeChallengeConsumedReason,
   EmailChangeChallengeMethod,
@@ -50,14 +52,13 @@ import { UsersService } from './users.service';
  */
 @Injectable()
 export class EmailChangeService {
-  private readonly logger = new Logger(EmailChangeService.name);
-
   constructor(
     private readonly configService: ConfigService,
     private readonly usersService: UsersService,
     private readonly challengeService: EmailChangeChallengeService,
     private readonly mailService: MailService,
     private readonly sendLimiter: EmailChangeSendLimiter,
+    private readonly audit: EmailChangeAuditLogger,
   ) {}
 
   /**
@@ -69,10 +70,12 @@ export class EmailChangeService {
       () => this.replaceChallenge(userId, newEmail),
       userId,
     );
-    this.logger.log(
-      `Email change challenge created, method=${created.challenge.method}, ` +
-        `challengeId=${created.challenge.id}, userId=${userId}`,
-    );
+    this.audit.record({
+      event: 'created',
+      userId,
+      challengeId: created.challenge.id,
+      method: created.challenge.method,
+    });
     return this.sendAndAccept(created);
   }
 
@@ -88,10 +91,12 @@ export class EmailChangeService {
       () => this.rotateChallenge(userId, challengeId),
       userId,
     );
-    this.logger.log(
-      `Email change challenge resent, method=${rotated.challenge.method}, ` +
-        `challengeId=${challengeId}, userId=${userId}`,
-    );
+    this.audit.record({
+      event: 'resent',
+      userId,
+      challengeId,
+      method: rotated.challenge.method,
+    });
     return this.sendAndAccept(rotated);
   }
 
@@ -126,9 +131,12 @@ export class EmailChangeService {
         previous,
         EmailChangeChallengeConsumedReason.REPLACED,
       );
-      this.logger.log(
-        `Email change challenge replaced, oldChallengeId=${previous.id}, userId=${userId}`,
-      );
+      this.audit.record({
+        event: 'replaced',
+        userId,
+        challengeId: previous.id,
+        method: previous.method,
+      });
     }
 
     // The server picks the method; the client never chooses it.
@@ -155,9 +163,12 @@ export class EmailChangeService {
       userId,
     );
     if (!challenge) {
-      this.logger.warn(
-        `Email change resend rejected, reason=not_found, challengeId=${challengeId}, userId=${userId}`,
-      );
+      this.audit.record({
+        event: 'rejected',
+        userId,
+        challengeId,
+        reason: 'not_found',
+      });
       throw invalidChallengeError();
     }
     if (challenge.consumedAt !== null) {
@@ -185,9 +196,12 @@ export class EmailChangeService {
   ): Promise<UserProfileSource> {
     const target = this.parseConfirmation(dto);
     if (!target) {
-      this.logger.warn(
-        `Email change confirmation rejected, reason=bad_token, userId=${userId}`,
-      );
+      this.audit.record({
+        event: 'rejected',
+        userId,
+        method: EmailChangeChallengeMethod.MAGIC_LINK,
+        reason: 'bad_token',
+      });
       throw invalidChallengeError();
     }
 
@@ -197,22 +211,25 @@ export class EmailChangeService {
     );
 
     if (outcome.confirmed) {
-      this.logger.log(
-        `Email change confirmed, method=${target.method}, ` +
-          `challengeId=${target.challengeId}, userId=${userId}`,
-      );
+      this.audit.record({
+        event: 'confirmed',
+        userId,
+        challengeId: target.challengeId,
+        method: target.method,
+      });
       return outcome.profile;
     }
 
     const { reason, consumedReason, attempts } = outcome;
-    this.logger.warn(
-      `Email change confirmation rejected, reason=${reason}` +
-        (consumedReason ? `, consumedReason=${consumedReason}` : '') +
-        `, method=${target.method}, challengeId=${target.challengeId}, userId=${userId}` +
-        (attempts !== undefined
-          ? `, attempts=${attempts}/${EMAIL_CHANGE_MAX_ATTEMPTS}`
-          : ''),
-    );
+    this.audit.record({
+      event: CONFIRM_REFUSAL_EVENTS[reason],
+      userId,
+      challengeId: target.challengeId,
+      method: target.method,
+      reason,
+      consumedReason,
+      attempts,
+    });
 
     switch (reason) {
       case 'consumed':
@@ -345,9 +362,7 @@ export class EmailChangeService {
   private async lockActiveUser(userId: string): Promise<User> {
     const user = await this.usersService.findByIdForUpdate(userId);
     if (user?.status !== UserStatus.ACTIVE) {
-      this.logger.warn(
-        `Email change rejected, reason=user_inactive, userId=${userId}`,
-      );
+      this.audit.record({ event: 'rejected', userId, reason: 'user_inactive' });
       throw sessionNoLongerValidError();
     }
     return user;
@@ -372,9 +387,11 @@ export class EmailChangeService {
       return;
     }
 
-    this.logger.warn(
-      `Email change rejected, reason=${isCurrent ? 'same_email' : 'email_taken'}, userId=${user.id}`,
-    );
+    this.audit.record({
+      event: 'conflict',
+      userId: user.id,
+      reason: isCurrent ? 'same_email' : 'email_taken',
+    });
     throw new ConflictException(
       apiError(ErrorCode.CONFLICT, EMAIL_UNAVAILABLE_MESSAGE),
     );
@@ -382,10 +399,14 @@ export class EmailChangeService {
 
   /** Logs why a resend was refused and throws the answer for that reason. */
   private rejectConsumed(challenge: EmailChangeChallenge): never {
-    this.logger.warn(
-      `Email change resend rejected, reason=${challenge.consumedReason}, ` +
-        `method=${challenge.method}, challengeId=${challenge.id}, userId=${challenge.userId}`,
-    );
+    this.audit.record({
+      event: 'rejected',
+      userId: challenge.userId,
+      challengeId: challenge.id,
+      method: challenge.method,
+      reason: 'consumed',
+      consumedReason: challenge.consumedReason,
+    });
     throw consumedChallengeError(challenge.consumedReason);
   }
 
@@ -397,11 +418,14 @@ export class EmailChangeService {
       return;
     }
 
-    this.logger.warn(
-      `Email change rejected, reason=too_soon, method=${challenge.method}, ` +
-        `challengeId=${challenge.id}, userId=${challenge.userId}, ` +
-        `retryAfterSeconds=${retryAfterSeconds}`,
-    );
+    this.audit.record({
+      event: 'rate_limited',
+      userId: challenge.userId,
+      challengeId: challenge.id,
+      method: challenge.method,
+      reason: 'too_soon',
+      retryAfterSeconds,
+    });
     throw new HttpException(
       apiError(ErrorCode.RATE_LIMIT_EXCEEDED, EMAIL_CHANGE_TOO_SOON_MESSAGE, {
         retryAfterSeconds,
@@ -425,9 +449,12 @@ export class EmailChangeService {
       if (error instanceof HttpException) {
         throw error;
       }
-      this.logger.error(
-        `Email change not committed, userId=${userId}: ${(error as Error).name}`,
-      );
+      // Error name only: the message may contain the query and its values.
+      this.audit.record({
+        event: 'unavailable',
+        userId,
+        reason: `database:${(error as Error).name}`,
+      });
       throw new ServiceUnavailableException(
         apiError(
           ErrorCode.SERVICE_UNAVAILABLE,
@@ -466,10 +493,13 @@ export class EmailChangeService {
     } catch (error) {
       // The code only: an SMTP error message can quote the recipient address.
       const { code, name } = error as Error & { code?: string };
-      this.logger.error(
-        `Email change email failed, method=${challenge.method}, ` +
-          `challengeId=${challenge.id}, userId=${challenge.userId}: ${code ?? name}`,
-      );
+      this.audit.record({
+        event: 'email_failed',
+        userId: challenge.userId,
+        challengeId: challenge.id,
+        method: challenge.method,
+        reason: `smtp:${code ?? name}`,
+      });
       throw new ServiceUnavailableException(
         apiError(
           ErrorCode.SERVICE_UNAVAILABLE,
@@ -484,10 +514,12 @@ export class EmailChangeService {
       );
     }
 
-    this.logger.log(
-      `Email change email sent, method=${challenge.method}, ` +
-        `challengeId=${challenge.id}, userId=${challenge.userId}`,
-    );
+    this.audit.record({
+      event: 'email_sent',
+      userId: challenge.userId,
+      challengeId: challenge.id,
+      method: challenge.method,
+    });
     return accepted;
   }
 
@@ -531,6 +563,21 @@ function consumedChallengeError(
       return invalidChallengeError();
   }
 }
+
+/** The audit event of each confirm refusal (theory 1.5 §1.5). */
+const CONFIRM_REFUSAL_EVENTS: Record<
+  Exclude<ConfirmOutcome, { confirmed: true }>['reason'],
+  EmailChangeAuditEventName
+> = {
+  not_found: 'rejected',
+  wrong_method: 'rejected',
+  consumed: 'rejected',
+  expired: 'expired',
+  user_inactive: 'rejected',
+  wrong_secret: 'incorrect_entry',
+  attempts_exhausted: 'attempts_exhausted',
+  email_conflict: 'conflict',
+};
 
 function invalidChallengeError(): BadRequestException {
   return new BadRequestException(

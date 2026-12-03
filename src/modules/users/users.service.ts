@@ -4,7 +4,6 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
@@ -12,7 +11,6 @@ import { User } from './user.entity';
 import { IsNull, Repository } from 'typeorm';
 import { Transactional } from 'typeorm-transactional';
 import { isUniqueViolation } from '@/core/database/pg-errors';
-import { apiError, ErrorCode } from '@/core/http/api-error';
 import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
 import { StorageCleanupJobReason } from '@/core/storage/storage-cleanup-job.types';
 import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
@@ -24,6 +22,21 @@ import { UserProfileSource } from './dto/user-profile.dto';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeConsumedReason } from './email-change-challenge.types';
 import { UsersReadUnavailableError } from './users-read-audit';
+import {
+  UsersChangeEvent,
+  UsersWriteAuditLogger,
+  UsersWriteOperation,
+  UsersWriteUnavailableError,
+} from './users-write-audit';
+
+/**
+ * What a write transaction returns: the route's answer, plus the change
+ * events to log once it has committed.
+ */
+interface CommittedChange<T> {
+  value: T;
+  events: UsersChangeEvent[];
+}
 
 /** What the photo route needs to decide: no email, name or timestamps. */
 export type UserPhotoRef = Pick<User, 'id' | 'status' | 'photoKey'>;
@@ -83,6 +96,7 @@ export class UsersService {
     // A replaced photo's object is deleted later by the cleanup worker.
     @InjectRepository(StorageCleanupJob)
     private readonly cleanupJobsRepository: Repository<StorageCleanupJob>,
+    private readonly audit: UsersWriteAuditLogger,
   ) {}
 
   async createUser(data: CreateUserData): Promise<User> {
@@ -172,7 +186,7 @@ export class UsersService {
     id: string,
     changes: UserProfileChanges,
   ): Promise<UserProfileSource> {
-    return this.writeOr503('profile_update', id, () =>
+    return this.commitChange('profile_update', id, () =>
       this.updateProfileInTransaction(id, changes),
     );
   }
@@ -181,7 +195,7 @@ export class UsersService {
   private async updateProfileInTransaction(
     id: string,
     changes: UserProfileChanges,
-  ): Promise<UserProfileSource> {
+  ): Promise<CommittedChange<UserProfileSource>> {
     // Not a UUID: can't exist, and Postgres would fail the cast.
     if (!isUUID(id)) {
       throw new NotFoundException('User not found');
@@ -195,7 +209,7 @@ export class UsersService {
 
     const changed = this.changedFields(user, changes);
     if (Object.keys(changed).length === 0) {
-      return this.toProfileSource(user);
+      return { value: this.toProfileSource(user), events: [] };
     }
 
     const isBlocking = changed.status === UserStatus.BLOCKED;
@@ -231,7 +245,20 @@ export class UsersService {
       );
     }
 
-    return this.reloadProfile(user.id);
+    // `active` <-> `blocked` (theory 1.5 §1.5): the only status change a
+    // PATCH can make.
+    const events: UsersChangeEvent[] =
+      changed.status !== undefined
+        ? [
+            {
+              event: 'status_changed',
+              targetUserId: user.id,
+              from: user.status,
+              to: changed.status,
+            },
+          ]
+        : [];
+    return { value: await this.reloadProfile(user.id), events };
   }
 
   /**
@@ -247,7 +274,7 @@ export class UsersService {
    * Any error rolls everything back; the caller then removes the new object.
    */
   replacePhoto(id: string, photoKey: string): Promise<UserProfileSource> {
-    return this.writeOr503('photo_replace', id, () =>
+    return this.commitChange('photo_replace', id, () =>
       this.replacePhotoInTransaction(id, photoKey),
     );
   }
@@ -256,7 +283,7 @@ export class UsersService {
   private async replacePhotoInTransaction(
     id: string,
     photoKey: string,
-  ): Promise<UserProfileSource> {
+  ): Promise<CommittedChange<UserProfileSource>> {
     if (!isUUID(id)) {
       throw new NotFoundException('User not found');
     }
@@ -265,14 +292,23 @@ export class UsersService {
     const oldPhotoKey = user.photoKey;
 
     await this.usersRepository.update(user.id, { photoKey });
-    if (oldPhotoKey) {
-      await this.cleanupJobsRepository.insert({
-        objectKey: oldPhotoKey,
-        reason: StorageCleanupJobReason.PHOTO_REPLACED,
-      });
-    }
+    const cleanupJobId = oldPhotoKey
+      ? await this.queueCleanup(
+          oldPhotoKey,
+          StorageCleanupJobReason.PHOTO_REPLACED,
+        )
+      : undefined;
 
-    return this.reloadProfile(user.id);
+    return {
+      value: await this.reloadProfile(user.id),
+      events: [
+        {
+          event: oldPhotoKey ? 'photo_replaced' : 'photo_uploaded',
+          targetUserId: user.id,
+          cleanupJobId,
+        },
+      ],
+    };
   }
 
   /**
@@ -289,27 +325,48 @@ export class UsersService {
    * commit, so a storage outage can't bring the reference back.
    */
   clearPhoto(id: string): Promise<void> {
-    return this.writeOr503('photo_clear', id, () =>
+    return this.commitChange('photo_clear', id, () =>
       this.clearPhotoInTransaction(id),
     );
   }
 
   @Transactional()
-  private async clearPhotoInTransaction(id: string): Promise<void> {
+  private async clearPhotoInTransaction(
+    id: string,
+  ): Promise<CommittedChange<void>> {
     if (!isUUID(id)) {
       throw new NotFoundException('User not found');
     }
 
     const user = await this.lockEditableUser(id);
     if (!user.photoKey) {
-      return;
+      return { value: undefined, events: [] };
     }
 
     await this.usersRepository.update(user.id, { photoKey: null });
-    await this.cleanupJobsRepository.insert({
-      objectKey: user.photoKey,
-      reason: StorageCleanupJobReason.PHOTO_CLEARED,
+    const cleanupJobId = await this.queueCleanup(
+      user.photoKey,
+      StorageCleanupJobReason.PHOTO_CLEARED,
+    );
+    return {
+      value: undefined,
+      events: [{ event: 'photo_cleared', targetUserId: user.id, cleanupJobId }],
+    };
+  }
+
+  /**
+   * Queues an object for the cleanup worker and returns the job id: the
+   * audit line names the job, never the object key.
+   */
+  private async queueCleanup(
+    objectKey: string,
+    reason: StorageCleanupJobReason,
+  ): Promise<string | undefined> {
+    const inserted = await this.cleanupJobsRepository.insert({
+      objectKey,
+      reason,
     });
+    return (inserted?.identifiers?.[0] as { id?: string } | undefined)?.id;
   }
 
   /**
@@ -445,22 +502,29 @@ export class UsersService {
   }
 
   /**
-   * Runs a write transaction of a changing route. An `HttpException` is a
-   * decided answer (404, 409, the RBAC 503) and passes through. Anything
-   * else means the transaction didn't commit (the database is down, the
-   * connection dropped): nothing changed, so 503 `service_unavailable`, not
-   * a 500 that looks like a bug.
+   * Runs a write transaction of a changing route, then logs what it did.
+   *
+   * - An `HttpException` is a decided answer (404, 409, the RBAC 503) and
+   *   passes through.
+   * - Anything else means the transaction didn't commit (the database is
+   *   down, the connection dropped): nothing changed, so 503
+   *   `service_unavailable` (reason `database` in the audit line), not a
+   *   500 that looks like a bug.
+   * - The change events are logged only here, after the commit: a
+   *   rolled-back change is never logged as done.
    *
    * Outside the `@Transactional()` method on purpose: when the database is
-   * down, even opening the transaction fails, before the method body runs.
+   * down, even opening the transaction fails, before the method body runs;
+   * and inside it the commit hasn't happened yet.
    */
-  private async writeOr503<T>(
-    operation: 'profile_update' | 'photo_replace' | 'photo_clear',
+  private async commitChange<T>(
+    operation: UsersWriteOperation,
     userId: string,
-    write: () => Promise<T>,
+    write: () => Promise<CommittedChange<T>>,
   ): Promise<T> {
+    let committed: CommittedChange<T>;
     try {
-      return await write();
+      committed = await write();
     } catch (error) {
       if (error instanceof HttpException) {
         throw error;
@@ -470,13 +534,14 @@ export class UsersService {
         `User write failed, operation=${operation}, userId=${userId}, ` +
           `reason=database: ${(error as Error).name}`,
       );
-      throw new ServiceUnavailableException(
-        apiError(
-          ErrorCode.SERVICE_UNAVAILABLE,
-          'User data is temporarily unavailable',
-        ),
+      throw new UsersWriteUnavailableError(
+        'database',
+        'User data is temporarily unavailable',
       );
     }
+
+    committed.events.forEach((event) => this.audit.change(event));
+    return committed.value;
   }
 
   /**

@@ -10,6 +10,7 @@ import {
   EmailChangeChallengeConsumedReason,
   EmailChangeChallengeMethod,
 } from './email-change-challenge.types';
+import { EmailChangeAuditLogger } from './email-change-audit';
 import { EmailChangeSendLimiter } from './email-change-send-limiter';
 import { EmailChangeService } from './email-change.service';
 import { UserStatus } from './user.types';
@@ -49,6 +50,7 @@ describe('EmailChangeService', () => {
     parseMagicLinkToken: jest.Mock;
   };
   let sendLimiter: { consume: jest.Mock };
+  let audit: { record: jest.Mock };
   let mailService: {
     sendEmailChangeOtp: jest.Mock;
     sendEmailChangeMagicLink: jest.Mock;
@@ -129,6 +131,7 @@ describe('EmailChangeService', () => {
       }),
     };
     sendLimiter = { consume: jest.fn().mockResolvedValue(undefined) };
+    audit = { record: jest.fn() };
     mailService = {
       sendEmailChangeOtp: jest.fn().mockResolvedValue(undefined),
       sendEmailChangeMagicLink: jest.fn().mockResolvedValue(undefined),
@@ -142,6 +145,7 @@ describe('EmailChangeService', () => {
         { provide: EmailChangeChallengeService, useValue: challengeService },
         { provide: MailService, useValue: mailService },
         { provide: EmailChangeSendLimiter, useValue: sendLimiter },
+        { provide: EmailChangeAuditLogger, useValue: audit },
       ],
     }).compile();
 
@@ -314,6 +318,22 @@ describe('EmailChangeService', () => {
       });
       expect(JSON.stringify(body)).not.toContain('123456');
       expect(JSON.stringify(body)).not.toContain(newEmail);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'email_failed', challengeId }),
+      );
+    });
+
+    it('logs created and email_sent, never the address or the secret', async () => {
+      await service.start(userId, newEmail);
+
+      const events = audit.record.mock.calls.map(
+        ([event]: [{ event: string }]) => event.event,
+      );
+      expect(events).toEqual(['created', 'email_sent']);
+      const logged = JSON.stringify(audit.record.mock.calls);
+      expect(logged).not.toContain(newEmail);
+      expect(logged).not.toContain('old@example.com');
+      expect(logged).not.toContain('123456');
     });
   });
 
@@ -476,6 +496,9 @@ describe('EmailChangeService', () => {
       expect(status).toBe(400);
       expect(challengeService.registerWrongOtp).not.toHaveBeenCalled();
       expect(challengeService.secretMatches).not.toHaveBeenCalled();
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'expired', challengeId }),
+      );
     });
 
     it('a user no longer active: consumes as user_inactive and answers 401', async () => {
@@ -505,6 +528,14 @@ describe('EmailChangeService', () => {
       expect(status).toBe(400);
       expect(challengeService.registerWrongOtp).toHaveBeenCalled();
       expect(usersService.changeEmailOrConflict).not.toHaveBeenCalled();
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'incorrect_entry',
+          challengeId,
+          method: 'otp',
+          attempts: 2,
+        }),
+      );
     });
 
     it('the fifth wrong OTP is a 400 that says to start again', async () => {

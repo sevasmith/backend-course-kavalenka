@@ -2,6 +2,7 @@ import { HttpException, HttpStatus } from '@nestjs/common';
 import { ThrottlerStorageService } from '@nestjs/throttler';
 
 import { ConfigService } from '@/core/config/config.service';
+import { EmailChangeAuditLogger } from './email-change-audit';
 import { EmailChangeSendLimiter } from './email-change-send-limiter';
 
 describe('EmailChangeSendLimiter', () => {
@@ -16,13 +17,17 @@ describe('EmailChangeSendLimiter', () => {
   // The real in-memory storage: the test checks the actual counting.
   let storage: ThrottlerStorageService;
   let limiter: EmailChangeSendLimiter;
+  let record: jest.Mock;
 
   beforeEach(() => {
     jest.useFakeTimers();
     storage = new ThrottlerStorageService();
-    limiter = new EmailChangeSendLimiter(storage, {
-      get: (key: string) => settings[key],
-    } as unknown as ConfigService);
+    record = jest.fn();
+    limiter = new EmailChangeSendLimiter(
+      storage,
+      { get: (key: string) => settings[key] } as unknown as ConfigService,
+      { record } as unknown as EmailChangeAuditLogger,
+    );
   });
 
   afterEach(() => {
@@ -46,6 +51,13 @@ describe('EmailChangeSendLimiter', () => {
     expect((error as HttpException).getResponse()).toMatchObject({
       code: 'rate_limit_exceeded',
       details: { retryAfterSeconds: 3600 },
+    });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith({
+      event: 'rate_limited',
+      userId: ALICE,
+      reason: 'hourly_limit',
+      retryAfterSeconds: 3600,
     });
   });
 

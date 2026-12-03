@@ -14,6 +14,7 @@ import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { USER_ID_PATTERN } from './user-id';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
@@ -46,6 +47,8 @@ describe('Users OpenAPI document', () => {
       .overrideGuard(UsersWriteThrottleGuard)
       .useValue({ canActivate: () => true })
       .overrideInterceptor(UsersReadAuditInterceptor)
+      .useValue({ intercept: () => undefined })
+      .overrideInterceptor(UsersWriteAuditInterceptor)
       .useValue({ intercept: () => undefined })
       .compile();
 

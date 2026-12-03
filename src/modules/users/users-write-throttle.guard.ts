@@ -1,17 +1,25 @@
 import {
   CanActivate,
   ExecutionContext,
+  HttpStatus,
   Inject,
   Injectable,
-  Logger,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { ThrottlerStorage } from '@nestjs/throttler';
+import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { rateLimitExceeded } from '@/core/throttler/api-throttler.guard';
 import type { AuthenticatedRequest } from '@/modules/rbac/rbac.guard';
+import { elapsedMs } from './users-read-audit';
+import {
+  USERS_WRITE_OPERATION_KEY,
+  UsersWriteAuditLogger,
+  UsersWriteOperation,
+} from './users-write-audit';
 
 /** The throttler name, also the prefix of its keys in the shared storage. */
 export const USERS_WRITE_THROTTLER = 'users_write';
@@ -33,13 +41,14 @@ export const USERS_WRITE_THROTTLER = 'users_write';
  */
 @Injectable()
 export class UsersWriteThrottleGuard implements CanActivate {
-  private readonly logger = new Logger(UsersWriteThrottleGuard.name);
   private readonly ttl: number;
   private readonly limit: number;
 
   constructor(
     @Inject(ThrottlerStorage) private readonly storage: ThrottlerStorage,
     config: ConfigService,
+    private readonly reflector: Reflector,
+    private readonly audit: UsersWriteAuditLogger,
   ) {
     this.ttl = Number(config.get('THROTTLE_USERS_WRITE_TTL'));
     this.limit = Number(config.get('THROTTLE_USERS_WRITE_LIMIT'));
@@ -64,13 +73,23 @@ export class UsersWriteThrottleGuard implements CanActivate {
     );
 
     if (isBlocked) {
-      // Only ids and the handler name: no target (not admitted to it yet),
-      // no body, no IP.
-      this.logger.warn(
-        `Rate limit exceeded, limit=users_write, ` +
-          `route=${context.getClass().name}.${context.getHandler().name}, ` +
-          `actorUserId=${actorUserId}`,
+      // No `targetUserId`: the actor was not admitted to the target yet
+      // (the ownership check comes after this guard). No body, no IP.
+      const operation = this.reflector.get<UsersWriteOperation | undefined>(
+        USERS_WRITE_OPERATION_KEY,
+        context.getHandler(),
       );
+      if (operation) {
+        this.audit.record({
+          operation,
+          actorUserId,
+          result: HttpStatus.TOO_MANY_REQUESTS,
+          reason: 'rate_limited',
+          durationMs: elapsedMs(
+            context.switchToHttp().getResponse<FastifyReply>(),
+          ),
+        });
+      }
       throw rateLimitExceeded(timeToBlockExpire);
     }
 

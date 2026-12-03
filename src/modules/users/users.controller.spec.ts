@@ -30,6 +30,8 @@ import {
 } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { USERS_WRITE_OPERATION_KEY } from './users-write-audit';
+import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
@@ -119,6 +121,20 @@ describe('UsersController', () => {
       expect(Reflect.getMetadata('THROTTLER:SKIPdefault', method)).toBe(true);
     },
   );
+
+  it.each([
+    ['update', 'profile_update'],
+    ['replacePhoto', 'photo_replace'],
+    ['clearPhoto', 'photo_clear'],
+  ] as const)('%s is audited as the %s operation', (handler, operation) => {
+    const method = UsersController.prototype[handler];
+    expect(Reflect.getMetadata(USERS_WRITE_OPERATION_KEY, method)).toBe(
+      operation,
+    );
+    expect(Reflect.getMetadata(INTERCEPTORS_METADATA, method)).toEqual([
+      UsersWriteAuditInterceptor,
+    ]);
+  });
 
   it.each(['update', 'replacePhoto', 'clearPhoto'] as const)(
     '%s uses the shared per-user change limit',
