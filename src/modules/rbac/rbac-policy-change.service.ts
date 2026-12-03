@@ -114,6 +114,54 @@ export class RbacPolicyChangeService {
     return { result, version: await this.bumpVersion(state) };
   }
 
+  /**
+   * Takes the shared RBAC lock (the state row, `FOR UPDATE`) for a change
+   * outside the policy tables that can still remove an `rbac@manage` holder,
+   * such as blocking a user (theory 1.5 §1.3.1, step 6).
+   *
+   * Every policy change takes the same lock in `apply`, so blocking and
+   * grant changes run one at a time and can't each remove "the other"
+   * admin. Doesn't bump the version: the snapshot doesn't store statuses, so
+   * blocking doesn't change it.
+   *
+   * Must be called inside the caller's transaction, before any user row is
+   * locked (the lock order is: policy state, then user). Outside a
+   * transaction TypeORM throws instead of taking a lock that would be
+   * released at once.
+   */
+  async lockPolicy(): Promise<void> {
+    await this.lockState();
+  }
+
+  /**
+   * 409 if `userId` holds `rbac@manage` and no **other** `active` user does,
+   * so making `userId` inactive would leave nobody to manage RBAC. A user
+   * without `rbac@manage` always passes.
+   *
+   * Reads the policy from the database, not the cached snapshot: under
+   * `lockPolicy()` nobody can change it, and the cache may be behind.
+   */
+  async assertOtherActiveRbacManager(userId: string): Promise<void> {
+    const snapshot = buildPolicySnapshot(
+      await this.snapshotService.readPolicyRows(),
+    );
+    const managerIds = findRbacManagerIds(snapshot);
+    if (!managerIds.includes(userId)) {
+      return;
+    }
+
+    const otherIds = managerIds.filter((id) => id !== userId);
+    const hasOther =
+      otherIds.length > 0 &&
+      (await this.usersRepository.existsBy({
+        id: In(otherIds),
+        status: UserStatus.ACTIVE,
+      }));
+    if (!hasOther) {
+      throw new RbacManageInvariantError();
+    }
+  }
+
   /** `SELECT ... FOR UPDATE` on the single state row. */
   private async lockState(): Promise<RbacPolicyState> {
     const state = await this.policyStateRepository.findOne({

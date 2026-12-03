@@ -2,6 +2,8 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { OnModuleDestroy } from '@nestjs/common';
@@ -10,7 +12,10 @@ import { Readable } from 'node:stream';
 import type {
   StorageAdapter,
   StorageDeleteResult,
+  StorageListResult,
+  StorageObjectInfo,
   StorageReadResult,
+  StorageWriteResult,
 } from './storage.types';
 
 /**
@@ -63,6 +68,31 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
   }
 
   /**
+   * One `PutObject` with the whole buffer. S3 stores an object only when all
+   * of its bytes arrived, so a failed upload never leaves a partial object.
+   * `ContentLength` is sent so the SDK doesn't need to measure the body.
+   */
+  async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+    if (!key) {
+      return { status: 'unavailable' };
+    }
+
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: data,
+          ContentLength: data.length,
+        }),
+      );
+      return { status: 'written' };
+    } catch {
+      return { status: 'unavailable' };
+    }
+  }
+
+  /**
    * S3 `DeleteObject` succeeds whether or not the key exists, so it can't
    * tell `found` from `not_found`. A `HeadObject` first answers that. It
    * costs one more request, which is fine: deletion runs in a background
@@ -91,6 +121,39 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
     } catch {
       return { status: 'unavailable' };
     }
+  }
+
+  /**
+   * `ListObjectsV2` returns at most 1000 keys per call, so it follows
+   * `NextContinuationToken` until the last page. A failure on any page
+   * makes the whole result `unavailable`: a partial list must not look
+   * like the full one.
+   */
+  async list(prefix: string): Promise<StorageListResult> {
+    const objects: StorageObjectInfo[] = [];
+    let token: string | undefined;
+
+    try {
+      do {
+        const page = await this.client.send(
+          new ListObjectsV2Command({
+            Bucket: this.bucket,
+            Prefix: prefix,
+            ContinuationToken: token,
+          }),
+        );
+        for (const item of page.Contents ?? []) {
+          if (item.Key && item.LastModified) {
+            objects.push({ key: item.Key, lastModified: item.LastModified });
+          }
+        }
+        token = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (token);
+    } catch {
+      return { status: 'unavailable' };
+    }
+
+    return { status: 'listed', objects };
   }
 
   /** Closes the client's open connections when the app shuts down. */

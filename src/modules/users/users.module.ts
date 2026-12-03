@@ -1,32 +1,67 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { MailModule } from '@/core/mail/mail.module';
+import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
 import { StorageModule } from '@/core/storage/storage.module';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
+import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
+import { EmailChangeChallenge } from './email-change-challenge.entity';
+import { EmailChangeChallengeService } from './email-change-challenge.service';
+import { EmailChangeAuditLogger } from './email-change-audit';
+import { EmailChangeSendLimiter } from './email-change-send-limiter';
+import { EmailChangeService } from './email-change.service';
+import { PhotoOrphanSweepService } from './photo-orphan-sweep.service';
+import { PhotoPipelineService } from './photo-pipeline.service';
 import { User } from './user.entity';
+import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { UsersWriteAuditLogger } from './users-write-audit';
+import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
+import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User]),
-    // The ownership check ("own data or `users@read_any`") for the routes.
+    // The challenges: a profile update consumes the ones it makes stale.
+    // Cleanup jobs: a replaced photo's old object is queued for deletion.
+    TypeOrmModule.forFeature([
+      User,
+      EmailChangeChallenge,
+      LoginChallenge,
+      StorageCleanupJob,
+    ]),
+    // The ownership check ("own data or `users@read_any`") for the routes,
+    // and the shared RBAC lock for blocking.
     RbacModule,
-    // The photo route reads objects through the `StorageAdapter`.
+    // The photo routes read and write objects through the `StorageAdapter`.
     StorageModule,
-    // The shared counter storage for the per-user read limits.
+    // The shared counter storage for the per-user read, change and email limits.
     ThrottlerModule,
+    // Email-change codes and links go to the new address.
+    MailModule,
   ],
   controllers: [UsersController],
   providers: [
     UsersService,
+    EmailChangeChallengeService,
+    EmailChangeService,
+    EmailChangeSendLimiter,
+    PhotoPipelineService,
+    UserPhotoService,
+    // Queues photo objects no profile uses for the cleanup worker.
+    PhotoOrphanSweepService,
     UsersReadThrottleGuard,
+    UsersWriteThrottleGuard,
     UsersReadAuditLogger,
     UsersReadAuditInterceptor,
+    UsersWriteAuditLogger,
+    UsersWriteAuditInterceptor,
+    EmailChangeAuditLogger,
   ],
   exports: [UsersService],
 })

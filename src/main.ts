@@ -16,6 +16,7 @@ import { ConfigService } from '@/core/config/config.service';
 import { setupCors } from '@/core/http/cors';
 import { setupOpenApi } from '@/core/http/openapi';
 import { createFastifyOptions } from '@/core/http/fastify-options';
+import { registerMultipart } from '@/core/http/multipart';
 import { RequestIdLogger } from '@/core/logging/request-id.logger';
 
 async function bootstrap() {
@@ -25,11 +26,15 @@ async function bootstrap() {
     AppModule,
     new FastifyAdapter(createFastifyOptions()),
     // Startup lines wait until the logger below is set, so they use it too.
-    { bufferLogs: true },
+    // `rawBody`: keeps the request bytes in `request.rawBody`, so strict
+    // routes can find a repeated JSON key (`@UpdateUserBody()`).
+    { bufferLogs: true, rawBody: true },
   );
   app.useLogger(new RequestIdLogger());
 
   await app.register(compression);
+  // `multipart/form-data` for the photo upload (1.5).
+  await registerMultipart(app);
 
   app.useGlobalPipes(
     new ValidationPipe({

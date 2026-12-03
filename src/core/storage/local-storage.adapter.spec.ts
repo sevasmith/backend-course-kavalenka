@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -119,6 +128,83 @@ describe('LocalStorageAdapter', () => {
     });
   });
 
+  describe('write', () => {
+    const bytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x00, 0xff]);
+
+    it('stores the bytes so read() returns them', async () => {
+      expect(await adapter.write('photo.webp', bytes)).toEqual({
+        status: 'written',
+      });
+
+      const result = await adapter.read('photo.webp');
+      expect(result.status).toBe('found');
+      if (result.status === 'found') {
+        expect(await readAll(result.stream)).toEqual(bytes);
+      }
+    });
+
+    it('creates the folders of a key with a prefix', async () => {
+      await adapter.write('avatars/2026/a.webp', bytes);
+
+      expect(
+        await readFile(path.join(root, 'avatars', '2026', 'a.webp')),
+      ).toEqual(bytes);
+    });
+
+    it('replaces an object with the same key', async () => {
+      await adapter.write('photo.webp', Buffer.from('old'));
+
+      await adapter.write('photo.webp', bytes);
+
+      expect(await readFile(path.join(root, 'photo.webp'))).toEqual(bytes);
+    });
+
+    it('leaves no temporary file behind', async () => {
+      await adapter.write('photo.webp', bytes);
+
+      expect(await readdir(root)).toEqual(['photo.webp']);
+    });
+
+    it.each([
+      ['a parent path', '../secret.txt'],
+      ['an absolute path', path.join(os.tmpdir(), 'abs.webp')],
+      ['the root itself', '.'],
+      ['an empty key', ''],
+      ['a NUL byte', 'photo\0.webp'],
+    ])('never writes outside the root: %s', async (_case, key) => {
+      expect(await adapter.write(key, bytes)).toEqual({
+        status: 'unavailable',
+      });
+      expect(await readdir(tmp)).toEqual(['root']);
+    });
+
+    it('returns unavailable and does not create a missing root', async () => {
+      const missing = path.join(tmp, 'no-such-dir');
+      const broken = new LocalStorageAdapter(missing);
+
+      expect(await broken.write('photo.webp', bytes)).toEqual({
+        status: 'unavailable',
+      });
+      expect(await readdir(tmp)).not.toContain('no-such-dir');
+    });
+
+    it('returns unavailable and cleans up when the write fails', async () => {
+      // Root ignores file permissions, so this check is meaningless there.
+      if (process.getuid?.() === 0) {
+        return;
+      }
+      await chmod(root, 0o500);
+      try {
+        expect(await adapter.write('photo.webp', bytes)).toEqual({
+          status: 'unavailable',
+        });
+      } finally {
+        await chmod(root, 0o700);
+      }
+      expect(await readdir(root)).toEqual([]);
+    });
+  });
+
   describe('delete', () => {
     it('deletes an existing object', async () => {
       await writeFile(path.join(root, 'photo.webp'), 'x');
@@ -159,6 +245,66 @@ describe('LocalStorageAdapter', () => {
       expect(await broken.delete('photo.webp')).toEqual({
         status: 'unavailable',
       });
+    });
+  });
+
+  describe('list', () => {
+    it('lists files under the prefix with / keys and their mtime', async () => {
+      await mkdir(path.join(root, 'avatars', 'nested'), { recursive: true });
+      await writeFile(path.join(root, 'avatars', 'a.webp'), 'x');
+      await writeFile(path.join(root, 'avatars', 'nested', 'b.webp'), 'x');
+      await writeFile(path.join(root, 'other.webp'), 'x');
+      const old = new Date('2026-01-01T00:00:00Z');
+      await utimes(path.join(root, 'avatars', 'a.webp'), old, old);
+
+      const result = await adapter.list('avatars/');
+
+      expect(result.status).toBe('listed');
+      if (result.status === 'listed') {
+        const byKey = new Map(
+          result.objects.map((o) => [o.key, o.lastModified]),
+        );
+        expect([...byKey.keys()].sort()).toEqual([
+          'avatars/a.webp',
+          'avatars/nested/b.webp',
+        ]);
+        expect(byKey.get('avatars/a.webp')).toEqual(old);
+      }
+    });
+
+    it('is an empty list when the prefix folder does not exist yet', async () => {
+      expect(await adapter.list('avatars/')).toEqual({
+        status: 'listed',
+        objects: [],
+      });
+    });
+
+    it('never lists outside the root', async () => {
+      await writeFile(path.join(tmp, 'secret.txt'), 'secret');
+
+      expect(await adapter.list('../')).toEqual({
+        status: 'listed',
+        objects: [],
+      });
+    });
+
+    it('returns unavailable when the root folder is missing', async () => {
+      const broken = new LocalStorageAdapter(path.join(tmp, 'no-such-dir'));
+
+      expect(await broken.list('avatars/')).toEqual({ status: 'unavailable' });
+    });
+
+    it('returns unavailable when the folder cannot be read', async () => {
+      await mkdir(path.join(root, 'avatars'));
+      await chmod(path.join(root, 'avatars'), 0o000);
+
+      try {
+        expect(await adapter.list('avatars/')).toEqual({
+          status: 'unavailable',
+        });
+      } finally {
+        await chmod(path.join(root, 'avatars'), 0o755);
+      }
     });
   });
 });

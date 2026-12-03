@@ -260,4 +260,60 @@ describe('RbacPolicyChangeService', () => {
       expect(change).not.toHaveBeenCalled();
     });
   });
+
+  describe('lockPolicy', () => {
+    it('locks the state row for update and does not bump the version', async () => {
+      await service.lockPolicy();
+
+      expect(policyState.findOne).toHaveBeenCalledWith({
+        where: { id: 1 },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(policyState.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('assertOtherActiveRbacManager', () => {
+    const OTHER_ADMIN = { userId: 'carol', roleId: 'role-admin' };
+
+    it('passes a user without rbac@manage without checking statuses', async () => {
+      await expect(
+        service.assertOtherActiveRbacManager('bob'),
+      ).resolves.toBeUndefined();
+      expect(users.existsBy).not.toHaveBeenCalled();
+    });
+
+    it('rejects the only rbac@manage holder without a query', async () => {
+      await expect(
+        service.assertOtherActiveRbacManager('alice'),
+      ).rejects.toBeInstanceOf(RbacManageInvariantError);
+      expect(users.existsBy).not.toHaveBeenCalled();
+    });
+
+    it('passes when another holder is active', async () => {
+      snapshotService.readPolicyRows.mockResolvedValue(
+        policyRows([ADMIN, OTHER_ADMIN, USER]),
+      );
+
+      await expect(
+        service.assertOtherActiveRbacManager('alice'),
+      ).resolves.toBeUndefined();
+      // Only the other holders count, and only when active.
+      expect(users.existsBy).toHaveBeenCalledWith({
+        id: In(['carol']),
+        status: UserStatus.ACTIVE,
+      });
+    });
+
+    it('rejects when the other holders are not active', async () => {
+      snapshotService.readPolicyRows.mockResolvedValue(
+        policyRows([ADMIN, OTHER_ADMIN]),
+      );
+      users.existsBy.mockResolvedValue(false);
+
+      await expect(
+        service.assertOtherActiveRbacManager('alice'),
+      ).rejects.toBeInstanceOf(RbacManageInvariantError);
+    });
+  });
 });

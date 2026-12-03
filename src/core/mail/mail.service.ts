@@ -47,6 +47,22 @@ export class MailService {
     );
   }
 
+  async sendEmailChangeOtp(to: string, code: string): Promise<void> {
+    await this.send(
+      to,
+      'Confirm your new email',
+      `Your code to confirm this email address: ${code}\n\nIt expires in 10 minutes. If you did not ask to change your email, ignore this message.`,
+    );
+  }
+
+  async sendEmailChangeMagicLink(to: string, url: string): Promise<void> {
+    await this.send(
+      to,
+      'Confirm your new email',
+      `Open this link while logged in to confirm this email address:\n${url}\n\nIt expires in 10 minutes. If you did not ask to change your email, ignore this message.`,
+    );
+  }
+
   private async send(to: string, subject: string, text: string): Promise<void> {
     await this.transporter.sendMail({
       from: this.configService.get('SMTP_FROM'),

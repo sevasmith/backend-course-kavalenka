@@ -1,10 +1,23 @@
-import { access, open, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  access,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 
 import type {
   StorageAdapter,
   StorageDeleteResult,
+  StorageListResult,
+  StorageObjectInfo,
   StorageReadResult,
+  StorageWriteResult,
 } from './storage.types';
 
 /** Errors that mean "no such file" rather than "storage is broken". */
@@ -57,6 +70,41 @@ export class LocalStorageAdapter implements StorageAdapter {
     }
   }
 
+  /**
+   * Writes to a temporary file next to the target, then renames it. A rename
+   * in one folder is atomic, so a parallel `read()` sees either no file or
+   * the whole file, and a crash mid-write leaves only a `.tmp` file, never
+   * a broken object under the real key.
+   */
+  async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+    const filePath = this.resolveKey(key);
+    // A key outside the root can't be stored. Our keys are generated, so
+    // this is a bug; the caller treats it like any other failed write.
+    if (!filePath) {
+      return { status: 'unavailable' };
+    }
+    // Without this check, `mkdir({ recursive: true })` would quietly create
+    // a missing (unmounted, misconfigured) root, and files would land in a
+    // folder nobody reads.
+    if (!(await this.rootExists())) {
+      return { status: 'unavailable' };
+    }
+
+    const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+    try {
+      // Keys may have a folder prefix, e.g. `avatars/<id>.webp`.
+      await mkdir(path.dirname(filePath), { recursive: true });
+      // `wx`: fail instead of overwriting, in case the name is ever reused.
+      await writeFile(tmpPath, data, { flag: 'wx' });
+      await rename(tmpPath, filePath);
+      return { status: 'written' };
+    } catch {
+      // Best effort: the temp file may not exist if the write never started.
+      await unlink(tmpPath).catch(() => undefined);
+      return { status: 'unavailable' };
+    }
+  }
+
   async delete(key: string): Promise<StorageDeleteResult> {
     const filePath = this.resolveKey(key);
     if (!filePath) {
@@ -68,6 +116,76 @@ export class LocalStorageAdapter implements StorageAdapter {
       return { status: 'found' };
     } catch (error) {
       return this.missingOrUnavailable(error);
+    }
+  }
+
+  /**
+   * Walks only the folder the prefix names (`avatars/` → `<root>/avatars`)
+   * and returns its files with their modification time. Keys always use
+   * `/`, whatever the OS separator is, so they match `users.photo_key`.
+   *
+   * Leftover `.tmp` files from a crashed `write()` are listed too: they are
+   * objects no profile points to, so the orphan sweep removes them as well.
+   */
+  async list(prefix: string): Promise<StorageListResult> {
+    if (!(await this.rootExists())) {
+      return { status: 'unavailable' };
+    }
+
+    const folder = prefix.slice(0, prefix.lastIndexOf('/') + 1);
+    const folderPath = folder ? this.resolveKey(folder) : this.root;
+    if (!folderPath) {
+      return { status: 'listed', objects: [] };
+    }
+
+    try {
+      const entries = await readdir(folderPath, {
+        recursive: true,
+        withFileTypes: true,
+      });
+      const objects: StorageObjectInfo[] = [];
+      for (const entry of entries) {
+        if (!entry.isFile()) {
+          continue;
+        }
+        const filePath = path.join(entry.parentPath, entry.name);
+        const key = path
+          .relative(this.root, filePath)
+          .split(path.sep)
+          .join('/');
+        if (!key.startsWith(prefix)) {
+          continue;
+        }
+        const info = await this.statIfExists(filePath);
+        if (info) {
+          objects.push({ key, lastModified: info.mtime });
+        }
+      }
+      return { status: 'listed', objects };
+    } catch (error) {
+      // No folder yet (no photo was ever uploaded) is an empty list, as
+      // long as the root itself is there.
+      const missing = await this.missingOrUnavailable(error);
+      return missing.status === 'not_found'
+        ? { status: 'listed', objects: [] }
+        : missing;
+    }
+  }
+
+  /**
+   * `null` when the file was deleted between `readdir` and `stat` (the
+   * cleanup worker runs in parallel). Other errors are thrown.
+   */
+  private async statIfExists(
+    filePath: string,
+  ): Promise<{ mtime: Date } | null> {
+    try {
+      return await stat(filePath);
+    } catch (error) {
+      if (isMissingFile(error)) {
+        return null;
+      }
+      throw error;
     }
   }
 

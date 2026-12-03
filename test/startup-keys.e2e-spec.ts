@@ -14,6 +14,7 @@ describe('Startup key validation (e2e)', () => {
     'JWT_ACCESS_SECRET',
     'JWT_REFRESH_SECRET',
     'LOGIN_CHALLENGE_HMAC_KEY',
+    'EMAIL_CHANGE_HMAC_KEY',
   ] as const;
 
   let savedEnv: NodeJS.ProcessEnv;

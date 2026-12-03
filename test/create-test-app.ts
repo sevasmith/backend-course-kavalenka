@@ -1,5 +1,5 @@
 import fastifyCookie from '@fastify/cookie';
-import { Type, ValidationPipe } from '@nestjs/common';
+import { InjectionToken, Type, ValidationPipe } from '@nestjs/common';
 import {
   FastifyAdapter,
   NestFastifyApplication,
@@ -13,6 +13,7 @@ import {
 import { setupCors } from '../src/core/http/cors';
 import { MailService } from '../src/core/mail/mail.service';
 import { createFastifyOptions } from '../src/core/http/fastify-options';
+import { registerMultipart } from '../src/core/http/multipart';
 
 /**
  * Stands in for the SMTP mailer: keeps the last secret sent to each address,
@@ -39,6 +40,15 @@ export class FakeMailService {
     return this.deliver(to, new URL(url).hash.slice(1));
   }
 
+  sendEmailChangeOtp(to: string, code: string): Promise<void> {
+    return this.deliver(to, code);
+  }
+
+  /** Keeps the whole `challengeId.secret` token from the fragment. */
+  sendEmailChangeMagicLink(to: string, url: string): Promise<void> {
+    return this.deliver(to, new URL(url).hash.slice(1));
+  }
+
   lastSecret(to: string): string {
     const secret = this.secrets.get(to);
     if (secret === undefined) {
@@ -61,6 +71,12 @@ export class FakeMailService {
   }
 }
 
+/** A provider replaced by a test double (`createTestApp`'s `overrides`). */
+export interface ProviderOverride {
+  token: InjectionToken;
+  value: unknown;
+}
+
 /**
  * The real application (database, guards, validation) with the fake mailer.
  * Config comes from `.env`; `env` overrides single values.
@@ -71,10 +87,14 @@ export class FakeMailService {
  *
  * `extraImports` adds test-only modules (e.g. routes no real endpoint has
  * yet). They go through the same guards and startup route scan.
+ *
+ * `overrides` replaces single providers (e.g. the storage adapter) with a
+ * test double, the same way the mailer is replaced.
  */
 export async function createTestApp(
   env: Record<string, string> = {},
   extraImports: Type[] = [],
+  overrides: ProviderOverride[] = [],
 ): Promise<{
   app: NestFastifyApplication;
   mail: FakeMailService;
@@ -88,22 +108,27 @@ export async function createTestApp(
   initializeTransactionalContext({ storageDriver: StorageDriver.AUTO });
 
   const mail = new FakeMailService();
-  const moduleFixture = await Test.createTestingModule({
+  const builder = Test.createTestingModule({
     imports: [AppModule, ...extraImports],
   })
     .overrideProvider(MailService)
-    .useValue(mail)
-    .compile();
+    .useValue(mail);
+  for (const { token, value } of overrides) {
+    builder.overrideProvider(token).useValue(value);
+  }
+  const moduleFixture = await builder.compile();
 
   const app = moduleFixture.createNestApplication<NestFastifyApplication>(
-    // The same request ids and router limits as in main.ts.
+    // The same request ids, router limits and raw body as in main.ts.
     new FastifyAdapter(createFastifyOptions()),
-    { logger: false },
+    { logger: false, rawBody: true },
   );
   // The same pipe as in main.ts.
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   // The same cookie plugin and CORS as in main.ts.
   await app.register(fastifyCookie);
+  // The same multipart parser and limits as in main.ts.
+  await registerMultipart(app);
   setupCors(app);
   await app.init();
   await app.getHttpAdapter().getInstance().ready();

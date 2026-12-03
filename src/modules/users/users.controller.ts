@@ -1,18 +1,28 @@
 import {
   Controller,
+  Delete,
+  ForbiddenException,
   Get,
+  HttpCode,
+  HttpStatus,
   Inject,
+  Logger,
   NotFoundException,
   Param,
+  Patch,
+  Post,
+  Put,
+  Req,
   Res,
   StreamableFile,
 } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
-import type { FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { ParamFormat } from '@/core/http/param-format.guard';
+import { StrictBody } from '@/core/http/strict-json-body';
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
@@ -22,8 +32,25 @@ import {
   toUserProfileResponse,
   UserProfileResponse,
 } from './dto/user-profile.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
+import {
+  ConfirmEmailChangeDto,
+  EmailChangeAcceptedDto,
+  ResendEmailChangeDto,
+  StartEmailChangeDto,
+} from './dto/email-change.dto';
+import { EmailChangeService } from './email-change.service';
+import { readPhotoUpload } from './photo-upload';
+import { UpdateUserBody } from './update-user-body';
+import { UserPhotoService } from './user-photo.service';
 import { USER_ID_PATTERN } from './user-id';
 import {
+  ApiClearPhotoDocs,
+  ApiConfirmEmailChangeDocs,
+  ApiReplacePhotoDocs,
+  ApiResendEmailChangeDocs,
+  ApiStartEmailChangeDocs,
+  ApiUpdateUserDocs,
   ApiUserPhotoResponses,
   ApiUserProfileErrors,
   ApiUsersRead,
@@ -31,6 +58,8 @@ import {
 import { UsersReadUnavailableError } from './users-read-audit';
 import { UsersReadAudit } from './users-read-audit.interceptor';
 import { UsersReadThrottle } from './users-read-throttle.guard';
+import { UsersWriteAudit } from './users-write-audit.interceptor';
+import { UsersWriteThrottle } from './users-write-throttle.guard';
 import { UsersService } from './users.service';
 
 /** The one format the photo route serves (task.md: photos are stored as WebP). */
@@ -58,12 +87,15 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
 @ApiUsersRead()
 @ParamFormat({ userId: USER_ID_PATTERN })
 export class UsersController {
+  private readonly logger = new Logger(UsersController.name);
   private readonly publicApiBaseUrl: string;
 
   constructor(
     private readonly usersService: UsersService,
     private readonly ownership: RbacOwnershipService,
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
+    private readonly emailChangeService: EmailChangeService,
+    private readonly userPhotoService: UserPhotoService,
     configService: ConfigService,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
@@ -151,6 +183,268 @@ export class UsersController {
       .header('Cache-Control', 'private, max-age=300');
 
     return new StreamableFile(result.stream);
+  }
+
+  /**
+   * Changing a profile (1.5). The same check order as the reads, with
+   * `users@update` as the base pair:
+   * 1. guards: `userId` format (400), access token (401), CSRF (403),
+   *    `users@update` (403 `permission_denied`), then the per-user change
+   *    limit shared with the photo routes (429 `rate_limit_exceeded`);
+   * 2. the body shape (400, `@UpdateUserBody()`);
+   * 3. someone else's id needs `users@update_any` (403 `ownership_denied`);
+   * 4. `email` or `status` needs `users@update_any` even on the actor's own
+   *    profile (403 `permission_denied`): Self changes the email through the
+   *    confirmation flow, and can't block or unblock themselves;
+   * 5. only now the database: 404, 409 or 200 with the safe profile.
+   *
+   * Steps 1-4 never touch the target, so a caller without rights gets the
+   * same 403 for an existing id and a made-up one.
+   */
+  @Patch(':userId')
+  @RequirePermission('users', 'update')
+  @UsersWriteThrottle()
+  @UsersWriteAudit('profile_update')
+  @ApiOperation({
+    summary: "Change a user's profile",
+    description:
+      "Own `displayName` with `users@update`. Someone else's profile, " +
+      '`email` and `status` (`active` / `blocked`) also need ' +
+      '`users@update_any`, even on your own profile. Returns the safe ' +
+      'profile; a request that changes nothing keeps `updatedAt`.',
+  })
+  @ApiUpdateUserDocs()
+  async update(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @UpdateUserBody() body: UpdateUserDto,
+  ): Promise<UserProfileResponse> {
+    const operation = 'UsersController.update';
+
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'update_any',
+      operation,
+    });
+
+    // For someone else's id `update_any` was just checked; for your own id
+    // these two fields still need it.
+    const changesAdminFields =
+      body.email !== undefined || body.status !== undefined;
+    if (actorUserId === userId && changesAdminFields) {
+      await this.ownership.assertExtraPermission({
+        actorUserId,
+        targetId: userId,
+        permission: 'users',
+        action: 'update_any',
+        operation,
+      });
+    }
+
+    const user = await this.usersService.updateProfile(userId, body);
+    return toUserProfileResponse(user, this.publicApiBaseUrl);
+  }
+
+  /**
+   * Uploading a photo (1.5 §1.3.4). The same rights as PATCH:
+   * 1. guards: `userId` format (400), access token (401), CSRF (403),
+   *    `users@update` (403 `permission_denied`), the change limit (429);
+   * 2. someone else's id needs `users@update_any` (403 `ownership_denied`),
+   *    before the upload is read or the target looked up;
+   * 3. the body: exactly one `file` part (400), at most 5 MiB (413),
+   *    `multipart/form-data` (415);
+   * 4. `UserPhotoService`: image checks (400 / 415), the storage write
+   *    (503), then the transaction (404, 409).
+   *
+   * 200 with the safe profile and its new `photoUrl`.
+   */
+  @Put(':userId/photo')
+  @RequirePermission('users', 'update')
+  @UsersWriteThrottle()
+  @UsersWriteAudit('photo_replace')
+  @ApiOperation({
+    summary: "Upload or replace a user's photo",
+    description:
+      "Own photo with `users@update`; someone else's also needs " +
+      '`users@update_any`. One JPEG, PNG or WebP of at most 5 MiB, ' +
+      '64-4096 px; stored as a WebP of at most 1024×1024 without metadata.',
+  })
+  @ApiReplacePhotoDocs()
+  async replacePhoto(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @Req() request: FastifyRequest,
+  ): Promise<UserProfileResponse> {
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'update_any',
+      operation: 'UsersController.replacePhoto',
+    });
+
+    const upload = await readPhotoUpload(request);
+    const user = await this.userPhotoService.replace(userId, upload);
+    return toUserProfileResponse(user, this.publicApiBaseUrl);
+  }
+
+  /**
+   * Clearing a photo (1.5 §1.3.5). The same rights as the upload:
+   * `users@update`, the change limit (429), and `users@update_any` for
+   * someone else's id, before the lookup. Then `UsersService.clearPhoto`: 404, 409, or 204.
+   *
+   * 204 also when there was no photo, so a repeated DELETE gives the same
+   * answer. No body: not the old `photoUrl`, not the key.
+   */
+  @Delete(':userId/photo')
+  @RequirePermission('users', 'update')
+  @UsersWriteThrottle()
+  @UsersWriteAudit('photo_clear')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: "Remove a user's photo",
+    description:
+      "Own photo with `users@update`; someone else's also needs " +
+      '`users@update_any`. The stored object is deleted in the background. ' +
+      '204 also when there is no photo.',
+  })
+  @ApiClearPhotoDocs()
+  async clearPhoto(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+  ): Promise<void> {
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'update_any',
+      operation: 'UsersController.clearPhoto',
+    });
+
+    await this.usersService.clearPhoto(userId);
+  }
+
+  /**
+   * Starting a Self email change (1.5 §1.3.2):
+   * 1. guards: `userId` format (400), access token of an `active` user
+   *    (401), CSRF (403), `users@update` (403 `permission_denied`);
+   * 2. the body: JSON only (415); `newEmail`, normalized like at
+   *    registration; an unknown or repeated field (400);
+   * 3. Self only (403 `ownership_denied`), before any lookup: an admin
+   *    changes someone's email directly with PATCH, so `users@update_any`
+   *    does not open this route for someone else's id;
+   * 4. the service: 401 if no longer `active`, 409 for the current or a
+   *    taken address, 429 inside the 60-second pause or after 5 emails
+   *    this hour, 503 if nothing was
+   *    committed or the email failed after the commit.
+   */
+  @Post(':userId/email-change')
+  @RequirePermission('users', 'update')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Start changing your own email',
+    description:
+      'Own id only, with `users@update`. Sends a code or link (the server ' +
+      'picks the method) to the new address; the email changes only after ' +
+      'confirm. A new request replaces the previous challenge.',
+  })
+  @ApiStartEmailChangeDocs()
+  async startEmailChange(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @StrictBody(StartEmailChangeDto) dto: StartEmailChangeDto,
+  ): Promise<EmailChangeAcceptedDto> {
+    this.assertSelf(actorUserId, userId, 'UsersController.startEmailChange');
+    return this.emailChangeService.start(userId, dto.newEmail);
+  }
+
+  /**
+   * Same checks as `startEmailChange`. The challenge is looked up by id and
+   * owner, so another user's `challengeId` is a 400 like a missing one.
+   * 400 / 409 / 429 for a used-up challenge by its reason, 429 inside the
+   * pause.
+   */
+  @Post(':userId/email-change/resend')
+  @RequirePermission('users', 'update')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Send a new email change code or link',
+    description:
+      'Own id only, with `users@update`. Same method and address, new ' +
+      'secret: the old code or link stops working.',
+  })
+  @ApiResendEmailChangeDocs()
+  async resendEmailChange(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @StrictBody(ResendEmailChangeDto) dto: ResendEmailChangeDto,
+  ): Promise<EmailChangeAcceptedDto> {
+    this.assertSelf(actorUserId, userId, 'UsersController.resendEmailChange');
+    return this.emailChangeService.resend(userId, dto.challengeId);
+  }
+
+  /**
+   * Confirming a Self email change (1.5 §1.3.3). Needs both the secret from
+   * the new mailbox **and** this user's valid session: the same guards and
+   * Self check as `startEmailChange`, so a leaked link alone is not enough.
+   * The magic link page reads the token from the URL fragment and POSTs it
+   * here; opening the link (a GET) changes nothing.
+   *
+   * 200 with the safe profile (new email); 400 for a bad, expired or used
+   * challenge or a wrong code (the fifth wrong code too); 401 if the user
+   * is no longer `active`; 409 if the address was taken first or an admin
+   * cancelled the change; 429 after the fifth wrong code; 503 if nothing
+   * was committed.
+   */
+  @Post(':userId/email-change/confirm')
+  @RequirePermission('users', 'update')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Confirm your new email',
+    description:
+      'Own id only, with `users@update`. Send `{challengeId, code}` (OTP) ' +
+      'or `{token}` (magic link), never both. Changes the email and returns ' +
+      'the safe profile.',
+  })
+  @ApiConfirmEmailChangeDocs()
+  async confirmEmailChange(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @StrictBody(ConfirmEmailChangeDto) dto: ConfirmEmailChangeDto,
+  ): Promise<UserProfileResponse> {
+    this.assertSelf(actorUserId, userId, 'UsersController.confirmEmailChange');
+    const user = await this.emailChangeService.confirm(userId, dto);
+    return toUserProfileResponse(user, this.publicApiBaseUrl);
+  }
+
+  /**
+   * Self-only routes: someone else's id is a 403 whatever the actor's
+   * rights, before any lookup, so it can't tell whether the id exists.
+   *
+   * `ownership_denied`, like the 1.3 helper for someone else's data (the
+   * plan notes leave the exact code for the mentor to confirm). Not through
+   * `RbacOwnershipService`: no `*_any` right can open these routes, so there
+   * is no RBAC decision to make or log.
+   */
+  private assertSelf(
+    actorUserId: string,
+    userId: string,
+    operation: string,
+  ): void {
+    if (actorUserId === userId) {
+      return;
+    }
+    this.logger.warn(
+      `Self-only route refused, operation=${operation}, actorUserId=${actorUserId}, category=ownership_denied`,
+    );
+    throw new ForbiddenException(
+      apiError(
+        ErrorCode.OWNERSHIP_DENIED,
+        'Not allowed to access this resource',
+      ),
+    );
   }
 
   /** Own id, or someone else's with `users@read_any`; before any lookup. */
