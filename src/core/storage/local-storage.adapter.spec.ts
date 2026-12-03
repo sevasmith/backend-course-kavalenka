@@ -5,6 +5,7 @@ import {
   readdir,
   readFile,
   rm,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -244,6 +245,66 @@ describe('LocalStorageAdapter', () => {
       expect(await broken.delete('photo.webp')).toEqual({
         status: 'unavailable',
       });
+    });
+  });
+
+  describe('list', () => {
+    it('lists files under the prefix with / keys and their mtime', async () => {
+      await mkdir(path.join(root, 'avatars', 'nested'), { recursive: true });
+      await writeFile(path.join(root, 'avatars', 'a.webp'), 'x');
+      await writeFile(path.join(root, 'avatars', 'nested', 'b.webp'), 'x');
+      await writeFile(path.join(root, 'other.webp'), 'x');
+      const old = new Date('2026-01-01T00:00:00Z');
+      await utimes(path.join(root, 'avatars', 'a.webp'), old, old);
+
+      const result = await adapter.list('avatars/');
+
+      expect(result.status).toBe('listed');
+      if (result.status === 'listed') {
+        const byKey = new Map(
+          result.objects.map((o) => [o.key, o.lastModified]),
+        );
+        expect([...byKey.keys()].sort()).toEqual([
+          'avatars/a.webp',
+          'avatars/nested/b.webp',
+        ]);
+        expect(byKey.get('avatars/a.webp')).toEqual(old);
+      }
+    });
+
+    it('is an empty list when the prefix folder does not exist yet', async () => {
+      expect(await adapter.list('avatars/')).toEqual({
+        status: 'listed',
+        objects: [],
+      });
+    });
+
+    it('never lists outside the root', async () => {
+      await writeFile(path.join(tmp, 'secret.txt'), 'secret');
+
+      expect(await adapter.list('../')).toEqual({
+        status: 'listed',
+        objects: [],
+      });
+    });
+
+    it('returns unavailable when the root folder is missing', async () => {
+      const broken = new LocalStorageAdapter(path.join(tmp, 'no-such-dir'));
+
+      expect(await broken.list('avatars/')).toEqual({ status: 'unavailable' });
+    });
+
+    it('returns unavailable when the folder cannot be read', async () => {
+      await mkdir(path.join(root, 'avatars'));
+      await chmod(path.join(root, 'avatars'), 0o000);
+
+      try {
+        expect(await adapter.list('avatars/')).toEqual({
+          status: 'unavailable',
+        });
+      } finally {
+        await chmod(path.join(root, 'avatars'), 0o755);
+      }
     });
   });
 });

@@ -3,6 +3,7 @@ import {
   GetObjectCommand,
   GetObjectCommandOutput,
   HeadObjectCommand,
+  ListObjectsV2Command,
   NoSuchKey,
   NotFound,
   PutObjectCommand,
@@ -158,6 +159,56 @@ describe('S3StorageAdapter', () => {
       s3.on(DeleteObjectCommand).rejects(new Error('connect ECONNREFUSED'));
 
       expect(await adapter.delete('a.webp')).toEqual({ status: 'unavailable' });
+    });
+  });
+
+  describe('list', () => {
+    const t1 = new Date('2026-01-01T00:00:00Z');
+    const t2 = new Date('2026-01-02T00:00:00Z');
+
+    it('follows continuation tokens and returns every page', async () => {
+      s3.on(ListObjectsV2Command, { ContinuationToken: undefined }).resolves({
+        Contents: [{ Key: 'avatars/a.webp', LastModified: t1 }],
+        IsTruncated: true,
+        NextContinuationToken: 'page-2',
+      });
+      s3.on(ListObjectsV2Command, { ContinuationToken: 'page-2' }).resolves({
+        Contents: [{ Key: 'avatars/b.webp', LastModified: t2 }],
+        IsTruncated: false,
+      });
+
+      expect(await adapter.list('avatars/')).toEqual({
+        status: 'listed',
+        objects: [
+          { key: 'avatars/a.webp', lastModified: t1 },
+          { key: 'avatars/b.webp', lastModified: t2 },
+        ],
+      });
+      expect(
+        s3.commandCalls(ListObjectsV2Command)[0].args[0].input,
+      ).toMatchObject({ Bucket: BUCKET, Prefix: 'avatars/' });
+    });
+
+    it('is an empty list when there are no objects', async () => {
+      s3.on(ListObjectsV2Command).resolves({ IsTruncated: false });
+
+      expect(await adapter.list('avatars/')).toEqual({
+        status: 'listed',
+        objects: [],
+      });
+    });
+
+    it('returns unavailable when any page fails, not a partial list', async () => {
+      s3.on(ListObjectsV2Command, { ContinuationToken: undefined }).resolves({
+        Contents: [{ Key: 'avatars/a.webp', LastModified: t1 }],
+        IsTruncated: true,
+        NextContinuationToken: 'page-2',
+      });
+      s3.on(ListObjectsV2Command, { ContinuationToken: 'page-2' }).rejects(
+        s3Error('AccessDenied', 403),
+      );
+
+      expect(await adapter.list('avatars/')).toEqual({ status: 'unavailable' });
     });
   });
 

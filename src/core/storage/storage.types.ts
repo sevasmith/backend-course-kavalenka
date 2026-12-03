@@ -61,6 +61,28 @@ export type StorageWriteResult =
   | { status: 'written' }
   | { status: 'unavailable' };
 
+/** One stored object, as `StorageAdapter.list()` reports it. */
+export interface StorageObjectInfo {
+  key: string;
+  /** When the object was last written, by the storage's own clock. */
+  lastModified: Date;
+}
+
+/**
+ * The result of `StorageAdapter.list()`.
+ *
+ * - `listed`: every object whose key starts with the prefix. An empty list
+ *   means there are none.
+ * - `unavailable`: storage could not answer. Never treated as "empty".
+ *
+ * Used only by the orphan sweep (1.5), which runs in the background, so
+ * the whole list is collected in memory. A bucket with millions of avatars
+ * would need a page-by-page version instead.
+ */
+export type StorageListResult =
+  | { status: 'listed'; objects: StorageObjectInfo[] }
+  | { status: 'unavailable' };
+
 /**
  * The file storage boundary (task.md, "File storage layer"). The rest of the
  * app knows only an opaque key, never a path, bucket or URL, so the backend
@@ -77,4 +99,6 @@ export interface StorageAdapter {
    */
   write(key: string, data: Buffer): Promise<StorageWriteResult>;
   delete(key: string): Promise<StorageDeleteResult>;
+  /** All objects whose key starts with `prefix`, e.g. `avatars/`. */
+  list(prefix: string): Promise<StorageListResult>;
 }

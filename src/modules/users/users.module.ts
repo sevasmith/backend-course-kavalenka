@@ -10,6 +10,7 @@ import { RbacModule } from '@/modules/rbac/rbac.module';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
 import { EmailChangeService } from './email-change.service';
+import { PhotoOrphanSweepService } from './photo-orphan-sweep.service';
 import { PhotoPipelineService } from './photo-pipeline.service';
 import { User } from './user.entity';
 import { UserPhotoService } from './user-photo.service';
@@ -46,6 +47,8 @@ import { UsersService } from './users.service';
     EmailChangeService,
     PhotoPipelineService,
     UserPhotoService,
+    // Queues photo objects no profile uses for the cleanup worker.
+    PhotoOrphanSweepService,
     UsersReadThrottleGuard,
     UsersReadAuditLogger,
     UsersReadAuditInterceptor,
