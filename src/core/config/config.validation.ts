@@ -122,8 +122,9 @@ const s3Setting = (schema: Joi.StringSchema) =>
  * and the email challenge is forbidden"). With one key, a token signed for
  * one purpose would verify for another, e.g. a refresh token passing the
  * access check if `token_use` were ever skipped. The registration and
- * email-change keys (1.5: "the keys are not combined") are included so
- * a code made for one flow never verifies in another.
+ * email-change keys (1.5: "the keys are not combined") and the deletion key
+ * (1.6: it "does not match the JWT, registration, login, or email-change
+ * key") are included so a code made for one flow never verifies in another.
  */
 const SECRET_KEYS = [
   'JWT_ACCESS_SECRET',
@@ -132,6 +133,7 @@ const SECRET_KEYS = [
   'REGISTRATION_CHALLENGE_HMAC_KEY',
   'AUDIT_LOG_HMAC_KEY',
   'EMAIL_CHANGE_HMAC_KEY',
+  'DELETION_CHALLENGE_HMAC_KEY',
 ] as const satisfies readonly (keyof Config)[];
 
 /** Names of the first two variables that hold the same secret, or `null`. */
@@ -213,6 +215,29 @@ export const configValidationSchema = Joi.object<Config>({
     .positive()
     .optional()
     .default(5),
+  // 1.6: deletion-challenge emails (start and resend), per user. The 60 s
+  // pause between emails is part of the API contract, not a setting.
+  THROTTLE_DELETION_CHALLENGE_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(3600000),
+  THROTTLE_DELETION_CHALLENGE_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(5),
+  // 1.6: the deletion job status endpoint, per IP per minute.
+  THROTTLE_DELETION_STATUS_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60000),
+  THROTTLE_DELETION_STATUS_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60),
 
   /**
    * Registration options
@@ -275,6 +300,28 @@ export const configValidationSchema = Joi.object<Config>({
       then: Joi.required(),
       otherwise: Joi.optional(),
     }),
+
+  /**
+   * User deletion options (1.6)
+   */
+  DELETION_CONFIRMATION_METHOD: Joi.string()
+    .valid('otp', 'magic_link')
+    .optional()
+    .default('otp'),
+  DELETION_CHALLENGE_HMAC_KEY: secretKey(),
+  DELETION_CONFIRM_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .when('DELETION_CONFIRMATION_METHOD', {
+      is: 'magic_link',
+      then: Joi.required(),
+      otherwise: Joi.optional(),
+    }),
+  // How long a worker owns a claimed job before another may take it over.
+  DELETION_WORKER_LEASE_SECONDS: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(300),
 
   /**
    * RBAC options

@@ -321,6 +321,28 @@ describe('RBAC (e2e)', () => {
       expect(await roleNamesOf(adminId)).toEqual(['admin']);
     });
 
+    it.each([
+      ['deleting', `status = 'deleting'`],
+      // CHK_users_deleted_state: only `deleted` has no password hash.
+      ['deleted', `status = 'deleted', password_hash = NULL`],
+    ])(
+      'rejects giving roles to a %s user and changes nothing',
+      async (_status, set) => {
+        const adminRole = await roleId('admin');
+        const userRole = await roleId('user');
+        const targetId = await insertUser('active');
+        await setRoles(adminId, targetId, [userRole]).expect(200);
+        await db.query(`UPDATE users SET ${set} WHERE id = $1`, [targetId]);
+        const before = await policyVersion();
+
+        const res = await setRoles(adminId, targetId, [adminRole]).expect(409);
+
+        expect(res.body).toMatchObject({ statusCode: 409, code: 'conflict' });
+        expect(await roleNamesOf(targetId)).toEqual(['user']);
+        expect(await policyVersion()).toBe(before);
+      },
+    );
+
     it('bumps the version by one on every accepted change', async () => {
       const before = await policyVersion();
 

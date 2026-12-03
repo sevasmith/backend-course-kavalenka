@@ -44,6 +44,14 @@ export interface Config {
   THROTTLE_EMAIL_CHANGE_TTL?: number;
   /** Email-change emails (start + resend) per window (theory 1.5: 5 per hour). */
   THROTTLE_EMAIL_CHANGE_LIMIT?: number;
+  /** Window of the per-user limit on deletion-challenge emails, ms. */
+  THROTTLE_DELETION_CHALLENGE_TTL?: number;
+  /** Deletion-challenge emails (start + resend) per window (theory 1.6: 5 per hour). */
+  THROTTLE_DELETION_CHALLENGE_LIMIT?: number;
+  /** Window of the per-IP limit on the deletion job status endpoint, ms. */
+  THROTTLE_DELETION_STATUS_TTL?: number;
+  /** Status requests per window (theory 1.6: 60 per minute). */
+  THROTTLE_DELETION_STATUS_LIMIT?: number;
 
   /**
    * Registration options
@@ -97,6 +105,18 @@ export interface Config {
   EMAIL_CHANGE_HMAC_KEY: string;
   /** Page the email-change magic link opens; the token goes after `#`. */
   EMAIL_CHANGE_CONFIRM_URL?: string;
+
+  /**
+   * User deletion options (1.6)
+   */
+  /** The single method the server uses for new deletion challenges. */
+  DELETION_CONFIRMATION_METHOD: EmailConfirmationMethod;
+  /** HMAC-SHA256 key for deletion codes and link secrets. At least 32 bytes. */
+  DELETION_CHALLENGE_HMAC_KEY: string;
+  /** Page the deletion magic link opens; the token goes after `#`. */
+  DELETION_CONFIRM_URL?: string;
+  /** How long a worker owns a claimed deletion job, seconds (theory 1.6: 300). */
+  DELETION_WORKER_LEASE_SECONDS: number;
 
   /**
    * RBAC options
