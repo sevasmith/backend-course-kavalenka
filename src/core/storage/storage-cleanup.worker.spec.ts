@@ -3,6 +3,7 @@ import type { Repository } from 'typeorm';
 import type { StorageCleanupJob } from './storage-cleanup-job.entity';
 import {
   CLEANUP_BATCH_SIZE,
+  CLEANUP_CLAIM_SECONDS,
   CLEANUP_ERROR_STORAGE_UNAVAILABLE,
   CLEANUP_MAX_ATTEMPTS,
   CLEANUP_RETRY_DELAY_SECONDS,
@@ -52,7 +53,7 @@ describe('StorageCleanupWorker', () => {
       expect(sql).toContain('next_attempt_at <= now()');
       expect(params).toEqual([
         StorageCleanupJobStatus.QUEUED,
-        CLEANUP_RETRY_DELAY_SECONDS,
+        CLEANUP_CLAIM_SECONDS,
         CLEANUP_BATCH_SIZE,
       ]);
     });
@@ -169,6 +170,51 @@ describe('StorageCleanupWorker', () => {
         'succeeded',
       ]);
       expect(remove.mock.calls).toEqual([[job.objectKey], [second.objectKey]]);
+    });
+
+    it('defers the rest of the batch after the first unavailable', async () => {
+      const second = { ...job, id: 'second', objectKey: 'avatars/b.webp' };
+      const third = { ...job, id: 'third', objectKey: 'avatars/c.webp' };
+      remove.mockResolvedValue({ status: 'unavailable' });
+      query
+        .mockResolvedValueOnce([[job, second, third], 3]) // claim
+        .mockResolvedValueOnce([
+          [{ attempts: 1, status: StorageCleanupJobStatus.QUEUED }],
+          1,
+        ]) // failure of the first job
+        .mockResolvedValueOnce([[], 2]); // defer the other two
+
+      await expect(worker.runOnce()).resolves.toEqual([
+        'retry',
+        'deferred',
+        'deferred',
+      ]);
+
+      // Storage is called once, not three times.
+      expect(remove).toHaveBeenCalledTimes(1);
+      const [sql, params] = query.mock.calls[2] as [string, unknown[]];
+      expect(sql).not.toContain('attempts');
+      expect(params).toEqual([
+        ['second', 'third'],
+        StorageCleanupJobStatus.QUEUED,
+        CLEANUP_RETRY_DELAY_SECONDS,
+      ]);
+    });
+
+    it('does not defer anything when the failing job is the last one', async () => {
+      remove.mockResolvedValue({ status: 'unavailable' });
+      query.mockResolvedValueOnce([[job], 1]).mockResolvedValueOnce([
+        [
+          {
+            attempts: CLEANUP_MAX_ATTEMPTS,
+            status: StorageCleanupJobStatus.FAILED,
+          },
+        ],
+        1,
+      ]);
+
+      await expect(worker.runOnce()).resolves.toEqual(['failed']);
+      expect(query).toHaveBeenCalledTimes(2);
     });
 
     it('does nothing when no job is due', async () => {

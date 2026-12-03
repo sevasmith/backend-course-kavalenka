@@ -36,12 +36,18 @@ export type StorageCleanupJobStatus =
  */
 export const CLEANUP_MAX_ATTEMPTS = 5;
 
-/**
- * Pause after a failed attempt (1.5: "a one-minute pause"). Also the claim
- * window: a claimed job is hidden from other workers for this long, so a
- * worker that crashes mid-job only delays it by one retry pause.
- */
+/** Pause after a failed attempt (1.5: "a one-minute pause"). */
 export const CLEANUP_RETRY_DELAY_SECONDS = 60;
+
+/**
+ * How long a claimed job stays hidden from other instances. It must be
+ * longer than the slowest batch: otherwise a second instance claims the
+ * same job while the first one still holds it, and a failure is counted
+ * twice. Worst case: `CLEANUP_BATCH_SIZE` (20) deletes of about 10 s each
+ * (S3 timeout × attempts) = 200 s. A crashed instance delays its jobs by
+ * this much, which is fine for a background cleanup.
+ */
+export const CLEANUP_CLAIM_SECONDS = 300;
 
 /** How often each instance looks for due jobs. */
 export const CLEANUP_POLL_INTERVAL_MS = 10_000;

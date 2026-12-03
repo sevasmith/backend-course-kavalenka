@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import { StorageCleanupJob } from './storage-cleanup-job.entity';
 import {
   CLEANUP_BATCH_SIZE,
+  CLEANUP_CLAIM_SECONDS,
   CLEANUP_ERROR_STORAGE_UNAVAILABLE,
   CLEANUP_MAX_ATTEMPTS,
   CLEANUP_POLL_INTERVAL_MS,
@@ -22,8 +23,17 @@ export interface ClaimedCleanupJob {
   attempts: number;
 }
 
-/** What one job run ended with, for logs and tests. */
-export type CleanupJobOutcome = 'succeeded' | 'retry' | 'failed' | 'skipped';
+/**
+ * What one job run ended with, for logs and tests. `deferred`: the job was
+ * not tried in this run because storage was already down; it goes back to
+ * the queue without counting an attempt.
+ */
+export type CleanupJobOutcome =
+  | 'succeeded'
+  | 'retry'
+  | 'failed'
+  | 'skipped'
+  | 'deferred';
 
 /**
  * Deletes the objects queued in `storage_cleanup_jobs` (1.5, "Partial
@@ -35,12 +45,15 @@ export type CleanupJobOutcome = 'succeeded' | 'retry' | 'failed' | 'skipped';
  * 1. Claim up to `CLEANUP_BATCH_SIZE` `queued` jobs whose `next_attempt_at`
  *    has come. One `UPDATE ... FOR UPDATE SKIP LOCKED` statement: two
  *    instances never claim the same job, and no transaction stays open
- *    while storage is called.
+ *    while storage is called. The claim lasts `CLEANUP_CLAIM_SECONDS`,
+ *    longer than the slowest batch, so no job is run twice at once.
  * 2. Call `delete(key)` for each. `found` and `not_found` both mean "the
  *    object is gone", so the job is `succeeded`; that also makes a repeated
  *    run safe.
  * 3. On `unavailable`: `attempts + 1`, `last_error_code`, and a one-minute
- *    pause. The fifth failed attempt moves the job to `failed`.
+ *    pause. The fifth failed attempt moves the job to `failed`. Storage
+ *    is down, so the rest of the batch is not tried: those jobs go back to
+ *    the queue for the same pause, with no attempt counted.
  *
  * The object key is never logged; the job id stands for it.
  */
@@ -81,21 +94,33 @@ export class StorageCleanupWorker {
     }
   }
 
-  /** One pass: claim the due jobs and process them one by one. */
+  /**
+   * One pass: claim the due jobs and process them one by one. After the
+   * first `unavailable`, the rest are deferred instead of tried: each try
+   * would wait for the storage timeout and fail anyway.
+   */
   async runOnce(): Promise<CleanupJobOutcome[]> {
     const jobs = await this.claimDueJobs();
     const outcomes: CleanupJobOutcome[] = [];
-    for (const job of jobs) {
-      outcomes.push(await this.processJob(job));
+    for (const [index, job] of jobs.entries()) {
+      const outcome = await this.processJob(job);
+      outcomes.push(outcome);
+      if (outcome === 'retry' || outcome === 'failed') {
+        const rest = jobs.slice(index + 1);
+        await this.deferJobs(rest);
+        outcomes.push(...rest.map((): CleanupJobOutcome => 'deferred'));
+        break;
+      }
     }
     return outcomes;
   }
 
   /**
-   * Takes the due jobs and moves their `next_attempt_at` one retry pause
-   * forward, so the claim is visible to the other instances after this
-   * statement commits. If this instance crashes before it reports a result,
-   * the job simply becomes due again after the pause.
+   * Takes the due jobs and moves their `next_attempt_at` forward by
+   * `CLEANUP_CLAIM_SECONDS`, so the claim is visible to the other instances
+   * after this statement commits. Every result then sets its own
+   * `next_attempt_at`. If this instance crashes before it reports a
+   * result, the job simply becomes due again when the claim runs out.
    *
    * `SKIP LOCKED`: rows another instance is claiming right now are skipped,
    * not waited for. Database time (`now()`), not the app clock, so
@@ -119,7 +144,7 @@ export class StorageCleanupWorker {
        RETURNING id, object_key AS "objectKey", attempts`,
       [
         StorageCleanupJobStatus.QUEUED,
-        CLEANUP_RETRY_DELAY_SECONDS,
+        CLEANUP_CLAIM_SECONDS,
         CLEANUP_BATCH_SIZE,
       ],
     );
@@ -132,6 +157,30 @@ export class StorageCleanupWorker {
       return this.markSucceeded(job);
     }
     return this.recordFailure(job);
+  }
+
+  /**
+   * Gives claimed but untried jobs back to the queue: due again after the
+   * retry pause, `attempts` unchanged, because nothing was tried.
+   */
+  private async deferJobs(jobs: ClaimedCleanupJob[]): Promise<void> {
+    if (jobs.length === 0) {
+      return;
+    }
+    await this.jobsRepository.query(
+      `UPDATE storage_cleanup_jobs
+       SET next_attempt_at = now() + make_interval(secs => $3),
+           updated_at = now()
+       WHERE id = ANY($1::uuid[]) AND status = $2`,
+      [
+        jobs.map((job) => job.id),
+        StorageCleanupJobStatus.QUEUED,
+        CLEANUP_RETRY_DELAY_SECONDS,
+      ],
+    );
+    this.logger.warn(
+      `Storage cleanup deferred jobs, count=${jobs.length}, reason=${CLEANUP_ERROR_STORAGE_UNAVAILABLE}`,
+    );
   }
 
   /**
