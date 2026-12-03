@@ -98,10 +98,11 @@ describe('Direct login (e2e)', () => {
     'gives a %s user with the right password the same 401',
     async (status) => {
       const email = await createUser();
-      await db.query(`UPDATE users SET status = $1 WHERE email = $2`, [
-        status,
-        email,
-      ]);
+      // A deleted user has no hash (CHK_users_deleted_state).
+      await db.query(
+        `UPDATE users SET status = $1::user_status, password_hash = CASE WHEN $1::user_status = 'deleted' THEN NULL ELSE password_hash END WHERE email = $2`,
+        [status, email],
+      );
 
       const res = await login({ email, password });
       const unknown = await login({ email: newEmail(), password });

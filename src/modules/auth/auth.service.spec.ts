@@ -980,6 +980,17 @@ describe('AuthService', () => {
       expect(passwordService.verify).not.toHaveBeenCalled();
     });
 
+    it('checks the dummy hash and rejects a deleted user without a hash', async () => {
+      usersService.findByEmail.mockResolvedValue({
+        ...userWith(UserStatus.DELETED),
+        passwordHash: null,
+      });
+
+      await expectInvalidCredentials();
+      expect(passwordService.verifyDummy).toHaveBeenCalledWith(dto.password);
+      expect(passwordService.verify).not.toHaveBeenCalled();
+    });
+
     it('logs an unknown email by its keyed id, never the address', async () => {
       usersService.findByEmail.mockResolvedValue(null);
 

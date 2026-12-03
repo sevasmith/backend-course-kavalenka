@@ -55,8 +55,13 @@ describe('Users read (e2e)', () => {
     emailCounter += 1;
     const rows: { id: string }[] = await db.query(
       `INSERT INTO users (email, password_hash, status)
-       VALUES ($1, 'not-a-real-hash', $2) RETURNING id`,
-      [`user-${emailCounter}@users-read.e2e.test`, status],
+       VALUES ($1, $2, $3) RETURNING id`,
+      [
+        `user-${emailCounter}@users-read.e2e.test`,
+        // A deleted user has no hash (CHK_users_deleted_state).
+        status === 'deleted' ? null : 'not-a-real-hash',
+        status,
+      ],
     );
     return rows[0].id;
   };
@@ -231,7 +236,8 @@ describe('Users read (e2e)', () => {
         ['deleted', false],
       ])('%s: 200, photoUrl only if servable', async (status, hasUrl) => {
         const targetId = await insertUser(status);
-        await givePhoto(targetId);
+        // A deleted user cannot keep a photo (CHK_users_deleted_state).
+        if (status !== 'deleted') await givePhoto(targetId);
 
         const res = await readProfile(adminId, targetId).expect(200);
 
@@ -300,7 +306,8 @@ describe('Users read (e2e)', () => {
       expectError(await readPhoto(adminId, randomUUID()), 404, 'not_found');
     });
 
-    it.each(['deleting', 'deleted'])(
+    // Not `deleted`: the database does not let a deleted user keep a photo.
+    it.each(['deleting'])(
       'answers 404 for a %s user even when the object exists',
       async (status) => {
         const targetId = await insertUser(status);

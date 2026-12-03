@@ -7,6 +7,8 @@ import { StorageModule } from '@/core/storage/storage.module';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
+import { DeletionChallenge } from './deletion-challenge.entity';
+import { DeletionJob } from './deletion-job.entity';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
 import { EmailChangeAuditLogger } from './email-change-audit';
@@ -32,6 +34,8 @@ import { UsersService } from './users.service';
     TypeOrmModule.forFeature([
       User,
       EmailChangeChallenge,
+      DeletionChallenge,
+      DeletionJob,
       LoginChallenge,
       StorageCleanupJob,
     ]),
