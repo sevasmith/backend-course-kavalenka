@@ -56,6 +56,33 @@ describe('PhotoOrphanSweepService', () => {
     expect(params).toEqual([[OLD_KEY], StorageCleanupJobReason.ORPHAN_UPLOAD]);
   });
 
+  it('logs one creation line per new job: its id and reason, never the key', async () => {
+    const log = jest.fn();
+    (service as unknown as { logger: { log: jest.Mock } }).logger.log = log;
+    list.mockResolvedValue({
+      status: 'listed',
+      objects: [
+        { key: OLD_KEY, lastModified: ago(ORPHAN_MIN_AGE_MS + 1) },
+        { key: YOUNG_KEY, lastModified: ago(ORPHAN_MIN_AGE_MS + 1) },
+      ],
+    });
+    // One key was already queued: `ON CONFLICT` returns a row only for the other.
+    query.mockResolvedValue([{ id: 'job-1' }]);
+
+    await service.sweep(now);
+
+    expect(log).toHaveBeenCalledWith(
+      'Storage cleanup job created, jobId=job-1, reason=orphan_upload',
+    );
+    const creations = log.mock.calls.filter(([line]: [string]) =>
+      line.startsWith('Storage cleanup job created'),
+    );
+    expect(creations).toHaveLength(1);
+    const logged = JSON.stringify(log.mock.calls);
+    expect(logged).not.toContain(OLD_KEY);
+    expect(logged).not.toContain(YOUNG_KEY);
+  });
+
   it('runs no SQL when nothing is old enough', async () => {
     list.mockResolvedValue({
       status: 'listed',

@@ -105,9 +105,18 @@ export class PhotoOrphanSweepService {
 
     let queued = 0;
     for (let i = 0; i < oldKeys.length; i += ORPHAN_SWEEP_CHUNK_SIZE) {
-      queued += await this.queueUnusedKeys(
+      const jobIds = await this.queueUnusedKeys(
         oldKeys.slice(i, i + ORPHAN_SWEEP_CHUNK_SIZE),
       );
+      // One line per new job (1.5 §1.5: cleanup creation), in the same
+      // format as the worker's retry and completion lines, so a job can be
+      // followed from creation to deletion by its id. Never the key.
+      for (const jobId of jobIds) {
+        this.logger.log(
+          `Storage cleanup job created, jobId=${jobId}, reason=${StorageCleanupJobReason.ORPHAN_UPLOAD}`,
+        );
+      }
+      queued += jobIds.length;
     }
 
     // Counts only: never the keys.
@@ -121,8 +130,11 @@ export class PhotoOrphanSweepService {
    * One statement: the "no profile uses it" check and the insert happen
    * together, with no gap for the application in between. The unique index
    * on `users.photo_key` makes the `NOT EXISTS` check an index lookup.
+   *
+   * Returns the ids of the jobs it created (a key already queued is skipped
+   * by `ON CONFLICT` and returns no row).
    */
-  private async queueUnusedKeys(keys: string[]): Promise<number> {
+  private async queueUnusedKeys(keys: string[]): Promise<string[]> {
     const rows = await this.cleanupJobsRepository.query<{ id: string }[]>(
       `INSERT INTO storage_cleanup_jobs (object_key, reason)
        SELECT k.key, $2
@@ -132,6 +144,6 @@ export class PhotoOrphanSweepService {
        RETURNING id`,
       [keys, StorageCleanupJobReason.ORPHAN_UPLOAD],
     );
-    return rows.length;
+    return rows.map((row) => row.id);
   }
 }
