@@ -22,7 +22,8 @@ export class HealthController {
   @ApiOperation({
     summary: 'Readiness check',
     description:
-      '200 when ready; 503 until the RBAC policy snapshot is loaded. ' +
+      '200 when ready; 503 until the RBAC policy snapshot is loaded or ' +
+      'while a module with user data has no registered eraser. ' +
       'With `HEALTH_CHECK_ENABLED=false`, always 200 with no details.',
   })
   @ApiRateLimitResponse()

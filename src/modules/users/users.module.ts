@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { ErasureModule } from '@/core/erasure/erasure.module';
 import { MailModule } from '@/core/mail/mail.module';
 import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
 import { StorageModule } from '@/core/storage/storage.module';
@@ -16,6 +17,7 @@ import { EmailChangeSendLimiter } from './email-change-send-limiter';
 import { EmailChangeService } from './email-change.service';
 import { PhotoOrphanSweepService } from './photo-orphan-sweep.service';
 import { PhotoPipelineService } from './photo-pipeline.service';
+import { ProfilePhotoEraser } from './profile-photo.eraser';
 import { User } from './user.entity';
 import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
@@ -48,6 +50,8 @@ import { UsersService } from './users.service';
     ThrottlerModule,
     // Email-change codes and links go to the new address.
     MailModule,
+    // The profile-photo eraser registers itself for user deletion (1.6).
+    ErasureModule,
   ],
   controllers: [UsersController],
   providers: [
@@ -59,6 +63,8 @@ import { UsersService } from './users.service';
     UserPhotoService,
     // Queues photo objects no profile uses for the cleanup worker.
     PhotoOrphanSweepService,
+    // Deletes the profile photo object when the user is deleted (1.6).
+    ProfilePhotoEraser,
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
     UsersReadAuditLogger,
