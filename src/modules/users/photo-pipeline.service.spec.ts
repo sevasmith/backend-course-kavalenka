@@ -12,6 +12,7 @@ import {
   isAnimatedPng,
   PhotoPipelineService,
 } from './photo-pipeline.service';
+import { PHOTO_MAX_OUTPUT_BYTES } from './photo-pipeline.types';
 
 /** A solid-colour image of the given size, encoded by sharp. */
 function image(
@@ -105,6 +106,43 @@ describe('PhotoPipelineService', () => {
       expect(out.exif).toBeUndefined();
       expect(out.icc).toBeUndefined();
       expect(out.xmp).toBeUndefined();
+    });
+
+    it('scales a tall image down to fit 1024×1024 too', async () => {
+      const result = await pipeline.normalize(
+        await image(1000, 4096, 'jpeg'),
+        'image/jpeg',
+      );
+
+      const out = await sharp(result.data).metadata();
+      expect(out.height).toBe(1024);
+      expect(out.width).toBe(250);
+    });
+
+    it('accepts the largest allowed image, 4096×4096', async () => {
+      const result = await pipeline.normalize(
+        await image(4096, 4096, 'webp'),
+        'image/webp',
+      );
+
+      const out = await sharp(result.data).metadata();
+      expect([out.width, out.height]).toEqual([1024, 1024]);
+      expect(result.data.length).toBeLessThanOrEqual(PHOTO_MAX_OUTPUT_BYTES);
+    });
+
+    it('removes EXIF from a PNG too', async () => {
+      const input = await sharp({
+        create: { width: 100, height: 100, channels: 3, background: '#000' },
+      })
+        .png()
+        .withMetadata()
+        .withExif({ IFD0: { Copyright: 'secret', Artist: 'Ann' } })
+        .toBuffer();
+      expect((await sharp(input).metadata()).exif).toBeDefined();
+
+      const result = await pipeline.normalize(input, 'image/png');
+
+      expect((await sharp(result.data).metadata()).exif).toBeUndefined();
     });
 
     it('accepts a MIME type with parameters and in upper case', async () => {
@@ -204,6 +242,45 @@ describe('PhotoPipelineService', () => {
       await expect(pipeline.normalize(apng, 'image/png')).rejects.toThrow(
         'Animated images are not allowed',
       );
+    });
+
+    describe('the 2 MiB output limit', () => {
+      afterEach(() => jest.restoreAllMocks());
+
+      // A real photo never gets that big at 1024×1024, so the encoder's
+      // output is replaced with a buffer of the size under test.
+      const encodeTo = (bytes: number) =>
+        jest
+          .spyOn(sharp.prototype, 'toBuffer')
+          .mockResolvedValueOnce(Buffer.alloc(bytes) as never);
+
+      it('refuses a WebP over 2 MiB', async () => {
+        const input = await image(100, 100, 'png');
+        encodeTo(PHOTO_MAX_OUTPUT_BYTES + 1);
+
+        await expect(pipeline.normalize(input, 'image/png')).rejects.toThrow(
+          'Image is too large after conversion',
+        );
+      });
+
+      it('accepts a WebP of exactly 2 MiB', async () => {
+        const input = await image(100, 100, 'png');
+        encodeTo(PHOTO_MAX_OUTPUT_BYTES);
+
+        await expect(
+          pipeline.normalize(input, 'image/png'),
+        ).resolves.toMatchObject({ data: { length: PHOTO_MAX_OUTPUT_BYTES } });
+      });
+    });
+
+    it('refuses a WebP header followed by garbage', async () => {
+      const data = Buffer.concat([
+        Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'ascii'),
+        Buffer.from('not really a webp'),
+      ]);
+      await expect(
+        pipeline.normalize(data, 'image/webp'),
+      ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it.each([

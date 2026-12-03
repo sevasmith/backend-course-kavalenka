@@ -16,14 +16,7 @@ import {
   Res,
   StreamableFile,
 } from '@nestjs/common';
-import {
-  ApiAcceptedResponse,
-  ApiBody,
-  ApiConsumes,
-  ApiNoContentResponse,
-  ApiOkResponse,
-  ApiOperation,
-} from '@nestjs/swagger';
+import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -47,11 +40,17 @@ import {
   StartEmailChangeDto,
 } from './dto/email-change.dto';
 import { EmailChangeService } from './email-change.service';
-import { PHOTO_FIELD_NAME, readPhotoUpload } from './photo-upload';
+import { readPhotoUpload } from './photo-upload';
 import { UpdateUserBody } from './update-user-body';
 import { UserPhotoService } from './user-photo.service';
 import { USER_ID_PATTERN } from './user-id';
 import {
+  ApiClearPhotoDocs,
+  ApiConfirmEmailChangeDocs,
+  ApiReplacePhotoDocs,
+  ApiResendEmailChangeDocs,
+  ApiStartEmailChangeDocs,
+  ApiUpdateUserDocs,
   ApiUserPhotoResponses,
   ApiUserProfileErrors,
   ApiUsersRead,
@@ -214,8 +213,7 @@ export class UsersController {
       '`users@update_any`, even on your own profile. Returns the safe ' +
       'profile; a request that changes nothing keeps `updatedAt`.',
   })
-  @ApiBody({ type: UpdateUserDto })
-  @ApiOkResponse({ type: UserProfileResponse })
+  @ApiUpdateUserDocs()
   async update(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -273,15 +271,7 @@ export class UsersController {
       '`users@update_any`. One JPEG, PNG or WebP of at most 5 MiB, ' +
       '64-4096 px; stored as a WebP of at most 1024×1024 without metadata.',
   })
-  @ApiConsumes('multipart/form-data')
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: [PHOTO_FIELD_NAME],
-      properties: { [PHOTO_FIELD_NAME]: { type: 'string', format: 'binary' } },
-    },
-  })
-  @ApiOkResponse({ type: UserProfileResponse })
+  @ApiReplacePhotoDocs()
   async replacePhoto(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -320,7 +310,7 @@ export class UsersController {
       '`users@update_any`. The stored object is deleted in the background. ' +
       '204 also when there is no photo.',
   })
-  @ApiNoContentResponse({ description: 'The photo is removed.' })
+  @ApiClearPhotoDocs()
   async clearPhoto(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -360,8 +350,7 @@ export class UsersController {
       'picks the method) to the new address; the email changes only after ' +
       'confirm. A new request replaces the previous challenge.',
   })
-  @ApiBody({ type: StartEmailChangeDto })
-  @ApiAcceptedResponse({ type: EmailChangeAcceptedDto })
+  @ApiStartEmailChangeDocs()
   async startEmailChange(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -386,8 +375,7 @@ export class UsersController {
       'Own id only, with `users@update`. Same method and address, new ' +
       'secret: the old code or link stops working.',
   })
-  @ApiBody({ type: ResendEmailChangeDto })
-  @ApiAcceptedResponse({ type: EmailChangeAcceptedDto })
+  @ApiResendEmailChangeDocs()
   async resendEmailChange(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -420,8 +408,7 @@ export class UsersController {
       'or `{token}` (magic link), never both. Changes the email and returns ' +
       'the safe profile.',
   })
-  @ApiBody({ type: ConfirmEmailChangeDto })
-  @ApiOkResponse({ type: UserProfileResponse })
+  @ApiConfirmEmailChangeDocs()
   async confirmEmailChange(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,

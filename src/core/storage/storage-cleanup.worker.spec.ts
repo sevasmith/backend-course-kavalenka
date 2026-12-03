@@ -42,6 +42,13 @@ describe('StorageCleanupWorker', () => {
     );
   });
 
+  it('uses the limits of the theory: 5 attempts, a 1-minute pause', () => {
+    expect(CLEANUP_MAX_ATTEMPTS).toBe(5);
+    expect(CLEANUP_RETRY_DELAY_SECONDS).toBe(60);
+    // A claim must outlive the slowest batch, or two instances share a job.
+    expect(CLEANUP_CLAIM_SECONDS).toBeGreaterThan(CLEANUP_RETRY_DELAY_SECONDS);
+  });
+
   describe('claimDueJobs', () => {
     it('claims queued, due jobs with SKIP LOCKED and returns the rows', async () => {
       query.mockResolvedValue([[job], 1]);

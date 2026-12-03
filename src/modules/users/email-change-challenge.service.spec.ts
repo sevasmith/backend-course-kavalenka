@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -27,6 +27,7 @@ describe('EmailChangeChallengeService', () => {
   const userId = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 
   let service: EmailChangeChallengeService;
+  let configGet: jest.Mock;
   let repository: {
     create: jest.Mock;
     save: jest.Mock;
@@ -48,6 +49,7 @@ describe('EmailChangeChallengeService', () => {
       findOne: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue(undefined),
     };
+    configGet = jest.fn(() => hmacKey);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         EmailChangeChallengeService,
@@ -55,7 +57,7 @@ describe('EmailChangeChallengeService', () => {
           provide: getRepositoryToken(EmailChangeChallenge),
           useValue: repository,
         },
-        { provide: ConfigService, useValue: { get: jest.fn(() => hmacKey) } },
+        { provide: ConfigService, useValue: { get: configGet } },
       ],
     }).compile();
 
@@ -81,8 +83,35 @@ describe('EmailChangeChallengeService', () => {
     });
   });
 
-  it('hashes with HMAC-SHA256 and EMAIL_CHANGE_HMAC_KEY', () => {
-    expect(service.hashSecret('123456')).toBe(hmac('123456'));
+  describe('hashSecret', () => {
+    it('hashes with HMAC-SHA256 and EMAIL_CHANGE_HMAC_KEY', () => {
+      expect(service.hashSecret('123456')).toBe(hmac('123456'));
+    });
+
+    it('reads the key from EMAIL_CHANGE_HMAC_KEY', () => {
+      service.hashSecret('123456');
+
+      expect(configGet).toHaveBeenCalledWith('EMAIL_CHANGE_HMAC_KEY');
+    });
+
+    it('is keyed: not a plain SHA-256, and another key gives another hash', () => {
+      const hash = service.hashSecret('123456');
+      const plainSha256 = createHash('sha256').update('123456').digest('hex');
+      const otherKey = createHmac('sha256', 'f'.repeat(32))
+        .update('123456')
+        .digest('hex');
+
+      // Made with the configured key...
+      expect(hash).toBe(hmac('123456'));
+      // ...so a leaked hash can't be checked against all 10^6 codes offline
+      // without the key.
+      expect(hash).not.toBe(plainSha256);
+      expect(hash).not.toBe(otherKey);
+    });
+
+    it('is a 32-byte (64 hex characters) digest', () => {
+      expect(service.hashSecret('123456')).toMatch(/^[0-9a-f]{64}$/);
+    });
   });
 
   describe('create', () => {
@@ -180,6 +209,21 @@ describe('EmailChangeChallengeService', () => {
       expect(service.secondsUntilResend(challenge, now)).toBe(40);
     });
 
+    it('is the full 60 seconds right after sending', () => {
+      expect(
+        service.secondsUntilResend(challengeWith({ lastSentAt: now }), now),
+      ).toBe(60);
+    });
+
+    it('is 1 a millisecond before the pause ends, never 0 too early', () => {
+      expect(
+        service.secondsUntilResend(
+          challengeWith({ lastSentAt: new Date(now.getTime() - 59_999) }),
+          now,
+        ),
+      ).toBe(1);
+    });
+
     it('is 0 at exactly 60 seconds and later', () => {
       expect(
         service.secondsUntilResend(
@@ -191,6 +235,16 @@ describe('EmailChangeChallengeService', () => {
   });
 
   describe('registerWrongOtp', () => {
+    it('counts the first wrong code from 0 to 1', async () => {
+      await service.registerWrongOtp(challengeWith({ attempts: 0 }));
+
+      expect(repository.update).toHaveBeenCalledWith(challengeId, {
+        attempts: 1,
+        consumedAt: null,
+        consumedReason: null,
+      });
+    });
+
     it('counts a wrong code without consuming before the fifth', async () => {
       const counted = await service.registerWrongOtp(
         challengeWith({ attempts: 3 }),
@@ -227,6 +281,21 @@ describe('EmailChangeChallengeService', () => {
 
       expect(service.secretMatches(challenge, '123456')).toBe(true);
       expect(service.secretMatches(challenge, '123457')).toBe(false);
+    });
+
+    it('rejects a magic link secret that differs in one character', () => {
+      const secret = 'A'.repeat(43);
+      const challenge = challengeWith({ secretHash: hmac(secret) });
+
+      expect(service.secretMatches(challenge, `${'A'.repeat(42)}B`)).toBe(
+        false,
+      );
+    });
+
+    it('returns false, without throwing, for a stored hash of another length', () => {
+      const challenge = challengeWith({ secretHash: 'abcd' });
+
+      expect(service.secretMatches(challenge, '123456')).toBe(false);
     });
 
     it('compares in constant time', () => {
@@ -267,6 +336,15 @@ describe('EmailChangeChallengeService', () => {
 
     it('is expired at exactly 10 minutes', () => {
       expect(service.isExpired(sentAgo(600_000), now)).toBe(true);
+    });
+
+    it('counts from last_sent_at, not created_at, so a resend restarts it', () => {
+      const resent = challengeWith({
+        createdAt: new Date(now.getTime() - 20 * 60_000),
+        lastSentAt: new Date(now.getTime() - 60_000),
+      });
+
+      expect(service.isExpired(resent, now)).toBe(false);
     });
   });
 });

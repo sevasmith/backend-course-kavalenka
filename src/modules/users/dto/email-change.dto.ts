@@ -9,6 +9,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 
+import { ErrorCode } from '@/core/http/api-error';
 import {
   EMAIL_CHANGE_CHALLENGE_TTL_SECONDS,
   EMAIL_CHANGE_RESEND_AFTER_SECONDS,
@@ -131,4 +132,52 @@ export class EmailChangeAcceptedDto implements EmailChangeAccepted {
 
   @ApiProperty({ example: EMAIL_CHANGE_RESEND_AFTER_SECONDS })
   resendAfterSeconds: number;
+}
+
+/**
+ * The 503 of `email-change` and `email-change/resend`, for the OpenAPI
+ * document only. If the email failed after the commit, the challenge is
+ * valid and the body adds its safe fields, so the client can resend after
+ * `retryAfterSeconds`. If nothing was committed, only the shared fields.
+ */
+export class EmailChangeUnavailableErrorDto {
+  @ApiProperty({ example: 503 })
+  statusCode: number;
+
+  @ApiProperty({
+    enum: [ErrorCode.SERVICE_UNAVAILABLE, ErrorCode.AUTHORIZATION_UNAVAILABLE],
+    example: ErrorCode.SERVICE_UNAVAILABLE,
+  })
+  code: ErrorCode;
+
+  @ApiProperty({ example: 'Service temporarily unavailable' })
+  message: string;
+
+  @ApiPropertyOptional({
+    enum: [true],
+    description: 'Only when the email failed after the commit.',
+  })
+  confirmationRequired?: true;
+
+  @ApiPropertyOptional({
+    enum: Object.values(EmailChangeChallengeMethod),
+    description: 'Only when the email failed after the commit.',
+  })
+  method?: EmailChangeChallengeMethod;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Only when the email failed after the commit: the challenge to ' +
+      'resend.',
+  })
+  challengeId?: string;
+
+  @ApiPropertyOptional({
+    example: EMAIL_CHANGE_RESEND_AFTER_SECONDS,
+    description:
+      'Only when the email failed after the commit: seconds until ' +
+      '`email-change/resend` can pass.',
+  })
+  retryAfterSeconds?: number;
 }

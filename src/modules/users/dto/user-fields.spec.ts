@@ -36,6 +36,18 @@ describe('normalizeDisplayName', () => {
     expect(normalizeDisplayName('\u0085Ann\u0085')).toBe('Ann');
   });
 
+  it.each([
+    ['U+00A0 (no-break space)', '\u00a0Ann\u00a0'],
+    ['U+3000 (ideographic space)', '\u3000Ann\u3000'],
+    ['U+2003 (em space) and U+2028 (line separator)', '\u2003Ann\u2028'],
+  ])('trims %s at the edges', (_name, value) => {
+    expect(normalizeDisplayName(value)).toBe('Ann');
+  });
+
+  it('keeps Unicode whitespace inside the name', () => {
+    expect(normalizeDisplayName('Ann\u00a0Lee')).toBe('Ann\u00a0Lee');
+  });
+
   it('keeps inner spaces, case and script', () => {
     expect(normalizeDisplayName(' Анна  Smith ')).toBe('Анна  Smith');
   });
@@ -56,6 +68,10 @@ describe('isValidDisplayName', () => {
     ['80 characters', 'a'.repeat(80)],
     ['80 emoji (80 code points, 160 UTF-16 units)', '😀'.repeat(80)],
     ['inner spaces', 'Ann Lee'],
+    ['80 flag emoji parts (surrogate pairs)', '🇺'.repeat(80)],
+    ['U+00A0 inside (whitespace, not a control character)', 'a\u00a0b'],
+    ['U+00A1, the first character after the C1 range', 'a\u00a1b'],
+    ['U+007E, the last character before U+007F', 'a~b'],
   ])('accepts %s', (_name, value) => {
     expect(isValidDisplayName(value)).toBe(true);
   });
@@ -63,11 +79,13 @@ describe('isValidDisplayName', () => {
   it.each([
     ['an empty string', ''],
     ['81 characters', 'a'.repeat(81)],
+    ['81 emoji (81 code points)', '😀'.repeat(81)],
     ['U+0000', 'a\u0000b'],
     ['U+0007 (bell)', 'a\u0007b'],
     ['a newline inside', 'a\nb'],
     ['U+001F', 'a\u001fb'],
     ['U+007F (delete)', 'a\u007fb'],
+    ['U+0080', 'a\u0080b'],
     ['U+009F', 'a\u009fb'],
     ['null', null],
     ['a number', 42],
@@ -107,6 +125,17 @@ describe('field decorators', () => {
     expect(await validate(body)).toHaveLength(0);
   });
 
+  it('counts the length after NFC: 80 decomposed é pass as 80 characters', async () => {
+    // 'e' + U+0301 is 2 code points before NFC and 1 after.
+    const body = toBody({
+      email: 'a@example.com',
+      displayName: 'e\u0301'.repeat(80),
+    });
+
+    expect(body.displayName).toBe('\u00e9'.repeat(80));
+    expect(await validate(body)).toHaveLength(0);
+  });
+
   it.each([
     ['only whitespace', '   　 '],
     ['81 characters', 'a'.repeat(81)],
@@ -119,8 +148,29 @@ describe('field decorators', () => {
     expect(errors.map((e) => e.property)).toEqual(['displayName']);
   });
 
+  // 64 + 1 + 189 = 254 characters (d-label 57), every label within the 63-character limit.
+  const emailOfLength = (length: number) =>
+    `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(length - 197)}.com`;
+
+  it('accepts an email of exactly 254 characters', async () => {
+    const email = emailOfLength(254);
+    expect(email).toHaveLength(254);
+
+    expect(await validate(toBody({ email, displayName: 'Ann' }))).toHaveLength(
+      0,
+    );
+  });
+
+  it('keeps the +tag through the decorator', async () => {
+    const body = toBody({ email: 'ann+news@example.com', displayName: 'Ann' });
+
+    expect(body.email).toBe('ann+news@example.com');
+    expect(await validate(body)).toHaveLength(0);
+  });
+
   it.each([
     ['not an email', 'not-an-email'],
+    ['255 characters', emailOfLength(255)],
     ['over 254 characters', `${'a'.repeat(64)}@${'b'.repeat(190)}.com`],
   ])('rejects an email that is %s', async (_name, email) => {
     const errors = await validate(toBody({ email, displayName: 'Ann' }));
