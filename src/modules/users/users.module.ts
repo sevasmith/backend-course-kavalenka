@@ -9,6 +9,7 @@ import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
+import { EmailChangeSendLimiter } from './email-change-send-limiter';
 import { EmailChangeService } from './email-change.service';
 import { PhotoOrphanSweepService } from './photo-orphan-sweep.service';
 import { PhotoPipelineService } from './photo-pipeline.service';
@@ -17,6 +18,7 @@ import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
@@ -35,7 +37,7 @@ import { UsersService } from './users.service';
     RbacModule,
     // The photo routes read and write objects through the `StorageAdapter`.
     StorageModule,
-    // The shared counter storage for the per-user read limits.
+    // The shared counter storage for the per-user read, change and email limits.
     ThrottlerModule,
     // Email-change codes and links go to the new address.
     MailModule,
@@ -45,11 +47,13 @@ import { UsersService } from './users.service';
     UsersService,
     EmailChangeChallengeService,
     EmailChangeService,
+    EmailChangeSendLimiter,
     PhotoPipelineService,
     UserPhotoService,
     // Queues photo objects no profile uses for the cleanup worker.
     PhotoOrphanSweepService,
     UsersReadThrottleGuard,
+    UsersWriteThrottleGuard,
     UsersReadAuditLogger,
     UsersReadAuditInterceptor,
   ],

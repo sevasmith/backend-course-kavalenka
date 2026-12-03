@@ -30,6 +30,7 @@ import {
 } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
 import { UserPhotoService } from './user-photo.service';
@@ -116,6 +117,28 @@ describe('UsersController', () => {
       ]);
       // `@SkipThrottle()` turns off the `default` (global) throttler.
       expect(Reflect.getMetadata('THROTTLER:SKIPdefault', method)).toBe(true);
+    },
+  );
+
+  it.each(['update', 'replacePhoto', 'clearPhoto'] as const)(
+    '%s uses the shared per-user change limit',
+    (handler) => {
+      const method = UsersController.prototype[handler];
+      expect(Reflect.getMetadata(GUARDS_METADATA, method)).toEqual([
+        UsersWriteThrottleGuard,
+      ]);
+    },
+  );
+
+  it.each([
+    'startEmailChange',
+    'resendEmailChange',
+    'confirmEmailChange',
+  ] as const)(
+    '%s has no change-limit guard (emails are limited in the service)',
+    (handler) => {
+      const method = UsersController.prototype[handler];
+      expect(Reflect.getMetadata(GUARDS_METADATA, method)).toBeUndefined();
     },
   );
 

@@ -59,6 +59,7 @@ import {
 import { UsersReadUnavailableError } from './users-read-audit';
 import { UsersReadAudit } from './users-read-audit.interceptor';
 import { UsersReadThrottle } from './users-read-throttle.guard';
+import { UsersWriteThrottle } from './users-write-throttle.guard';
 import { UsersService } from './users.service';
 
 /** The one format the photo route serves (task.md: photos are stored as WebP). */
@@ -188,7 +189,8 @@ export class UsersController {
    * Changing a profile (1.5). The same check order as the reads, with
    * `users@update` as the base pair:
    * 1. guards: `userId` format (400), access token (401), CSRF (403),
-   *    `users@update` (403 `permission_denied`);
+   *    `users@update` (403 `permission_denied`), then the per-user change
+   *    limit shared with the photo routes (429 `rate_limit_exceeded`);
    * 2. the body shape (400, `@UpdateUserBody()`);
    * 3. someone else's id needs `users@update_any` (403 `ownership_denied`);
    * 4. `email` or `status` needs `users@update_any` even on the actor's own
@@ -201,6 +203,7 @@ export class UsersController {
    */
   @Patch(':userId')
   @RequirePermission('users', 'update')
+  @UsersWriteThrottle()
   @ApiOperation({
     summary: "Change a user's profile",
     description:
@@ -247,7 +250,7 @@ export class UsersController {
   /**
    * Uploading a photo (1.5 §1.3.4). The same rights as PATCH:
    * 1. guards: `userId` format (400), access token (401), CSRF (403),
-   *    `users@update` (403 `permission_denied`);
+   *    `users@update` (403 `permission_denied`), the change limit (429);
    * 2. someone else's id needs `users@update_any` (403 `ownership_denied`),
    *    before the upload is read or the target looked up;
    * 3. the body: exactly one `file` part (400), at most 5 MiB (413),
@@ -259,6 +262,7 @@ export class UsersController {
    */
   @Put(':userId/photo')
   @RequirePermission('users', 'update')
+  @UsersWriteThrottle()
   @ApiOperation({
     summary: "Upload or replace a user's photo",
     description:
@@ -295,14 +299,15 @@ export class UsersController {
 
   /**
    * Clearing a photo (1.5 §1.3.5). The same rights as the upload:
-   * `users@update`, and `users@update_any` for someone else's id, before
-   * the lookup. Then `UsersService.clearPhoto`: 404, 409, or 204.
+   * `users@update`, the change limit (429), and `users@update_any` for
+   * someone else's id, before the lookup. Then `UsersService.clearPhoto`: 404, 409, or 204.
    *
    * 204 also when there was no photo, so a repeated DELETE gives the same
    * answer. No body: not the old `photoUrl`, not the key.
    */
   @Delete(':userId/photo')
   @RequirePermission('users', 'update')
+  @UsersWriteThrottle()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: "Remove a user's photo",
@@ -336,7 +341,8 @@ export class UsersController {
    *    changes someone's email directly with PATCH, so `users@update_any`
    *    does not open this route for someone else's id;
    * 4. the service: 401 if no longer `active`, 409 for the current or a
-   *    taken address, 429 inside the 60-second pause, 503 if nothing was
+   *    taken address, 429 inside the 60-second pause or after 5 emails
+   *    this hour, 503 if nothing was
    *    committed or the email failed after the commit.
    */
   @Post(':userId/email-change')

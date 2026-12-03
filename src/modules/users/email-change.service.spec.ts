@@ -2,6 +2,7 @@ import { HttpException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { ConfigService } from '@/core/config/config.service';
+import { rateLimitExceeded } from '@/core/throttler/api-throttler.guard';
 import { MailService } from '@/core/mail/mail.service';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
@@ -9,6 +10,7 @@ import {
   EmailChangeChallengeConsumedReason,
   EmailChangeChallengeMethod,
 } from './email-change-challenge.types';
+import { EmailChangeSendLimiter } from './email-change-send-limiter';
 import { EmailChangeService } from './email-change.service';
 import { UserStatus } from './user.types';
 import { UsersService } from './users.service';
@@ -46,6 +48,7 @@ describe('EmailChangeService', () => {
     registerWrongOtp: jest.Mock;
     parseMagicLinkToken: jest.Mock;
   };
+  let sendLimiter: { consume: jest.Mock };
   let mailService: {
     sendEmailChangeOtp: jest.Mock;
     sendEmailChangeMagicLink: jest.Mock;
@@ -125,6 +128,7 @@ describe('EmailChangeService', () => {
         return id === challengeId ? { challengeId: id, secret } : null;
       }),
     };
+    sendLimiter = { consume: jest.fn().mockResolvedValue(undefined) };
     mailService = {
       sendEmailChangeOtp: jest.fn().mockResolvedValue(undefined),
       sendEmailChangeMagicLink: jest.fn().mockResolvedValue(undefined),
@@ -137,6 +141,7 @@ describe('EmailChangeService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: EmailChangeChallengeService, useValue: challengeService },
         { provide: MailService, useValue: mailService },
+        { provide: EmailChangeSendLimiter, useValue: sendLimiter },
       ],
     }).compile();
 
@@ -215,12 +220,46 @@ describe('EmailChangeService', () => {
       expect(challengeService.consume).not.toHaveBeenCalled();
       expect(challengeService.create).not.toHaveBeenCalled();
       expect(mailService.sendEmailChangeOtp).not.toHaveBeenCalled();
+      // The pause wins: a refused request doesn't spend an hourly email.
+      expect(sendLimiter.consume).not.toHaveBeenCalled();
+    });
+
+    it('takes one email from the hourly limit before any write', async () => {
+      challengeService.findActiveForUserForUpdate.mockResolvedValue(
+        challengeWith(),
+      );
+
+      await service.start(userId, newEmail);
+
+      expect(sendLimiter.consume).toHaveBeenCalledWith(userId);
+      expect(sendLimiter.consume.mock.invocationCallOrder[0]).toBeLessThan(
+        challengeService.consume.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('answers 429 after the hourly limit and writes nothing', async () => {
+      challengeService.findActiveForUserForUpdate.mockResolvedValue(
+        challengeWith(),
+      );
+      sendLimiter.consume.mockRejectedValue(rateLimitExceeded(600));
+
+      const { status, body } = await caught(service.start(userId, newEmail));
+
+      expect(status).toBe(429);
+      expect(body).toMatchObject({
+        code: 'rate_limit_exceeded',
+        details: { retryAfterSeconds: 600 },
+      });
+      expect(challengeService.consume).not.toHaveBeenCalled();
+      expect(challengeService.create).not.toHaveBeenCalled();
+      expect(mailService.sendEmailChangeOtp).not.toHaveBeenCalled();
     });
 
     it('answers 409 for the current address, before touching challenges', async () => {
       const { status } = await caught(service.start(userId, 'old@example.com'));
 
       expect(status).toBe(409);
+      expect(sendLimiter.consume).not.toHaveBeenCalled();
       expect(
         challengeService.findActiveForUserForUpdate,
       ).not.toHaveBeenCalled();
@@ -327,6 +366,18 @@ describe('EmailChangeService', () => {
 
       expect(status).toBe(429);
       expect(challengeService.rotateSecret).not.toHaveBeenCalled();
+      expect(sendLimiter.consume).not.toHaveBeenCalled();
+    });
+
+    it('shares the hourly email limit with start', async () => {
+      sendLimiter.consume.mockRejectedValue(rateLimitExceeded(600));
+
+      const { status } = await caught(service.resend(userId, challengeId));
+
+      expect(status).toBe(429);
+      expect(sendLimiter.consume).toHaveBeenCalledWith(userId);
+      expect(challengeService.rotateSecret).not.toHaveBeenCalled();
+      expect(mailService.sendEmailChangeOtp).not.toHaveBeenCalled();
     });
   });
 

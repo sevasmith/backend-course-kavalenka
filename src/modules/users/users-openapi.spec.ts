@@ -14,6 +14,7 @@ import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { USER_ID_PATTERN } from './user-id';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
 import { UserPhotoService } from './user-photo.service';
@@ -41,6 +42,8 @@ describe('Users OpenAPI document', () => {
     })
       // Only the docs are built here; the guard and interceptor never run.
       .overrideGuard(UsersReadThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(UsersWriteThrottleGuard)
       .useValue({ canActivate: () => true })
       .overrideInterceptor(UsersReadAuditInterceptor)
       .useValue({ intercept: () => undefined })

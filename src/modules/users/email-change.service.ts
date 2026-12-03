@@ -15,6 +15,7 @@ import { apiError, ErrorCode } from '@/core/http/api-error';
 import { MailService } from '@/core/mail/mail.service';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
+import { EmailChangeSendLimiter } from './email-change-send-limiter';
 import {
   CreatedEmailChangeChallenge,
   EMAIL_CHANGE_ATTEMPTS_EXHAUSTED_MESSAGE,
@@ -56,6 +57,7 @@ export class EmailChangeService {
     private readonly usersService: UsersService,
     private readonly challengeService: EmailChangeChallengeService,
     private readonly mailService: MailService,
+    private readonly sendLimiter: EmailChangeSendLimiter,
   ) {}
 
   /**
@@ -99,7 +101,8 @@ export class EmailChangeService {
    *    access check).
    * 2. The new address is the current one or taken by any `users` row → 409.
    * 3. Lock the open challenge; inside the 60-second pause → 429.
-   * 4. Consume it as `replaced`, then insert the new one: the partial unique
+   * 4. More than 5 emails this hour → 429.
+   * 5. Consume it as `replaced`, then insert the new one: the partial unique
    *    index allows only one unconsumed challenge per user.
    * Rejections come before any write, so throwing rolls back nothing.
    */
@@ -115,6 +118,10 @@ export class EmailChangeService {
       await this.challengeService.findActiveForUserForUpdate(userId);
     if (previous) {
       this.rejectIfTooSoon(previous);
+    }
+    await this.sendLimiter.consume(userId);
+
+    if (previous) {
       await this.challengeService.consume(
         previous,
         EmailChangeChallengeConsumedReason.REPLACED,
@@ -131,8 +138,9 @@ export class EmailChangeService {
 
   /**
    * One transaction: lock the user, then the challenge by id and owner;
-   * reject a consumed one by its reason (1.5 §1.3.2) and one inside the
-   * pause; then a new secret in the same row. An expired TTL is fine:
+   * reject a consumed one by its reason (1.5 §1.3.2), one inside the
+   * pause, and more than 5 emails this hour; then a new secret in the same
+   * row. An expired TTL is fine:
    * resend is how an expired challenge gets a new secret.
    */
   @Transactional()
@@ -157,6 +165,7 @@ export class EmailChangeService {
     }
 
     this.rejectIfTooSoon(challenge);
+    await this.sendLimiter.consume(userId);
     return this.challengeService.rotateSecret(challenge);
   }
 
