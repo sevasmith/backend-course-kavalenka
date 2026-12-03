@@ -1,5 +1,4 @@
 import {
-  Body,
   Controller,
   Delete,
   ForbiddenException,
@@ -30,6 +29,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { ParamFormat } from '@/core/http/param-format.guard';
+import { StrictBody } from '@/core/http/strict-json-body';
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
@@ -336,7 +336,8 @@ export class UsersController {
    * Starting a Self email change (1.5 §1.3.2):
    * 1. guards: `userId` format (400), access token of an `active` user
    *    (401), CSRF (403), `users@update` (403 `permission_denied`);
-   * 2. the body (400): `newEmail`, normalized like at registration;
+   * 2. the body: JSON only (415); `newEmail`, normalized like at
+   *    registration; an unknown or repeated field (400);
    * 3. Self only (403 `ownership_denied`), before any lookup: an admin
    *    changes someone's email directly with PATCH, so `users@update_any`
    *    does not open this route for someone else's id;
@@ -360,7 +361,7 @@ export class UsersController {
   async startEmailChange(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
-    @Body() dto: StartEmailChangeDto,
+    @StrictBody(StartEmailChangeDto) dto: StartEmailChangeDto,
   ): Promise<EmailChangeAcceptedDto> {
     this.assertSelf(actorUserId, userId, 'UsersController.startEmailChange');
     return this.emailChangeService.start(userId, dto.newEmail);
@@ -386,7 +387,7 @@ export class UsersController {
   async resendEmailChange(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
-    @Body() dto: ResendEmailChangeDto,
+    @StrictBody(ResendEmailChangeDto) dto: ResendEmailChangeDto,
   ): Promise<EmailChangeAcceptedDto> {
     this.assertSelf(actorUserId, userId, 'UsersController.resendEmailChange');
     return this.emailChangeService.resend(userId, dto.challengeId);
@@ -420,7 +421,7 @@ export class UsersController {
   async confirmEmailChange(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
-    @Body() dto: ConfirmEmailChangeDto,
+    @StrictBody(ConfirmEmailChangeDto) dto: ConfirmEmailChangeDto,
   ): Promise<UserProfileResponse> {
     this.assertSelf(actorUserId, userId, 'UsersController.confirmEmailChange');
     const user = await this.emailChangeService.confirm(userId, dto);

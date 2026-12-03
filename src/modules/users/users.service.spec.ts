@@ -30,6 +30,16 @@ jest.mock('typeorm-transactional', () => ({
   IsolationLevel: { REPEATABLE_READ: 'REPEATABLE READ' },
 }));
 
+/** A write that didn't commit: a neutral 503, never the raw error (500). */
+async function expectDatabase503(promise: Promise<unknown>): Promise<void> {
+  const error: unknown = await promise.catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(ServiceUnavailableException);
+  expect((error as ServiceUnavailableException).getResponse()).toEqual({
+    code: 'service_unavailable',
+    message: 'User data is temporarily unavailable',
+  });
+}
+
 describe('UsersService', () => {
   let service: UsersService;
   let repository: {
@@ -370,14 +380,29 @@ describe('UsersService', () => {
       expect(emailChallenges.update).not.toHaveBeenCalled();
     });
 
-    it('rethrows other database errors unchanged', async () => {
+    it('answers 503 service_unavailable for any other database error', async () => {
       givenUser(storedUser());
-      const error = new Error('connection lost');
-      repository.update.mockRejectedValue(error);
+      repository.update.mockRejectedValue(new Error('connection lost'));
+
+      await expectDatabase503(
+        service.updateProfile(id, { displayName: 'Bob' }),
+      );
+    });
+
+    it('answers 503 when even the lock read fails', async () => {
+      repository.findOne.mockRejectedValue(new Error('connection refused'));
+
+      await expectDatabase503(
+        service.updateProfile(id, { displayName: 'Bob' }),
+      );
+    });
+
+    it('passes decided answers (404) through unchanged', async () => {
+      repository.findOne.mockResolvedValueOnce(null);
 
       await expect(
         service.updateProfile(id, { displayName: 'Bob' }),
-      ).rejects.toBe(error);
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('consumes the email challenge as admin_override on a direct email change', async () => {
@@ -590,6 +615,13 @@ describe('UsersService', () => {
       }
     };
 
+    it('answers 503 service_unavailable when the database fails', async () => {
+      givenUser(storedUser());
+      cleanupJobs.insert.mockRejectedValue(new Error('connection lost'));
+
+      await expectDatabase503(service.replacePhoto(id, newKey));
+    });
+
     it('locks the user, switches photo_key and queues the old object', async () => {
       givenUser(storedUser());
 
@@ -674,6 +706,12 @@ describe('UsersService', () => {
       createdAt: new Date('2026-01-01T00:00:00Z'),
       updatedAt: new Date('2026-02-01T00:00:00Z'),
       ...overrides,
+    });
+
+    it('answers 503 service_unavailable when the database fails', async () => {
+      repository.findOne.mockRejectedValue(new Error('connection lost'));
+
+      await expectDatabase503(service.clearPhoto(id));
     });
 
     it('locks the user, clears photo_key and queues the object', async () => {

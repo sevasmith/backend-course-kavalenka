@@ -1,8 +1,10 @@
 import {
   ConflictException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
@@ -10,6 +12,7 @@ import { User } from './user.entity';
 import { IsNull, Repository } from 'typeorm';
 import { Transactional } from 'typeorm-transactional';
 import { isUniqueViolation } from '@/core/database/pg-errors';
+import { apiError, ErrorCode } from '@/core/http/api-error';
 import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
 import { StorageCleanupJobReason } from '@/core/storage/storage-cleanup-job.types';
 import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
@@ -165,8 +168,17 @@ export class UsersService {
    *    A taken email hits the unique index: 409.
    * 6. Consume the challenges the change makes stale.
    */
+  updateProfile(
+    id: string,
+    changes: UserProfileChanges,
+  ): Promise<UserProfileSource> {
+    return this.writeOr503('profile_update', id, () =>
+      this.updateProfileInTransaction(id, changes),
+    );
+  }
+
   @Transactional()
-  async updateProfile(
+  private async updateProfileInTransaction(
     id: string,
     changes: UserProfileChanges,
   ): Promise<UserProfileSource> {
@@ -234,8 +246,17 @@ export class UsersService {
    *
    * Any error rolls everything back; the caller then removes the new object.
    */
+  replacePhoto(id: string, photoKey: string): Promise<UserProfileSource> {
+    return this.writeOr503('photo_replace', id, () =>
+      this.replacePhotoInTransaction(id, photoKey),
+    );
+  }
+
   @Transactional()
-  async replacePhoto(id: string, photoKey: string): Promise<UserProfileSource> {
+  private async replacePhotoInTransaction(
+    id: string,
+    photoKey: string,
+  ): Promise<UserProfileSource> {
     if (!isUUID(id)) {
       throw new NotFoundException('User not found');
     }
@@ -267,8 +288,14 @@ export class UsersService {
    * Storage is not called here: the worker deletes the object after the
    * commit, so a storage outage can't bring the reference back.
    */
+  clearPhoto(id: string): Promise<void> {
+    return this.writeOr503('photo_clear', id, () =>
+      this.clearPhotoInTransaction(id),
+    );
+  }
+
   @Transactional()
-  async clearPhoto(id: string): Promise<void> {
+  private async clearPhotoInTransaction(id: string): Promise<void> {
     if (!isUUID(id)) {
       throw new NotFoundException('User not found');
     }
@@ -415,6 +442,41 @@ export class UsersService {
         consumedReason: LoginChallengeConsumedReason.USER_INACTIVE,
       },
     );
+  }
+
+  /**
+   * Runs a write transaction of a changing route. An `HttpException` is a
+   * decided answer (404, 409, the RBAC 503) and passes through. Anything
+   * else means the transaction didn't commit (the database is down, the
+   * connection dropped): nothing changed, so 503 `service_unavailable`, not
+   * a 500 that looks like a bug.
+   *
+   * Outside the `@Transactional()` method on purpose: when the database is
+   * down, even opening the transaction fails, before the method body runs.
+   */
+  private async writeOr503<T>(
+    operation: 'profile_update' | 'photo_replace' | 'photo_clear',
+    userId: string,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await write();
+    } catch (error) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
+      // Error name only: the message may contain the query and its values.
+      this.logger.error(
+        `User write failed, operation=${operation}, userId=${userId}, ` +
+          `reason=database: ${(error as Error).name}`,
+      );
+      throw new ServiceUnavailableException(
+        apiError(
+          ErrorCode.SERVICE_UNAVAILABLE,
+          'User data is temporarily unavailable',
+        ),
+      );
+    }
   }
 
   /**
