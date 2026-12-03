@@ -29,3 +29,25 @@ export const StorageCleanupJobStatus = {
 
 export type StorageCleanupJobStatus =
   (typeof StorageCleanupJobStatus)[keyof typeof StorageCleanupJobStatus];
+
+/**
+ * Worker runs per job, the first one included (1.5: "up to 5 attempts").
+ * After the last failure the job moves to `failed`.
+ */
+export const CLEANUP_MAX_ATTEMPTS = 5;
+
+/**
+ * Pause after a failed attempt (1.5: "a one-minute pause"). Also the claim
+ * window: a claimed job is hidden from other workers for this long, so a
+ * worker that crashes mid-job only delays it by one retry pause.
+ */
+export const CLEANUP_RETRY_DELAY_SECONDS = 60;
+
+/** How often each instance looks for due jobs. */
+export const CLEANUP_POLL_INTERVAL_MS = 10_000;
+
+/** Jobs one instance claims per run, so one tick stays short. */
+export const CLEANUP_BATCH_SIZE = 20;
+
+/** `last_error_code` when storage answered `unavailable` or threw. */
+export const CLEANUP_ERROR_STORAGE_UNAVAILABLE = 'storage_unavailable';

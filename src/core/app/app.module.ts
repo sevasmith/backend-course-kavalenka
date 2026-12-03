@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { ScheduleModule } from '@nestjs/schedule';
 
 import { ConfigModule } from '@/core/config/config.module';
 import { DatabaseModule } from '@/core/database/database.module';
@@ -8,6 +9,7 @@ import { RequestContextModule } from '@/core/logging/request-context';
 import { AllExceptionsFilter } from '@/core/http/all-exceptions.filter';
 import { CsrfGuard } from '@/core/http/csrf.guard';
 import { ParamFormatGuard } from '@/core/http/param-format.guard';
+import { StorageCleanupModule } from '@/core/storage/storage-cleanup.module';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
 
 /**
@@ -29,6 +31,9 @@ import { RbacGuard } from '@/modules/rbac/rbac.guard';
     DatabaseModule,
     HealthModule,
     ThrottlerModule,
+    // Runs the `@Interval` jobs, e.g. the storage cleanup worker.
+    ScheduleModule.forRoot(),
+    StorageCleanupModule,
     AuthModule,
     UsersModule,
     RbacModule,
