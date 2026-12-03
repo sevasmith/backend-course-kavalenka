@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   HttpCode,
@@ -20,6 +21,7 @@ import {
   ApiAcceptedResponse,
   ApiBody,
   ApiConsumes,
+  ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
 } from '@nestjs/swagger';
@@ -289,6 +291,40 @@ export class UsersController {
     const upload = await readPhotoUpload(request);
     const user = await this.userPhotoService.replace(userId, upload);
     return toUserProfileResponse(user, this.publicApiBaseUrl);
+  }
+
+  /**
+   * Clearing a photo (1.5 §1.3.5). The same rights as the upload:
+   * `users@update`, and `users@update_any` for someone else's id, before
+   * the lookup. Then `UsersService.clearPhoto`: 404, 409, or 204.
+   *
+   * 204 also when there was no photo, so a repeated DELETE gives the same
+   * answer. No body: not the old `photoUrl`, not the key.
+   */
+  @Delete(':userId/photo')
+  @RequirePermission('users', 'update')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: "Remove a user's photo",
+    description:
+      "Own photo with `users@update`; someone else's also needs " +
+      '`users@update_any`. The stored object is deleted in the background. ' +
+      '204 also when there is no photo.',
+  })
+  @ApiNoContentResponse({ description: 'The photo is removed.' })
+  async clearPhoto(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+  ): Promise<void> {
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'update_any',
+      operation: 'UsersController.clearPhoto',
+    });
+
+    await this.usersService.clearPhoto(userId);
   }
 
   /**

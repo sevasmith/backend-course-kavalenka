@@ -255,6 +255,37 @@ export class UsersService {
   }
 
   /**
+   * `DELETE /users/{userId}/photo` after the rights checks (1.5 §1.3.5).
+   * One transaction:
+   *
+   * 1. Lock the user: 404 if missing, 409 unless `active` / `blocked`.
+   * 2. No photo: nothing to do. No `UPDATE`, so `updatedAt` stays as it was
+   *    and a repeated DELETE is harmless.
+   * 3. Otherwise set `photo_key = null` (TypeORM sets `updated_at`) and
+   *    queue the old object as a `photo_cleared` cleanup job.
+   *
+   * Storage is not called here: the worker deletes the object after the
+   * commit, so a storage outage can't bring the reference back.
+   */
+  @Transactional()
+  async clearPhoto(id: string): Promise<void> {
+    if (!isUUID(id)) {
+      throw new NotFoundException('User not found');
+    }
+
+    const user = await this.lockEditableUser(id);
+    if (!user.photoKey) {
+      return;
+    }
+
+    await this.usersRepository.update(user.id, { photoKey: null });
+    await this.cleanupJobsRepository.insert({
+      objectKey: user.photoKey,
+      reason: StorageCleanupJobReason.PHOTO_CLEARED,
+    });
+  }
+
+  /**
    * The final step of a Self email change (1.5 §1.3.3, steps 8-9): set the
    * confirmed address, or report that another user already has it.
    * Must be called inside the caller's transaction, with the user locked.

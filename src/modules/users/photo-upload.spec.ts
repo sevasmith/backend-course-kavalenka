@@ -85,8 +85,10 @@ describe('readPhotoUpload', () => {
 
   afterAll(() => app.close());
 
-  const put = (body: { payload: Buffer | string; headers: object }) =>
-    app.inject({ method: 'PUT', url: '/', ...body });
+  const put = (body: {
+    payload: Buffer | string;
+    headers: Record<string, string>;
+  }) => app.inject({ method: 'PUT', url: '/', ...body });
 
   it('returns the one file and its declared type', async () => {
     const response = await put(multipart([photo(10)]));

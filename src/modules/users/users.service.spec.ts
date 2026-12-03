@@ -660,4 +660,71 @@ describe('UsersService', () => {
       await expect(service.replacePhoto(id, newKey)).resolves.toBeDefined();
     });
   });
+
+  describe('clearPhoto', () => {
+    const id = '0b6f1c2e-6c1a-4d0e-9d3a-2f1e5b7a9c10';
+
+    const storedUser = (overrides: Partial<User> = {}): User => ({
+      id,
+      email: 'ann@example.com',
+      passwordHash: 'hash',
+      displayName: 'Ann',
+      photoKey: 'avatars/old.webp',
+      status: UserStatus.ACTIVE,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      updatedAt: new Date('2026-02-01T00:00:00Z'),
+      ...overrides,
+    });
+
+    it('locks the user, clears photo_key and queues the object', async () => {
+      repository.findOne.mockResolvedValueOnce(storedUser());
+
+      await service.clearPhoto(id);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { id },
+        lock: { mode: 'for_no_key_update' },
+      });
+      expect(repository.update).toHaveBeenCalledWith(id, { photoKey: null });
+      expect(cleanupJobs.insert).toHaveBeenCalledWith({
+        objectKey: 'avatars/old.webp',
+        reason: 'photo_cleared',
+      });
+    });
+
+    it('changes nothing when there is no photo (updatedAt stays)', async () => {
+      repository.findOne.mockResolvedValueOnce(storedUser({ photoKey: null }));
+
+      await expect(service.clearPhoto(id)).resolves.toBeUndefined();
+      expect(repository.update).not.toHaveBeenCalled();
+      expect(cleanupJobs.insert).not.toHaveBeenCalled();
+    });
+
+    it('is 404 for a missing user, and for a non-UUID without a query', async () => {
+      repository.findOne.mockResolvedValueOnce(null);
+      await expect(service.clearPhoto(id)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+
+      repository.findOne.mockClear();
+      await expect(service.clearPhoto('not-a-uuid')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(repository.findOne).not.toHaveBeenCalled();
+    });
+
+    it.each([UserStatus.PENDING, UserStatus.DELETING, UserStatus.DELETED])(
+      'is 409 for a %s user, even without a photo',
+      async (status) => {
+        repository.findOne.mockResolvedValueOnce(
+          storedUser({ status, photoKey: null }),
+        );
+
+        await expect(service.clearPhoto(id)).rejects.toBeInstanceOf(
+          UserNotEditableError,
+        );
+        expect(repository.update).not.toHaveBeenCalled();
+      },
+    );
+  });
 });

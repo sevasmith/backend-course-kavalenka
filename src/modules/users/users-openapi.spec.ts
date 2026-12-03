@@ -85,7 +85,11 @@ describe('Users OpenAPI document', () => {
       'get',
       'patch',
     ]);
-    expect(Object.keys(document.paths[PHOTO]).sort()).toEqual(['get', 'put']);
+    expect(Object.keys(document.paths[PHOTO]).sort()).toEqual([
+      'delete',
+      'get',
+      'put',
+    ]);
   });
 
   it.each([PROFILE, PHOTO])('%s uses the access_token cookie', (path) => {

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   GUARDS_METADATA,
+  HTTP_CODE_METADATA,
   INTERCEPTORS_METADATA,
 } from '@nestjs/common/constants';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -49,6 +50,7 @@ describe('UsersController', () => {
   let resend: jest.Mock;
   let confirm: jest.Mock;
   let replace: jest.Mock;
+  let clearPhoto: jest.Mock;
   let controller: UsersController;
 
   const profile: UserProfileSource = {
@@ -80,11 +82,13 @@ describe('UsersController', () => {
     resend = jest.fn().mockResolvedValue(accepted);
     confirm = jest.fn().mockResolvedValue(profile);
     replace = jest.fn().mockResolvedValue(profile);
+    clearPhoto = jest.fn().mockResolvedValue(undefined);
     controller = new UsersController(
       {
         findProfileById,
         findPhotoRefById,
         updateProfile,
+        clearPhoto,
       } as unknown as UsersService,
       {
         assertOwnerOrAny,
@@ -591,6 +595,44 @@ describe('UsersController', () => {
       ).rejects.toBeInstanceOf(ForbiddenException);
       expect(isMultipart).not.toHaveBeenCalled();
       expect(replace).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('clearPhoto', () => {
+    it('requires users@update and answers 204', () => {
+      const method = Reflect.get(
+        UsersController.prototype,
+        'clearPhoto',
+      ) as object;
+      expect(Reflect.getMetadata(REQUIRED_PERMISSION_KEY, method)).toEqual({
+        permission: 'users',
+        action: 'update',
+      });
+      expect(Reflect.getMetadata(HTTP_CODE_METADATA, method)).toBe(204);
+    });
+
+    it('checks ownership with users@update_any, then clears', async () => {
+      await expect(controller.clearPhoto(ALICE, BOB)).resolves.toBeUndefined();
+
+      expect(assertOwnerOrAny).toHaveBeenCalledWith({
+        actorUserId: ALICE,
+        ownerId: BOB,
+        permission: 'users',
+        anyAction: 'update_any',
+        operation: 'UsersController.clearPhoto',
+      });
+      expect(clearPhoto).toHaveBeenCalledWith(BOB);
+    });
+
+    it('refuses before any lookup', async () => {
+      assertOwnerOrAny.mockRejectedValue(
+        new ForbiddenException(apiError(ErrorCode.OWNERSHIP_DENIED, 'No')),
+      );
+
+      await expect(controller.clearPhoto(ALICE, BOB)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(clearPhoto).not.toHaveBeenCalled();
     });
   });
 });
