@@ -154,3 +154,47 @@ export function toDeletionAccepted(
     statusUrl: `/users/${userId}/deletion-status`,
   };
 }
+
+/**
+ * The 200 of `GET /users/{userId}/deletion-status` (1.6 §1.3.4): the job's
+ * state only. No user id, email, tombstone, attempts or error codes.
+ */
+export class DeletionStatusDto {
+  @ApiProperty({ pattern: '^[0-9a-f]{32}$' })
+  jobId: string;
+
+  @ApiProperty({ enum: Object.values(DeletionJobStatus) })
+  status: DeletionJobStatus;
+
+  @ApiProperty({ format: 'date-time', example: '2026-01-01T12:00:00.000Z' })
+  createdAt: string;
+
+  @ApiProperty({ format: 'date-time', example: '2026-01-01T12:00:05.000Z' })
+  updatedAt: string;
+
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    description: 'Set only when `status` is `succeeded`.',
+  })
+  finishedAt: string | null;
+}
+
+/** The 200 body: `finishedAt` only for `succeeded`, as the theory says. */
+export function toDeletionStatus(
+  job: Pick<
+    DeletionJob,
+    'id' | 'status' | 'createdAt' | 'updatedAt' | 'finishedAt'
+  >,
+): DeletionStatusDto {
+  const finished =
+    job.status === DeletionJobStatus.SUCCEEDED ? job.finishedAt : null;
+  return {
+    jobId: job.id,
+    status: job.status,
+    createdAt: job.createdAt.toISOString(),
+    updatedAt: job.updatedAt.toISOString(),
+    finishedAt: finished ? finished.toISOString() : null,
+  };
+}

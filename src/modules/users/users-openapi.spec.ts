@@ -22,6 +22,7 @@ import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
 import { RbacGuard } from '@/modules/rbac/rbac.guard';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionStatusService } from './deletion-status.service';
 import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
@@ -45,6 +46,7 @@ describe('Users OpenAPI document', () => {
         { provide: UserPhotoService, useValue: {} },
         { provide: SelfDeletionService, useValue: {} },
         { provide: DeletionAcceptanceService, useValue: {} },
+        { provide: DeletionStatusService, useValue: {} },
         { provide: RbacGuard, useValue: {} },
         { provide: ConfigService, useValue: { get: () => '' } },
       ],
@@ -75,6 +77,7 @@ describe('Users OpenAPI document', () => {
   const DELETION_CHALLENGE = '/users/{userId}/deletion-challenge';
   const DELETION_CHALLENGE_RESEND = '/users/{userId}/deletion-challenge/resend';
   const DELETION_CONFIRM = '/users/{userId}/deletion-confirm';
+  const DELETION_STATUS = '/users/{userId}/deletion-status';
 
   const get = (path: string): OperationObject => {
     const found = document.paths[path]?.get;
@@ -96,6 +99,7 @@ describe('Users OpenAPI document', () => {
         DELETION_CHALLENGE,
         DELETION_CHALLENGE_RESEND,
         DELETION_CONFIRM,
+        DELETION_STATUS,
       ].sort(),
     );
     expect(Object.keys(document.paths[EMAIL_CHANGE])).toEqual(['post']);

@@ -15,6 +15,7 @@ import {
   Req,
   Res,
   StreamableFile,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   ApiAcceptedResponse,
@@ -59,10 +60,16 @@ import {
   ConfirmDeletionDto,
   DeletionAcceptedDto,
   DeletionChallengeAcceptedDto,
+  DeletionStatusDto,
   ResendDeletionChallengeDto,
   toDeletionAccepted,
+  toDeletionStatus,
 } from './dto/deletion-challenge.dto';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import {
+  DELETION_RECEIPT_HEADER,
+  DeletionStatusService,
+} from './deletion-status.service';
 import { EmailChangeService } from './email-change.service';
 import { IDEMPOTENCY_KEY_HEADER, IdempotencyKey } from './idempotency-key';
 import { readPhotoUpload } from './photo-upload';
@@ -125,6 +132,7 @@ export class UsersController {
     private readonly userPhotoService: UserPhotoService,
     private readonly selfDeletionService: SelfDeletionService,
     private readonly deletionAcceptance: DeletionAcceptanceService,
+    private readonly deletionStatus: DeletionStatusService,
     private readonly rbacGuard: RbacGuard,
     private readonly moduleRef: ModuleRef,
     configService: ConfigService,
@@ -650,6 +658,79 @@ export class UsersController {
 
     const job = await this.deletionAcceptance.acceptByAdmin(userId, jobId);
     return toDeletionAccepted(userId, job);
+  }
+
+  /**
+   * The state of a deletion job (1.6 §1.3.4). Two branches, chosen only by
+   * whether the `Deletion-Receipt` header is there (the same rule the
+   * guards use, `resolveRequestAccess`):
+   *
+   * - **Self** (header sent): the user is `deleting`, so their session no
+   *   longer works. `@ReceiptHeader()` makes the access and RBAC guards step
+   *   aside, the cookie is not read, and the receipt (the `jobId`) must be
+   *   a job of this `userId`. Unknown, malformed or another user's → 404.
+   * - **Admin** (no header): the guards ran as usual (401, `users@delete`
+   *   403). Own id → 403 (use the receipt); `users@delete_any` before any
+   *   lookup (403 `ownership_denied`); missing user or job → 404.
+   *
+   * 200 with `jobId`, `status`, `createdAt`, `updatedAt`, `finishedAt`.
+   * Only reads: it never starts or retries a job.
+   */
+  @Get(':userId/deletion-status')
+  @ReceiptHeader(DELETION_RECEIPT_HEADER)
+  @RequirePermission('users', 'delete')
+  @ApiOperation({
+    summary: 'Check the state of an account deletion',
+    description:
+      'Your own account: send the `jobId` from the 202 in the ' +
+      "`Deletion-Receipt` header; no session is needed. Someone else's: " +
+      'no header, a session with `users@delete` and `users@delete_any`.',
+  })
+  @ApiHeader({
+    name: DELETION_RECEIPT_HEADER,
+    required: false,
+    description:
+      'Self only: the `jobId`, 32 lowercase hex characters. When sent, the ' +
+      'auth cookie is ignored.',
+    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+  })
+  @ApiOkResponse({ type: DeletionStatusDto })
+  async findDeletionStatus(
+    @Param('userId') userId: string,
+    @Req() request: FastifyRequest & AuthenticatedRequest,
+  ): Promise<DeletionStatusDto> {
+    const operation = 'UsersController.findDeletionStatus';
+    const receipt = request.headers[DELETION_RECEIPT_HEADER.toLowerCase()];
+    if (receipt !== undefined) {
+      const job = await this.deletionStatus.findBySelfReceipt(userId, receipt);
+      return toDeletionStatus(job);
+    }
+
+    // No header: the guards authenticated the actor.
+    const actorUserId = request.user?.id;
+    if (!actorUserId) {
+      throw new UnauthorizedException();
+    }
+    if (actorUserId === userId) {
+      this.logger.warn(
+        `Deletion status refused, operation=${operation}, category=permission_denied`,
+      );
+      throw new ForbiddenException(
+        apiError(
+          ErrorCode.PERMISSION_DENIED,
+          'Use the Deletion-Receipt header for your own account',
+        ),
+      );
+    }
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'delete_any',
+      operation,
+    });
+
+    return toDeletionStatus(await this.deletionStatus.findForAdmin(userId));
   }
 
   /**

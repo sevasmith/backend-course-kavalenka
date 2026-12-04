@@ -51,6 +51,7 @@ import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionStatusService } from './deletion-status.service';
 import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
@@ -76,6 +77,8 @@ describe('UsersController', () => {
   let findRepeat: jest.Mock;
   let confirmDeletion: jest.Mock;
   let acceptByAdmin: jest.Mock;
+  let findBySelfReceipt: jest.Mock;
+  let findForAdmin: jest.Mock;
   let authenticate: jest.Mock;
   let assertPermission: jest.Mock;
   let controller: UsersController;
@@ -115,6 +118,8 @@ describe('UsersController', () => {
     findRepeat = jest.fn().mockResolvedValue(null);
     confirmDeletion = jest.fn();
     acceptByAdmin = jest.fn();
+    findBySelfReceipt = jest.fn();
+    findForAdmin = jest.fn();
     authenticate = jest.fn();
     assertPermission = jest.fn().mockResolvedValue(undefined);
     const config: Record<string, string> = {
@@ -142,6 +147,7 @@ describe('UsersController', () => {
         confirm: confirmDeletion,
       } as unknown as SelfDeletionService,
       { acceptByAdmin } as unknown as DeletionAcceptanceService,
+      { findBySelfReceipt, findForAdmin } as unknown as DeletionStatusService,
       { assertPermission } as unknown as RbacGuard,
       { get: () => ({ authenticate }) } as unknown as ModuleRef,
       { get: (key: string) => config[key] } as unknown as ConfigService,
@@ -957,6 +963,127 @@ describe('UsersController', () => {
       acceptByAdmin.mockRejectedValue(error);
 
       await expect(call()).rejects.toBe(error);
+    });
+  });
+
+  describe('findDeletionStatus', () => {
+    const KEY = '0123456789abcdef0123456789abcdef';
+    const job = {
+      id: KEY,
+      userId: BOB,
+      status: 'running',
+      createdAt: new Date('2026-01-01T12:00:00Z'),
+      updatedAt: new Date('2026-01-01T12:00:05Z'),
+      finishedAt: null,
+      tombstoneEmail: 'deleted.x@example.invalid',
+      attempts: 1,
+      lastErrorCode: 'storage_unavailable',
+    };
+    const body = {
+      jobId: KEY,
+      status: 'running',
+      createdAt: '2026-01-01T12:00:00.000Z',
+      updatedAt: '2026-01-01T12:00:05.000Z',
+      finishedAt: null,
+    };
+
+    const requestWith = (
+      headers: Record<string, string>,
+      actor?: string,
+    ): FastifyRequest & { user?: { id: string } } =>
+      ({ headers, user: actor ? { id: actor } : undefined }) as never;
+
+    it('declares Deletion-Receipt as its receipt and users@delete', () => {
+      const handler = Reflect.get(
+        UsersController.prototype,
+        'findDeletionStatus',
+      ) as object;
+
+      expect(Reflect.getMetadata(RECEIPT_HEADER_KEY, handler)).toBe(
+        'Deletion-Receipt',
+      );
+      expect(Reflect.getMetadata(REQUIRED_PERMISSION_KEY, handler)).toEqual({
+        permission: 'users',
+        action: 'delete',
+      });
+    });
+
+    it('Self: the receipt branch, no session or rights; only the safe fields', async () => {
+      findBySelfReceipt.mockResolvedValue(job);
+
+      await expect(
+        controller.findDeletionStatus(
+          BOB,
+          requestWith({ 'deletion-receipt': KEY }),
+        ),
+      ).resolves.toEqual(body);
+      expect(findBySelfReceipt).toHaveBeenCalledWith(BOB, KEY);
+      expect(assertOwnerOrAny).not.toHaveBeenCalled();
+      expect(findForAdmin).not.toHaveBeenCalled();
+    });
+
+    it('Self: the receipt wins even when a session is also there', async () => {
+      findBySelfReceipt.mockResolvedValue(job);
+
+      await controller.findDeletionStatus(
+        BOB,
+        requestWith({ 'deletion-receipt': KEY }, ALICE),
+      );
+      expect(findBySelfReceipt).toHaveBeenCalled();
+      expect(findForAdmin).not.toHaveBeenCalled();
+    });
+
+    it('Admin: users@delete_any, then the lookup; 200', async () => {
+      findForAdmin.mockResolvedValue(job);
+
+      await expect(
+        controller.findDeletionStatus(BOB, requestWith({}, ALICE)),
+      ).resolves.toEqual(body);
+      expect(assertOwnerOrAny).toHaveBeenCalledWith({
+        actorUserId: ALICE,
+        ownerId: BOB,
+        permission: 'users',
+        anyAction: 'delete_any',
+        operation: 'UsersController.findDeletionStatus',
+      });
+      expect(findForAdmin).toHaveBeenCalledWith(BOB);
+    });
+
+    it('Admin: own id is a 403 before any right or lookup', async () => {
+      await expect(
+        controller.findDeletionStatus(BOB, requestWith({}, BOB)),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(assertOwnerOrAny).not.toHaveBeenCalled();
+      expect(findForAdmin).not.toHaveBeenCalled();
+    });
+
+    it('Admin: without users@delete_any, 403 and no lookup', async () => {
+      assertOwnerOrAny.mockRejectedValue(new ForbiddenException());
+
+      await expect(
+        controller.findDeletionStatus(BOB, requestWith({}, ALICE)),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(findForAdmin).not.toHaveBeenCalled();
+    });
+
+    it('finishedAt only for succeeded', async () => {
+      const finishedAt = new Date('2026-01-01T12:01:00Z');
+      findForAdmin.mockResolvedValue({ ...job, status: 'failed', finishedAt });
+      await expect(
+        controller.findDeletionStatus(BOB, requestWith({}, ALICE)),
+      ).resolves.toMatchObject({ status: 'failed', finishedAt: null });
+
+      findForAdmin.mockResolvedValue({
+        ...job,
+        status: 'succeeded',
+        finishedAt,
+      });
+      await expect(
+        controller.findDeletionStatus(BOB, requestWith({}, ALICE)),
+      ).resolves.toMatchObject({
+        status: 'succeeded',
+        finishedAt: '2026-01-01T12:01:00.000Z',
+      });
     });
   });
 

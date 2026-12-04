@@ -10,6 +10,7 @@ import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { UserRole } from '@/modules/rbac/user-role.entity';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionStatusService } from './deletion-status.service';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import { DeletionJob } from './deletion-job.entity';
@@ -77,6 +78,8 @@ import { UsersService } from './users.service';
     SelfDeletionService,
     // The shared acceptance step of Self and admin deletion (1.6).
     DeletionAcceptanceService,
+    // Reads the job for `GET /users/{userId}/deletion-status` (1.6).
+    DeletionStatusService,
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
     UsersReadAuditLogger,
