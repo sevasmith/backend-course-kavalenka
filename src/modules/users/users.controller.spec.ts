@@ -50,6 +50,7 @@ import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
@@ -74,6 +75,7 @@ describe('UsersController', () => {
   let resendDeletion: jest.Mock;
   let findRepeat: jest.Mock;
   let confirmDeletion: jest.Mock;
+  let acceptByAdmin: jest.Mock;
   let authenticate: jest.Mock;
   let assertPermission: jest.Mock;
   let controller: UsersController;
@@ -112,6 +114,7 @@ describe('UsersController', () => {
     resendDeletion = jest.fn().mockResolvedValue(accepted);
     findRepeat = jest.fn().mockResolvedValue(null);
     confirmDeletion = jest.fn();
+    acceptByAdmin = jest.fn();
     authenticate = jest.fn();
     assertPermission = jest.fn().mockResolvedValue(undefined);
     const config: Record<string, string> = {
@@ -138,6 +141,7 @@ describe('UsersController', () => {
         findRepeat,
         confirm: confirmDeletion,
       } as unknown as SelfDeletionService,
+      { acceptByAdmin } as unknown as DeletionAcceptanceService,
       { assertPermission } as unknown as RbacGuard,
       { get: () => ({ authenticate }) } as unknown as ModuleRef,
       { get: (key: string) => config[key] } as unknown as ConfigService,
@@ -893,6 +897,66 @@ describe('UsersController', () => {
 
       await expect(call()).rejects.toBe(error);
       expect(reply.clearCookie).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('deleteUser (admin)', () => {
+    const KEY = '0123456789abcdef0123456789abcdef';
+    const call = (actor = ALICE) => controller.deleteUser(actor, BOB, KEY);
+
+    it('declares users@delete, 202, and no receipt (the usual guards run)', () => {
+      const handler = Reflect.get(
+        UsersController.prototype,
+        'deleteUser',
+      ) as object;
+
+      expect(Reflect.getMetadata(REQUIRED_PERMISSION_KEY, handler)).toEqual({
+        permission: 'users',
+        action: 'delete',
+      });
+      expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(202);
+      expect(Reflect.getMetadata(RECEIPT_HEADER_KEY, handler)).toBeUndefined();
+    });
+
+    it('checks users@delete_any, then accepts: 202 with jobId, status, statusUrl', async () => {
+      acceptByAdmin.mockResolvedValue({ id: KEY, status: 'queued' });
+
+      await expect(call()).resolves.toEqual({
+        jobId: KEY,
+        status: 'queued',
+        statusUrl: `/users/${BOB}/deletion-status`,
+      });
+      expect(assertOwnerOrAny).toHaveBeenCalledWith({
+        actorUserId: ALICE,
+        ownerId: BOB,
+        permission: 'users',
+        anyAction: 'delete_any',
+        operation: 'UsersController.deleteUser',
+      });
+      expect(acceptByAdmin).toHaveBeenCalledWith(BOB, KEY);
+    });
+
+    it('own id: 403 self_confirmation_required before any right or lookup', async () => {
+      await expect(call(BOB)).rejects.toMatchObject({
+        status: 403,
+        response: { code: 'self_confirmation_required' },
+      });
+      expect(assertOwnerOrAny).not.toHaveBeenCalled();
+      expect(acceptByAdmin).not.toHaveBeenCalled();
+    });
+
+    it('without users@delete_any: 403, no lookup', async () => {
+      assertOwnerOrAny.mockRejectedValue(new ForbiddenException());
+
+      await expect(call()).rejects.toBeInstanceOf(ForbiddenException);
+      expect(acceptByAdmin).not.toHaveBeenCalled();
+    });
+
+    it('a service error passes through', async () => {
+      const error = new ConflictException();
+      acceptByAdmin.mockRejectedValue(error);
+
+      await expect(call()).rejects.toBe(error);
     });
   });
 

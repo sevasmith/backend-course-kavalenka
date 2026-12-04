@@ -56,6 +56,7 @@ describe('DeletionAcceptanceService', () => {
     findOne: jest.Mock;
     create: jest.Mock;
     insert: jest.Mock;
+    update: jest.Mock;
   };
   let userRolesRepository: { delete: jest.Mock };
 
@@ -110,6 +111,7 @@ describe('DeletionAcceptanceService', () => {
       findOne: step('lock job', null),
       create: jest.fn((input: object) => ({ ...input })),
       insert: step('insert job'),
+      update: jest.fn().mockResolvedValue(undefined),
     };
     userRolesRepository = { delete: step('delete roles') };
 
@@ -278,5 +280,96 @@ describe('DeletionAcceptanceService', () => {
     jobsRepository.insert.mockRejectedValue(error);
 
     await expect(service.accept(userId, jobId)).rejects.toBe(error);
+  });
+
+  describe('acceptByAdmin', () => {
+    const otherUserId = '1c7a4d2f-8e3b-4d6c-af90-2b3c4d5e6f70';
+
+    /** First `findOne`: the job by key; second: the user's job, locked. */
+    const jobs = (byKey: object | null, ofUser: object | null) =>
+      jobsRepository.findOne
+        .mockResolvedValueOnce(byKey)
+        .mockResolvedValueOnce(ofUser);
+
+    it('creates the job like accept() when the key and user are new', async () => {
+      jobs(null, null);
+
+      const job = await service.acceptByAdmin(userId, jobId);
+
+      expect(job).toMatchObject({ id: jobId, status: 'queued' });
+      expect(jobsRepository.findOne).toHaveBeenNthCalledWith(1, {
+        where: { id: jobId },
+      });
+      expect(usersService.updateStatus).toHaveBeenCalledWith(
+        userId,
+        UserStatus.DELETING,
+      );
+    });
+
+    it("answers 409 for a key of another user's job, before any lock", async () => {
+      jobs({ id: jobId, userId: otherUserId, status: 'queued' }, null);
+
+      expect(await statusOf(service.acceptByAdmin(userId, jobId))).toBe(409);
+      expect(policyChange.lockPolicy).not.toHaveBeenCalled();
+      noWrites();
+    });
+
+    it('returns an existing running job unchanged (another key too)', async () => {
+      const existing = { id: 'f'.repeat(32), userId, status: 'running' };
+      jobs(null, existing);
+
+      await expect(service.acceptByAdmin(userId, jobId)).resolves.toBe(
+        existing,
+      );
+      expect(jobsRepository.update).not.toHaveBeenCalled();
+      noWrites();
+    });
+
+    it('queues a failed job again: same id and tombstone, counters reset', async () => {
+      const failed = {
+        id: jobId,
+        userId,
+        status: 'failed',
+        tombstoneEmail: 'deleted.' + 'a'.repeat(32) + '@example.invalid',
+        attempts: 5,
+        leaseUntil: new Date(),
+        nextAttemptAt: new Date(0),
+        lastErrorCode: 'storage_unavailable',
+        finishedAt: new Date(),
+      };
+      jobs(failed, failed);
+      const before = Date.now();
+
+      const job = await service.acceptByAdmin(userId, jobId);
+
+      expect(job).toMatchObject({
+        id: jobId,
+        tombstoneEmail: failed.tombstoneEmail,
+        status: 'queued',
+        attempts: 0,
+        leaseUntil: null,
+        lastErrorCode: null,
+        finishedAt: null,
+      });
+      expect(job.nextAttemptAt!.getTime()).toBeGreaterThanOrEqual(before);
+      expect(jobsRepository.update).toHaveBeenCalledWith(
+        { id: jobId },
+        expect.objectContaining({ status: 'queued', attempts: 0 }),
+      );
+      noWrites();
+    });
+
+    it('passes 404 through for a missing target', async () => {
+      jobs(null, null);
+      usersService.findByIdForUpdate.mockResolvedValue(null);
+
+      expect(await statusOf(service.acceptByAdmin(userId, jobId))).toBe(404);
+    });
+
+    it('maps a database error to 503', async () => {
+      jobsRepository.findOne.mockRejectedValue(new Error('connection lost'));
+
+      expect(await statusOf(service.acceptByAdmin(userId, jobId))).toBe(503);
+    });
   });
 });

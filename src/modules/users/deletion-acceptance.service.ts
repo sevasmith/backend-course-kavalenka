@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import {
   ConflictException,
+  HttpException,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
@@ -137,6 +138,72 @@ export class DeletionAcceptanceService {
     );
 
     return { job, created: true };
+  }
+
+  /**
+   * Admin `DELETE /users/{userId}` (1.6 §1.3.3, steps 5-11), after the
+   * controller checked the rights. Returns the job to answer 202 with.
+   *
+   * A database error means nothing was committed: 503, and the client can
+   * retry with the same key.
+   */
+  async acceptByAdmin(userId: string, jobId: string): Promise<DeletionJob> {
+    try {
+      return await this.applyAdminAcceptance(userId, jobId);
+    } catch (error) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
+      throw new ServiceUnavailableException(
+        apiError(ErrorCode.SERVICE_UNAVAILABLE, DELETION_CONSISTENCY_MESSAGE),
+      );
+    }
+  }
+
+  /**
+   * One transaction:
+   * 5. The key is already another user's `jobId` → 409, before any lock.
+   * 6-11. The shared `accept()`: 404, 409 (last `rbac@manage` holder),
+   *    503 (`deleting` / `deleted` without a job), or the job.
+   * 7. An existing `failed` job goes back to `queued` (the admin's retry);
+   *    any other existing job is returned unchanged.
+   */
+  @Transactional()
+  private async applyAdminAcceptance(
+    userId: string,
+    jobId: string,
+  ): Promise<DeletionJob> {
+    const keyJob = await this.jobsRepository.findOne({ where: { id: jobId } });
+    if (keyJob && keyJob.userId !== userId) {
+      throw new ConflictException(
+        apiError(ErrorCode.CONFLICT, DELETION_KEY_CONFLICT_MESSAGE),
+      );
+    }
+
+    const { job } = await this.accept(userId, jobId);
+    if (job.status === DeletionJobStatus.FAILED) {
+      return this.requeue(job);
+    }
+    return job;
+  }
+
+  /**
+   * The same job (same id, same tombstone) runs again from the start: due
+   * now, no lease, no error, a fresh attempt counter. `finished_at` is
+   * cleared too, since a `queued` job has not finished. The job row is
+   * already locked by `accept()`. `update()` sets `updated_at`.
+   */
+  private async requeue(job: DeletionJob): Promise<DeletionJob> {
+    const changes = {
+      status: DeletionJobStatus.QUEUED,
+      attempts: 0,
+      leaseUntil: null,
+      nextAttemptAt: new Date(),
+      lastErrorCode: null,
+      finishedAt: null,
+    };
+    await this.jobsRepository.update({ id: job.id }, changes);
+    return Object.assign(job, changes);
   }
 
   /** The user's job, locked. `user_id` is unique, so there is at most one. */

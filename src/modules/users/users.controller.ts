@@ -62,6 +62,7 @@ import {
   ResendDeletionChallengeDto,
   toDeletionAccepted,
 } from './dto/deletion-challenge.dto';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { EmailChangeService } from './email-change.service';
 import { IDEMPOTENCY_KEY_HEADER, IdempotencyKey } from './idempotency-key';
 import { readPhotoUpload } from './photo-upload';
@@ -123,6 +124,7 @@ export class UsersController {
     private readonly emailChangeService: EmailChangeService,
     private readonly userPhotoService: UserPhotoService,
     private readonly selfDeletionService: SelfDeletionService,
+    private readonly deletionAcceptance: DeletionAcceptanceService,
     private readonly rbacGuard: RbacGuard,
     private readonly moduleRef: ModuleRef,
     configService: ConfigService,
@@ -585,6 +587,68 @@ export class UsersController {
 
     const job = await this.selfDeletionService.confirm(userId, jobId, dto);
     clearAuthCookies(reply, this.cookieSameSite);
+    return toDeletionAccepted(userId, job);
+  }
+
+  /**
+   * An admin deleting another user (1.6 §1.3.3). No email challenge: the
+   * admin's session stays valid, so the usual global guards run.
+   * 1. guards: `userId` format (400), access token of an `active` user
+   *    (401), CSRF (403), `users@delete` (403 `permission_denied`); then
+   *    `Idempotency-Key` (400), read by the param decorator;
+   * 2. own id → 403 `self_confirmation_required`: you delete yourself only
+   *    through the challenge and `deletion-confirm`;
+   * 3. `users@delete_any` (403 `ownership_denied`), before any lookup;
+   * 4. the service: the key on another target → 409; missing target → 404;
+   *    an existing job → 202 with it (`failed` is queued again); the last
+   *    active `rbac@manage` holder → 409; `deleting` / `deleted` without a
+   *    job or nothing committed → 503.
+   */
+  @Delete(':userId')
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Delete another user',
+    description:
+      "Someone else's id, with `users@delete` and `users@delete_any`. " +
+      'Blocks access at once and starts a background job. Send a new ' +
+      'random `Idempotency-Key`: it becomes the `jobId`. Retrying with the ' +
+      'same key returns the same job; a `failed` job is queued again. ' +
+      'Your own account is deleted only by email confirmation.',
+  })
+  @ApiHeader({
+    name: IDEMPOTENCY_KEY_HEADER,
+    required: true,
+    description: '32 lowercase hex characters from 16 random bytes.',
+    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+  })
+  @ApiAcceptedResponse({ type: DeletionAcceptedDto })
+  async deleteUser(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @IdempotencyKey() jobId: string,
+  ): Promise<DeletionAcceptedDto> {
+    const operation = 'UsersController.deleteUser';
+    if (actorUserId === userId) {
+      this.logger.warn(
+        `Admin deletion refused, operation=${operation}, category=self_confirmation_required`,
+      );
+      throw new ForbiddenException(
+        apiError(
+          ErrorCode.SELF_CONFIRMATION_REQUIRED,
+          'Confirm the deletion of your own account by email',
+        ),
+      );
+    }
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'delete_any',
+      operation,
+    });
+
+    const job = await this.deletionAcceptance.acceptByAdmin(userId, jobId);
     return toDeletionAccepted(userId, job);
   }
 

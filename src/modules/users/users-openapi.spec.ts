@@ -21,6 +21,7 @@ import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
 import { RbacGuard } from '@/modules/rbac/rbac.guard';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
@@ -43,6 +44,7 @@ describe('Users OpenAPI document', () => {
         { provide: EmailChangeService, useValue: {} },
         { provide: UserPhotoService, useValue: {} },
         { provide: SelfDeletionService, useValue: {} },
+        { provide: DeletionAcceptanceService, useValue: {} },
         { provide: RbacGuard, useValue: {} },
         { provide: ConfigService, useValue: { get: () => '' } },
       ],
@@ -100,6 +102,7 @@ describe('Users OpenAPI document', () => {
     expect(Object.keys(document.paths[EMAIL_CHANGE_RESEND])).toEqual(['post']);
     expect(Object.keys(document.paths[EMAIL_CHANGE_CONFIRM])).toEqual(['post']);
     expect(Object.keys(document.paths[PROFILE]).sort()).toEqual([
+      'delete',
       'get',
       'patch',
     ]);
