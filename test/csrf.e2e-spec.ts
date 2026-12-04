@@ -162,6 +162,30 @@ describe('CSRF and CORS (e2e)', () => {
       ).toContain('x-csrf-protection');
     });
 
+    it.each([
+      ['DELETE', 'idempotency-key'],
+      ['POST', 'content-type,idempotency-key,x-csrf-protection'],
+      ['GET', 'deletion-receipt'],
+    ])(
+      'allows the account deletion headers (%s: %s)',
+      async (method, headers) => {
+        const res = await http()
+          .options('/users/1c7a4d2f-8e3b-4d6c-af90-2b3c4d5e6f70')
+          .set('Origin', trusted)
+          .set('Access-Control-Request-Method', method)
+          .set('Access-Control-Request-Headers', headers)
+          .expect(204);
+
+        const allowed = res.headers['access-control-allow-headers']
+          .toLowerCase()
+          .split(',')
+          .map((name: string) => name.trim());
+        for (const name of headers.split(',')) {
+          expect(allowed).toContain(name);
+        }
+      },
+    );
+
     it('gives an untrusted origin no CORS headers', async () => {
       const res = await preflight(untrusted);
 
