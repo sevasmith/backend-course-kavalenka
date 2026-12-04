@@ -16,8 +16,10 @@ import { apiError, ErrorCode } from '@/core/http/api-error';
 import { MailService } from '@/core/mail/mail.service';
 import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
+import { DeletionChallengeSendLimiter } from './deletion-challenge-send-limiter';
 import {
   CreatedDeletionChallenge,
   DELETION_ATTEMPTS_EXHAUSTED_MESSAGE,
@@ -63,8 +65,10 @@ export class SelfDeletionService {
     private readonly mailService: MailService,
     private readonly policyChange: RbacPolicyChangeService,
     private readonly acceptance: DeletionAcceptanceService,
+    private readonly sendLimiter: DeletionChallengeSendLimiter,
     @InjectRepository(DeletionJob)
     private readonly jobsRepository: Repository<DeletionJob>,
+    private readonly audit: DeletionAuditLogger,
   ) {}
 
   /**
@@ -73,6 +77,15 @@ export class SelfDeletionService {
    */
   async initiate(userId: string): Promise<DeletionChallengeAccepted> {
     const created = await this.commitOr503(() => this.replaceChallenge(userId));
+    // Logged after the commit: a rolled-back challenge never existed.
+    if (created.replaced) {
+      this.audit.record('challenge_consumed', {
+        code: DeletionChallengeConsumedReason.REPLACED,
+      });
+    }
+    this.audit.record('challenge_created', {
+      method: created.challenge.method,
+    });
     return this.sendAndAccept(created);
   }
 
@@ -88,6 +101,7 @@ export class SelfDeletionService {
     const rotated = await this.commitOr503(() =>
       this.rotateChallenge(userId, challengeId),
     );
+    this.audit.record('challenge_resent', { method: rotated.challenge.method });
     return this.sendAndAccept(rotated);
   }
 
@@ -110,9 +124,13 @@ export class SelfDeletionService {
       this.jobsRepository.findOne({ where: { id: jobId } }),
     );
     if (job && job.userId !== userId) {
+      this.audit.record('key_conflict');
       throw new ConflictException(
         apiError(ErrorCode.CONFLICT, DELETION_KEY_CONFLICT_MESSAGE),
       );
+    }
+    if (job) {
+      this.audit.record('idempotent_repeat');
     }
     return job;
   }
@@ -145,6 +163,8 @@ export class SelfDeletionService {
     const outcome = await this.commitOr503(() =>
       this.applyConfirmation(userId, jobId, target),
     );
+    // After the commit, so only what really happened is logged.
+    this.auditConfirmation(outcome, target.method);
     if (outcome.accepted) {
       return outcome.job;
     }
@@ -161,6 +181,73 @@ export class SelfDeletionService {
         throw sessionNoLongerValidError();
       default:
         throw invalidChallengeError();
+    }
+  }
+
+  /** The audit events of one committed confirm (1.6 §1.5). */
+  private auditConfirmation(
+    outcome: ConfirmOutcome,
+    method: DeletionChallengeMethod,
+  ): void {
+    if (outcome.accepted) {
+      switch (outcome.kind) {
+        case 'repeat':
+          this.audit.record('idempotent_repeat');
+          return;
+        case 'created':
+          this.audit.record('challenge_consumed', {
+            code: DeletionChallengeConsumedReason.CONFIRMED,
+            method,
+          });
+          this.audit.record('self_accepted', { code: 'created', method });
+          this.audit.record('user_deleting');
+          return;
+        case 'existing':
+          this.audit.record('challenge_consumed', {
+            code: DeletionChallengeConsumedReason.JOB_EXISTS,
+            method,
+          });
+          this.audit.record('self_accepted', { code: 'job_exists', method });
+          return;
+        default:
+          // The challenge was already consumed as `job_exists`.
+          this.audit.record('self_accepted', { code: 'job_exists', method });
+          return;
+      }
+    }
+
+    switch (outcome.reason) {
+      case 'expired':
+        this.audit.record('challenge_expired', { method });
+        return;
+      case 'user_inactive':
+        this.audit.record('challenge_consumed', {
+          code: DeletionChallengeConsumedReason.USER_INACTIVE,
+          method,
+        });
+        return;
+      case 'wrong_secret':
+        this.audit.record('challenge_incorrect_entry', {
+          code: 'wrong_secret',
+          method,
+        });
+        return;
+      case 'attempts_exhausted':
+        this.audit.record('challenge_incorrect_entry', {
+          code: DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+          method,
+        });
+        this.audit.record('challenge_consumed', {
+          code: DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+          method,
+        });
+        return;
+      default:
+        // `not_found`, `wrong_method`, `consumed`.
+        this.audit.record('challenge_rejected', {
+          code: outcome.reason,
+          method,
+        });
     }
   }
 
@@ -199,7 +286,7 @@ export class SelfDeletionService {
     // challenge → job), like the rest of the order.
     const ownJob = await this.findJobForUpdate(userId);
     if (ownJob?.id === jobId) {
-      return { accepted: true, job: ownJob };
+      return { accepted: true, job: ownJob, kind: 'repeat' };
     }
 
     if (!challenge) {
@@ -212,7 +299,11 @@ export class SelfDeletionService {
       if (
         challenge.consumedReason === DeletionChallengeConsumedReason.JOB_EXISTS
       ) {
-        return { accepted: true, job: await this.findExistingJob(userId) };
+        return {
+          accepted: true,
+          job: await this.findExistingJob(userId),
+          kind: 'already_job_exists',
+        };
       }
       return {
         accepted: false,
@@ -253,7 +344,7 @@ export class SelfDeletionService {
         ? DeletionChallengeConsumedReason.CONFIRMED
         : DeletionChallengeConsumedReason.JOB_EXISTS,
     );
-    return { accepted: true, job };
+    return { accepted: true, job, kind: created ? 'created' : 'existing' };
   }
 
   /**
@@ -263,6 +354,9 @@ export class SelfDeletionService {
   private async findExistingJob(userId: string): Promise<DeletionJob> {
     const job = await this.findJobForUpdate(userId);
     if (!job) {
+      this.audit.record('consistency_violation', {
+        code: 'challenge_without_job',
+      });
       throw new ServiceUnavailableException(
         apiError(ErrorCode.SERVICE_UNAVAILABLE, DELETION_CONSISTENCY_MESSAGE),
       );
@@ -296,8 +390,10 @@ export class SelfDeletionService {
    * 2. A job exists → 409, no email.
    * 3. User no longer `active` → 401.
    * 4. Open challenge inside the 60-second pause → 429.
-   * 5. Consume it as `replaced`, then insert the new one: the partial unique
-   *    index allows only one unconsumed challenge per user.
+   * 5. The hourly email budget (5 per user, shared with resend) → 429.
+   * 6. Consume the open challenge as `replaced`, then insert the new one:
+   *    the partial unique index allows only one unconsumed challenge per
+   *    user.
    * Rejections come before any write, so throwing rolls back nothing.
    */
   @Transactional()
@@ -313,6 +409,11 @@ export class SelfDeletionService {
     this.assertActive(user);
     if (previous) {
       this.rejectIfTooSoon(previous);
+    }
+    // Last check, before any write: only a request that will send an email
+    // spends a slot.
+    await this.sendLimiter.consume(userId);
+    if (previous) {
       await this.challengeService.consume(
         previous,
         DeletionChallengeConsumedReason.REPLACED,
@@ -322,13 +423,14 @@ export class SelfDeletionService {
     // The server picks the method; the client never chooses it.
     const method = this.configService.get('DELETION_CONFIRMATION_METHOD');
     const created = await this.challengeService.create(userId, method);
-    return { ...created, email: user.email };
+    return { ...created, email: user.email, replaced: previous !== null };
   }
 
   /**
    * One transaction (1.6 §1.3.1, resend): lock the user, then the challenge
-   * by id and owner; reject a consumed one by its reason and one inside the
-   * pause; then a new secret in the same row. An expired TTL is fine:
+   * by id and owner; reject a consumed one by its reason, one inside the
+   * pause, and a user over the hourly email budget (shared with initiate);
+   * then a new secret in the same row. An expired TTL is fine:
    * resend is how an expired challenge gets a new secret.
    */
   @Transactional()
@@ -351,6 +453,7 @@ export class SelfDeletionService {
     }
 
     this.rejectIfTooSoon(challenge);
+    await this.sendLimiter.consume(userId);
     const rotated = await this.challengeService.rotateSecret(challenge);
     return { ...rotated, email: user.email };
   }
@@ -383,6 +486,7 @@ export class SelfDeletionService {
     if (retryAfterSeconds === 0) {
       return;
     }
+    this.audit.record('rate_limited', { code: 'resend_too_soon' });
 
     throw new HttpException(
       apiError(
@@ -435,6 +539,11 @@ export class SelfDeletionService {
         );
       }
     } catch {
+      // Never the SMTP error text: it can contain the address.
+      this.audit.record('challenge_email_failed', {
+        code: 'smtp_unavailable',
+        method: challenge.method,
+      });
       throw new ServiceUnavailableException(
         apiError(
           ErrorCode.SERVICE_UNAVAILABLE,
@@ -524,7 +633,16 @@ interface ConfirmationTarget {
 
 /** What `applyConfirmation` decided; turned into a response after commit. */
 type ConfirmOutcome =
-  | { accepted: true; job: DeletionJob }
+  | {
+      accepted: true;
+      job: DeletionJob;
+      /**
+       * `repeat`: this key's job, committed by a concurrent request;
+       * `created`: a new job; `existing`: the user already had a job;
+       * `already_job_exists`: the challenge was consumed as `job_exists`.
+       */
+      kind: 'repeat' | 'created' | 'existing' | 'already_job_exists';
+    }
   | {
       accepted: false;
       reason:
@@ -544,4 +662,6 @@ type ConfirmOutcome =
  */
 interface ChallengeToSend extends CreatedDeletionChallenge {
   email: string;
+  /** Initiate only: an open challenge was consumed as `replaced`. */
+  replaced?: boolean;
 }

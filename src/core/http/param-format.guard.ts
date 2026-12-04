@@ -11,6 +11,7 @@ import type { FastifyRequest } from 'fastify';
 import { apiError, ErrorCode } from './api-error';
 
 export const PARAM_FORMAT_KEY = 'http:paramFormat';
+export const HEADER_FORMAT_KEY = 'http:headerFormat';
 
 /**
  * Path parameter name → the pattern its whole value must match. Anchor the
@@ -29,8 +30,20 @@ export const ParamFormat = (rules: ParamFormatRules) =>
   SetMetadata<string, ParamFormatRules>(PARAM_FORMAT_KEY, rules);
 
 /**
- * Checks path parameter formats first, before the security chain
- * (1.4 §1.3.1, step 1: "Check the format of `userId`", then 401, then RBAC).
+ * Declares the format of request headers a route requires, checked by
+ * `ParamFormatGuard` right after the path parameters, before authentication.
+ * Header names are matched case-insensitively. A missing header fails.
+ *
+ * Example: `@HeaderFormat({ 'Idempotency-Key': /^[0-9a-f]{32}$/ })`.
+ */
+export const HeaderFormat = (rules: ParamFormatRules) =>
+  SetMetadata<string, ParamFormatRules>(HEADER_FORMAT_KEY, rules);
+
+/**
+ * Checks path parameter formats (then declared header formats) first,
+ * before the security chain (1.4 §1.3.1, step 1: "Check the format of
+ * `userId`", then 401, then RBAC; 1.6 §1.3.3, step 1: "the path and the
+ * header").
  *
  * Why a guard and not a pipe: Nest runs pipes after all guards, so a pipe's
  * 400 would come after the 401 / 403. Registered in `AppModule` as the first
@@ -52,23 +65,38 @@ export class ParamFormatGuard implements CanActivate {
       PARAM_FORMAT_KEY,
       [context.getClass(), context.getHandler()],
     );
-    const names = Object.keys(rules ?? {});
-    if (names.length === 0) {
+    const headerRules = this.reflector.getAllAndMerge<ParamFormatRules>(
+      HEADER_FORMAT_KEY,
+      [context.getClass(), context.getHandler()],
+    );
+    if (
+      Object.keys(rules ?? {}).length === 0 &&
+      Object.keys(headerRules ?? {}).length === 0
+    ) {
       return true;
     }
 
     const request = context.switchToHttp().getRequest<FastifyRequest>();
     const params = (request.params ?? {}) as Record<string, unknown>;
-
-    for (const name of names) {
-      const value = params[name];
-      if (typeof value !== 'string' || !rules[name].test(value)) {
-        throw new BadRequestException(
-          apiError(ErrorCode.BAD_REQUEST, `Invalid ${name}`),
-        );
-      }
-    }
+    checkValues(rules, (name) => params[name]);
+    // Fastify stores header names in lowercase.
+    checkValues(headerRules, (name) => request.headers?.[name.toLowerCase()]);
 
     return true;
+  }
+}
+
+/** 400 `bad_request` naming the first value that fails its rule. */
+function checkValues(
+  rules: ParamFormatRules | undefined,
+  read: (name: string) => unknown,
+): void {
+  for (const [name, pattern] of Object.entries(rules ?? {})) {
+    const value = read(name);
+    if (typeof value !== 'string' || !pattern.test(value)) {
+      throw new BadRequestException(
+        apiError(ErrorCode.BAD_REQUEST, `Invalid ${name}`),
+      );
+    }
   }
 }

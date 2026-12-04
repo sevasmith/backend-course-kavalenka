@@ -16,6 +16,7 @@ import {
   UnavailableCategory,
 } from '@/core/logging/refusal-log';
 import {
+  applyAuditWithoutUserIds,
   getRouteAccess,
   RequiredPermission,
   resolveRequestAccess,
@@ -68,6 +69,10 @@ export class RbacGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    // Before any audit line: on the deletion routes no line of this request
+    // may carry a user id (1.6 §1.5), including the ones the handler's
+    // ownership check writes later.
+    applyAuditWithoutUserIds(this.reflector, context);
     const access = resolveRequestAccess(
       getRouteAccess(this.reflector, context.getHandler(), context.getClass()),
       request.headers,

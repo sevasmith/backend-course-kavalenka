@@ -11,10 +11,13 @@ import { RegistrationChallenge } from '@/modules/auth/registration-challenge.ent
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { UserRole } from '@/modules/rbac/user-role.entity';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionFinalizationService } from './deletion-finalization.service';
 import { DeletionStatusService } from './deletion-status.service';
+import { DeletionStatusThrottleGuard } from './deletion-status-throttle.guard';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
+import { DeletionChallengeSendLimiter } from './deletion-challenge-send-limiter';
 import { DeletionJob } from './deletion-job.entity';
 import { DeletionWorker } from './deletion.worker';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
@@ -80,6 +83,8 @@ import { UsersService } from './users.service';
     ProfilePhotoEraser,
     // Self deletion: the email challenge before acceptance (1.6).
     DeletionChallengeService,
+    // At most 5 deletion emails per user an hour (start and resend).
+    DeletionChallengeSendLimiter,
     SelfDeletionService,
     // The shared acceptance step of Self and admin deletion (1.6).
     DeletionAcceptanceService,
@@ -91,11 +96,13 @@ import { UsersService } from './users.service';
     DeletionFinalizationService,
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
+    DeletionStatusThrottleGuard,
     UsersReadAuditLogger,
     UsersReadAuditInterceptor,
     UsersWriteAuditLogger,
     UsersWriteAuditInterceptor,
     EmailChangeAuditLogger,
+    DeletionAuditLogger,
   ],
   exports: [UsersService],
 })

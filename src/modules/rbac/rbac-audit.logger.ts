@@ -1,6 +1,7 @@
 import { Injectable, Logger, SetMetadata } from '@nestjs/common';
 
 import { ForbiddenCategory } from '@/core/logging/refusal-log';
+import { userIdsOmittedFromLogs } from '@/core/logging/request-context';
 import type { RbacUnavailableCategory } from './rbac-policy-snapshot.service';
 
 /** What an admin endpoint changes; used as `entityType` in audit events. */
@@ -80,6 +81,27 @@ export function formatAuditEvent(event: string, fields: AuditFields): string {
   return [event, ...pairs].join(' ');
 }
 
+/** The audit fields that hold a user id (the actor or the target). */
+const USER_ID_FIELDS = ['actorUserId', 'targetId'] as const;
+
+/**
+ * On a route marked `@AuditWithoutUserIds()` (the deletion routes, 1.6
+ * §1.5), drops the user ids from an audit line. Done here, where every line
+ * is built, so no branch of the guard or the ownership service can forget
+ * it. On other routes the fields are returned unchanged. Only the RBAC
+ * audit uses it: `formatAuditEvent` itself stays a plain formatter.
+ */
+function withoutOmittedUserIds(fields: AuditFields): AuditFields {
+  if (!userIdsOmittedFromLogs()) {
+    return fields;
+  }
+  const kept = { ...fields };
+  for (const key of USER_ID_FIELDS) {
+    delete kept[key];
+  }
+  return kept;
+}
+
 /**
  * The RBAC audit log. Every method takes ids and fixed names only, never a
  * DTO, a request or an entity: `description`, request bodies, headers,
@@ -91,6 +113,11 @@ export function formatAuditEvent(event: string, fields: AuditFields): string {
 export class RbacAuditLogger {
   private readonly logger = new Logger('RbacAudit');
 
+  /** Every line goes through here, so the user-id rule can't be skipped. */
+  private line(event: string, fields: AuditFields): string {
+    return formatAuditEvent(event, withoutOmittedUserIds(fields));
+  }
+
   /** A committed admin change, with the policy version it produced. */
   adminChange(event: {
     actorUserId: string;
@@ -100,7 +127,7 @@ export class RbacAuditLogger {
     policyVersion: number;
   }): void {
     this.logger.log(
-      formatAuditEvent('rbac.admin.change', { ...event, result: 'success' }),
+      this.line('rbac.admin.change', { ...event, result: 'success' }),
     );
   }
 
@@ -118,7 +145,7 @@ export class RbacAuditLogger {
   }): void {
     const { statusCode, ...fields } = event;
     this.logger.warn(
-      formatAuditEvent('rbac.admin.rejected', {
+      this.line('rbac.admin.rejected', {
         ...fields,
         result: statusCode,
       }),
@@ -137,7 +164,7 @@ export class RbacAuditLogger {
       | typeof ForbiddenCategory.OWNERSHIP_DENIED,
   ): void {
     this.logger.warn(
-      formatAuditEvent('rbac.access.denied', {
+      this.line('rbac.access.denied', {
         ...event,
         category,
         result: 403,
@@ -155,7 +182,7 @@ export class RbacAuditLogger {
    */
   accessGranted(event: RbacDecisionEvent): void {
     this.logger.log(
-      formatAuditEvent('rbac.access.granted', {
+      this.line('rbac.access.granted', {
         ...event,
         targetId: safeEntityId(event.targetId),
         result: 'allowed',
@@ -173,7 +200,7 @@ export class RbacAuditLogger {
     category: RbacUnavailableCategory,
   ): void {
     this.logger.warn(
-      formatAuditEvent('rbac.access.unavailable', {
+      this.line('rbac.access.unavailable', {
         ...event,
         category,
         result: 503,

@@ -10,6 +10,7 @@ import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RegistrationChallenge } from '@/modules/auth/registration-challenge.entity';
 import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
 import { UserRole } from '@/modules/rbac/user-role.entity';
+import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionJob } from './deletion-job.entity';
 import {
@@ -88,6 +89,7 @@ export class DeletionFinalizationService {
     private readonly emailChangeChallenges: Repository<EmailChangeChallenge>,
     @InjectRepository(DeletionChallenge)
     private readonly deletionChallenges: Repository<DeletionChallenge>,
+    private readonly audit: DeletionAuditLogger,
   ) {}
 
   /**
@@ -98,7 +100,12 @@ export class DeletionFinalizationService {
   async finalize(claimed: ClaimedDeletionJob): Promise<void> {
     const checkedPhotoKey = await this.findPhotoKey(claimed.userId);
     await this.assertPhotoGone(checkedPhotoKey);
-    await this.anonymize(claimed, checkedPhotoKey);
+    const anonymized = await this.anonymize(claimed, checkedPhotoKey);
+    // After the commit: the user really is `deleted` now. A repeated run
+    // that found the work already done logs nothing new.
+    if (anonymized) {
+      this.audit.record('user_deleted');
+    }
   }
 
   /**
@@ -113,12 +120,15 @@ export class DeletionFinalizationService {
     return user?.photoKey ?? null;
   }
 
-  /** Steps 2-6, in one transaction. */
+  /**
+   * Steps 2-6, in one transaction. True when this run anonymized the user,
+   * false when an earlier run already had.
+   */
   @Transactional()
   private async anonymize(
     claimed: ClaimedDeletionJob,
     checkedPhotoKey: string | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     await this.policyChange.lockPolicy();
     const user = await this.usersService.findByIdForUpdate(claimed.userId);
     const job = await this.jobsRepository.findOne({
@@ -133,7 +143,7 @@ export class DeletionFinalizationService {
       job.status === DeletionJobStatus.SUCCEEDED &&
       user.status === UserStatus.DELETED
     ) {
-      return;
+      return false;
     }
     if (
       job.status !== DeletionJobStatus.RUNNING ||
@@ -189,6 +199,7 @@ export class DeletionFinalizationService {
         nextAttemptAt: null,
       },
     );
+    return true;
   }
 
   /**
@@ -223,7 +234,14 @@ export class DeletionFinalizationService {
     );
   }
 
+  /**
+   * The user is missing or not `deleting`, or the job is missing. Logged
+   * here, where it is found; the worker then logs the retry or failure.
+   */
   private consistencyViolation(): DeletionFinalizationError {
+    this.audit.record('consistency_violation', {
+      code: DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
+    });
     return new DeletionFinalizationError(
       'retryable_failure',
       DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,

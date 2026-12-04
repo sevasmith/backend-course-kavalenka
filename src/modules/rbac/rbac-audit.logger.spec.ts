@@ -1,5 +1,11 @@
 import { Logger } from '@nestjs/common';
+import { ClsServiceManager } from 'nestjs-cls';
 
+import {
+  ForbiddenCategory,
+  UnavailableCategory,
+} from '@/core/logging/refusal-log';
+import { omitUserIdsFromLogs } from '@/core/logging/request-context';
 import {
   formatAuditEvent,
   isCriticalOperation,
@@ -128,6 +134,58 @@ describe('RbacAuditLogger', () => {
     expect(log).toHaveBeenCalledWith(
       'rbac.access.granted actorUserId=admin permission=users action=read_any operation=UsersController.findOne policyVersion=3 result=allowed',
     );
+  });
+
+  describe('on a route marked @AuditWithoutUserIds() (1.6 §1.5)', () => {
+    const cls = ClsServiceManager.getClsService();
+    /** Runs `fn` inside a request whose route has the marker. */
+    const inMarkedRequest = (fn: () => void) =>
+      cls.run(() => {
+        omitUserIdsFromLogs();
+        fn();
+      });
+    const decision = {
+      actorUserId: ID,
+      permission: 'users',
+      action: 'delete_any',
+      operation: 'UsersController.deleteUser',
+      requestId: 'req-9',
+      policyVersion: 4,
+    };
+
+    it('leaves out the actor and target ids of an admission, keeps the rest', () => {
+      inMarkedRequest(() => audit.accessGranted({ ...decision, targetId: ID }));
+
+      expect(log).toHaveBeenCalledWith(
+        'rbac.access.granted permission=users action=delete_any operation=UsersController.deleteUser requestId=req-9 policyVersion=4 result=allowed',
+      );
+    });
+
+    it('leaves out the actor id of a denial and of an unavailable policy', () => {
+      inMarkedRequest(() => {
+        audit.accessDenied(decision, ForbiddenCategory.OWNERSHIP_DENIED);
+        // No policy version: the check could not run.
+        audit.accessUnavailable(
+          { ...decision, policyVersion: undefined },
+          UnavailableCategory.RBAC_SNAPSHOT,
+        );
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'rbac.access.denied permission=users action=delete_any operation=UsersController.deleteUser requestId=req-9 policyVersion=4 category=ownership_denied result=403',
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'rbac.access.unavailable permission=users action=delete_any operation=UsersController.deleteUser requestId=req-9 category=rbac_snapshot result=503',
+      );
+    });
+
+    it('keeps the ids in a request without the marker', () => {
+      cls.run(() => audit.accessGranted({ ...decision, targetId: ID }));
+
+      expect(log).toHaveBeenCalledWith(
+        `rbac.access.granted actorUserId=${ID} permission=users action=delete_any operation=UsersController.deleteUser requestId=req-9 policyVersion=4 targetId=${ID} result=allowed`,
+      );
+    });
   });
 });
 

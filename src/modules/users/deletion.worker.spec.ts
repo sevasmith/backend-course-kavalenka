@@ -18,6 +18,7 @@ import {
   DeletionJobStatus,
   DeletionWorkerErrorCode,
 } from './deletion-job.types';
+import type { DeletionAuditLogger } from './deletion-audit';
 import { DeletionWorker } from './deletion.worker';
 
 /**
@@ -37,6 +38,7 @@ describe('DeletionWorker', () => {
   let finalize: jest.Mock;
   let registry: UserDataEraserRegistry;
   let worker: DeletionWorker;
+  let record: jest.Mock;
 
   const addEraser = (
     name: string,
@@ -56,11 +58,13 @@ describe('DeletionWorker', () => {
     update = jest.fn().mockResolvedValue({ affected: 1 });
     finalize = jest.fn().mockResolvedValue(undefined);
     registry = new UserDataEraserRegistry();
+    record = jest.fn();
     worker = new DeletionWorker(
       { query, update } as unknown as Repository<DeletionJob>,
       registry,
       { finalize } as unknown as DeletionFinalizationService,
       { get: jest.fn().mockReturnValue(300) } as unknown as ConfigService,
+      { record } as unknown as DeletionAuditLogger,
     );
   });
 
@@ -85,6 +89,17 @@ describe('DeletionWorker', () => {
         DeletionJobStatus.RUNNING,
         300,
       ]);
+    });
+
+    it('audits job_claimed when runOnce claims a job', async () => {
+      query.mockResolvedValue([[job], 1]);
+
+      await expect(worker.runOnce()).resolves.toBe('succeeded');
+
+      expect(record.mock.calls).toEqual([['job_claimed'], ['job_succeeded']]);
+      // No job id, user id or other detail reaches the audit.
+      expect(JSON.stringify(record.mock.calls)).not.toContain(job.id);
+      expect(JSON.stringify(record.mock.calls)).not.toContain(job.userId);
     });
 
     it('returns null when no job is due', async () => {
@@ -116,6 +131,7 @@ describe('DeletionWorker', () => {
       expect(calls).toEqual(['a', 'b', 'finalize']);
       expect(finalize).toHaveBeenCalledWith(job);
       expect(update).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledWith('job_succeeded');
     });
 
     it('passes the user id and the job id to the eraser', async () => {
@@ -153,6 +169,9 @@ describe('DeletionWorker', () => {
       );
       const nextAttemptAt = updatedFields().nextAttemptAt as () => string;
       expect(nextAttemptAt()).toContain(`${DELETION_RETRY_DELAY_SECONDS}`);
+      expect(record).toHaveBeenCalledWith('job_retry', {
+        code: ErasureFailureCode.STORAGE_UNAVAILABLE,
+      });
     });
 
     it('fails the job after a retryable failure on the fifth run', async () => {
@@ -172,6 +191,9 @@ describe('DeletionWorker', () => {
         leaseUntil: null,
         nextAttemptAt: null,
         lastErrorCode: ErasureFailureCode.STORAGE_UNAVAILABLE,
+      });
+      expect(record).toHaveBeenCalledWith('job_failed', {
+        code: ErasureFailureCode.STORAGE_UNAVAILABLE,
       });
     });
 
@@ -255,6 +277,9 @@ describe('DeletionWorker', () => {
       );
 
       await expect(worker.processJob(job)).resolves.toBe('skipped');
+      expect(record).toHaveBeenCalledWith('job_result_dropped', {
+        code: 'lease_lost',
+      });
     });
   });
 

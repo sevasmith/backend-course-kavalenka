@@ -15,6 +15,7 @@ import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { USER_ID_PATTERN } from './user-id';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
+import { DeletionStatusThrottleGuard } from './deletion-status-throttle.guard';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
@@ -55,6 +56,8 @@ describe('Users OpenAPI document', () => {
       .overrideGuard(UsersReadThrottleGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(UsersWriteThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(DeletionStatusThrottleGuard)
       .useValue({ canActivate: () => true })
       .overrideInterceptor(UsersReadAuditInterceptor)
       .useValue({ intercept: () => undefined })

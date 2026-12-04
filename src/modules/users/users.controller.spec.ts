@@ -36,7 +36,10 @@ import { RECEIPT_HEADER_KEY } from '@/modules/rbac/rbac.decorators';
 import type { RbacGuard } from '@/modules/rbac/rbac.guard';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileSource } from './dto/user-profile.dto';
-import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
+import {
+  HEADER_FORMAT_KEY,
+  PARAM_FORMAT_KEY,
+} from '@/core/http/param-format.guard';
 import { USER_ID_PATTERN } from './user-id';
 import { UserStatus } from './user.types';
 import {
@@ -45,6 +48,7 @@ import {
 } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
+import { DeletionStatusThrottleGuard } from './deletion-status-throttle.guard';
 import { USERS_WRITE_OPERATION_KEY } from './users-write-audit';
 import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
@@ -171,6 +175,14 @@ describe('UsersController', () => {
       expect(Reflect.getMetadata('THROTTLER:SKIPdefault', method)).toBe(true);
     },
   );
+
+  it('findDeletionStatus uses the per-IP status limit instead of the global one', () => {
+    const method = UsersController.prototype['findDeletionStatus'];
+    expect(Reflect.getMetadata(GUARDS_METADATA, method)).toEqual([
+      DeletionStatusThrottleGuard,
+    ]);
+    expect(Reflect.getMetadata('THROTTLER:SKIPdefault', method)).toBe(true);
+  });
 
   it.each([
     ['update', 'profile_update'],
@@ -823,6 +835,33 @@ describe('UsersController', () => {
       expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(202);
     });
 
+    it('checks the Idempotency-Key format in the first guard, before the session', () => {
+      const handler = Reflect.get(
+        UsersController.prototype,
+        'confirmDeletion',
+      ) as object;
+
+      expect(Reflect.getMetadata(HEADER_FORMAT_KEY, handler)).toEqual({
+        'Idempotency-Key': /^[0-9a-f]{32}$/,
+      });
+    });
+
+    it('database down during the repeat check: 503 before the session check', async () => {
+      const outage = new ServiceUnavailableException();
+      findRepeat.mockRejectedValue(outage);
+
+      await expect(call()).rejects.toBe(outage);
+      expect(authenticate).not.toHaveBeenCalled();
+    });
+
+    it('RBAC unavailable: the 503 of the permission check, no service call', async () => {
+      const outage = new RbacPolicyUnavailableError('rbac_snapshot');
+      assertPermission.mockRejectedValue(outage);
+
+      await expect(call()).rejects.toBe(outage);
+      expect(confirmDeletion).not.toHaveBeenCalled();
+    });
+
     it('first acceptance: repeat check, then access, users@delete, service; 202 and expired cookies', async () => {
       await expect(call()).resolves.toEqual({
         jobId: KEY,
@@ -922,6 +961,30 @@ describe('UsersController', () => {
       });
       expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(202);
       expect(Reflect.getMetadata(RECEIPT_HEADER_KEY, handler)).toBeUndefined();
+      // 400 for a bad key comes from the first guard, before 401 / 403.
+      expect(Reflect.getMetadata(HEADER_FORMAT_KEY, handler)).toEqual({
+        'Idempotency-Key': /^[0-9a-f]{32}$/,
+      });
+    });
+
+    it('RBAC unavailable on users@delete_any: 503, no lookup', async () => {
+      const outage = new RbacPolicyUnavailableError('rbac_snapshot');
+      assertOwnerOrAny.mockRejectedValue(outage);
+
+      await expect(call()).rejects.toBe(outage);
+      expect(acceptByAdmin).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['404 missing target', new NotFoundException()],
+      [
+        '503 deleting without a job / not committed',
+        new ServiceUnavailableException(),
+      ],
+    ])('passes the service %s through', async (_name, error) => {
+      acceptByAdmin.mockRejectedValue(error);
+
+      await expect(call()).rejects.toBe(error);
     });
 
     it('checks users@delete_any, then accepts: 202 with jobId, status, statusUrl', async () => {
@@ -1064,6 +1127,43 @@ describe('UsersController', () => {
         controller.findDeletionStatus(BOB, requestWith({}, ALICE)),
       ).rejects.toBeInstanceOf(ForbiddenException);
       expect(findForAdmin).not.toHaveBeenCalled();
+    });
+
+    it('Self: a 404 or 503 of the receipt lookup passes through', async () => {
+      for (const error of [
+        new NotFoundException(),
+        new ServiceUnavailableException(),
+      ]) {
+        findBySelfReceipt.mockRejectedValueOnce(error);
+        await expect(
+          controller.findDeletionStatus(
+            BOB,
+            requestWith({ 'deletion-receipt': KEY }),
+          ),
+        ).rejects.toBe(error);
+      }
+    });
+
+    it('Admin: RBAC unavailable on users@delete_any is a 503, no lookup', async () => {
+      const outage = new RbacPolicyUnavailableError('rbac_snapshot');
+      assertOwnerOrAny.mockRejectedValue(outage);
+
+      await expect(
+        controller.findDeletionStatus(BOB, requestWith({}, ALICE)),
+      ).rejects.toBe(outage);
+      expect(findForAdmin).not.toHaveBeenCalled();
+    });
+
+    it('Admin: a 404 or 503 of the job lookup passes through', async () => {
+      for (const error of [
+        new NotFoundException(),
+        new ServiceUnavailableException(),
+      ]) {
+        findForAdmin.mockRejectedValueOnce(error);
+        await expect(
+          controller.findDeletionStatus(BOB, requestWith({}, ALICE)),
+        ).rejects.toBe(error);
+      }
     });
 
     it('finishedAt only for succeeded', async () => {

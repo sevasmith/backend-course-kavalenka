@@ -5,6 +5,7 @@ import type { ObjectLiteral, Repository } from 'typeorm';
 import { ErasureFailureCode } from '@/core/erasure/user-data-eraser.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import type { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
+import type { DeletionAuditLogger } from './deletion-audit';
 import {
   DeletionFinalizationError,
   DeletionFinalizationService,
@@ -33,6 +34,7 @@ describe('DeletionFinalizationService', () => {
   const tombstone = 'deleted.00112233445566778899aabbccddeeff@example.invalid';
 
   let calls: string[];
+  let record: jest.Mock;
   let findByIdForUpdate: jest.Mock;
   let lockPolicy: jest.Mock;
   let bumpVersionLocked: jest.Mock;
@@ -108,6 +110,7 @@ describe('DeletionFinalizationService', () => {
 
   beforeEach(() => {
     calls = [];
+    record = jest.fn();
     findByIdForUpdate = jest.fn();
     lockPolicy = step('lockPolicy');
     bumpVersionLocked = step('bumpVersion', 8);
@@ -140,6 +143,7 @@ describe('DeletionFinalizationService', () => {
       repo({ delete: challengeDeletes.login }),
       repo({ delete: challengeDeletes.emailChange }),
       repo({ delete: challengeDeletes.deletion }),
+      { record } as unknown as DeletionAuditLogger,
     );
   });
 
@@ -211,6 +215,13 @@ describe('DeletionFinalizationService', () => {
 
     await expect(service.finalize(claimed)).resolves.toBeUndefined();
     noWrites();
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('audits user_deleted after the anonymization', async () => {
+    await service.finalize(claimed);
+
+    expect(record).toHaveBeenCalledWith('user_deleted');
   });
 
   it('refuses as retryable when the lease was taken over', async () => {
@@ -233,6 +244,10 @@ describe('DeletionFinalizationService', () => {
         DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
       );
       noWrites();
+      expect(record).toHaveBeenCalledWith('consistency_violation', {
+        code: DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
+      });
+      expect(record).not.toHaveBeenCalledWith('user_deleted');
     },
   );
 

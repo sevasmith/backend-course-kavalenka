@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 
+import { UserDataEraserRegistry } from '@/core/erasure/user-data-eraser.registry';
 import {
   RbacManageInvariantError,
   RbacPolicyChangeService,
@@ -12,6 +13,7 @@ import {
   DeletionAcceptanceService,
   generateTombstoneEmail,
 } from './deletion-acceptance.service';
+import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import { DeletionJob } from './deletion-job.entity';
 import { UserStatus } from './user.types';
@@ -41,6 +43,7 @@ describe('DeletionAcceptanceService', () => {
 
   let service: DeletionAcceptanceService;
   let calls: string[];
+  let record: jest.Mock;
   let usersService: {
     findByIdForUpdate: jest.Mock;
     updateStatus: jest.Mock;
@@ -59,6 +62,7 @@ describe('DeletionAcceptanceService', () => {
     update: jest.Mock;
   };
   let userRolesRepository: { delete: jest.Mock };
+  let erasers: { missingRequired: jest.Mock };
 
   /** A mock that records its name in `calls`, for the order of steps. */
   const step = (name: string, value?: unknown) =>
@@ -114,6 +118,8 @@ describe('DeletionAcceptanceService', () => {
       update: jest.fn().mockResolvedValue(undefined),
     };
     userRolesRepository = { delete: step('delete roles') };
+    erasers = { missingRequired: jest.fn().mockReturnValue([]) };
+    record = jest.fn();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -126,6 +132,8 @@ describe('DeletionAcceptanceService', () => {
           provide: getRepositoryToken(UserRole),
           useValue: userRolesRepository,
         },
+        { provide: UserDataEraserRegistry, useValue: erasers },
+        { provide: DeletionAuditLogger, useValue: { record } },
       ],
     }).compile();
 
@@ -257,6 +265,9 @@ describe('DeletionAcceptanceService', () => {
 
       expect(await statusOf(service.accept(userId, jobId))).toBe(503);
       noWrites();
+      expect(record).toHaveBeenCalledWith('consistency_violation', {
+        code: 'user_without_job',
+      });
     },
   );
 
@@ -273,6 +284,7 @@ describe('DeletionAcceptanceService', () => {
 
     expect(await statusOf(service.accept(userId, jobId))).toBe(409);
     expect(usersService.updateStatus).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith('key_conflict');
   });
 
   it('passes other database errors through (the caller maps them to 503)', async () => {
@@ -280,6 +292,33 @@ describe('DeletionAcceptanceService', () => {
     jobsRepository.insert.mockRejectedValue(error);
 
     await expect(service.accept(userId, jobId)).rejects.toBe(error);
+  });
+
+  it('answers 503 when a required eraser is missing, before any write', async () => {
+    erasers.missingRequired.mockReturnValue(['profile-photo']);
+
+    const error = await service.accept(userId, jobId).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect((error as HttpException).getStatus()).toBe(503);
+    expect((error as HttpException).getResponse()).toMatchObject({
+      code: 'service_unavailable',
+    });
+    expect(
+      JSON.stringify((error as HttpException).getResponse()),
+    ).not.toContain('profile-photo');
+    noWrites();
+  });
+
+  it('still returns an existing job when an eraser is missing (already accepted)', async () => {
+    erasers.missingRequired.mockReturnValue(['profile-photo']);
+    const existing = { id: jobId, userId, status: 'running' };
+    jobsRepository.findOne.mockResolvedValue(existing);
+
+    await expect(service.accept(userId, jobId)).resolves.toEqual({
+      job: existing,
+      created: false,
+    });
   });
 
   describe('acceptByAdmin', () => {
@@ -304,6 +343,24 @@ describe('DeletionAcceptanceService', () => {
         userId,
         UserStatus.DELETING,
       );
+      expect(record.mock.calls).toEqual([
+        ['admin_accepted', { code: 'created' }],
+        ['user_deleting'],
+      ]);
+      // Never the key, the user id or the tombstone.
+      const logged = JSON.stringify(record.mock.calls);
+      expect(logged).not.toContain(jobId);
+      expect(logged).not.toContain(userId);
+      expect(logged).not.toContain('example.invalid');
+    });
+
+    it('audits the same key again as an idempotent repeat', async () => {
+      const existing = { id: jobId, userId, status: 'running' };
+      jobs(existing, existing);
+
+      await service.acceptByAdmin(userId, jobId);
+
+      expect(record.mock.calls).toEqual([['idempotent_repeat']]);
     });
 
     it("answers 409 for a key of another user's job, before any lock", async () => {
@@ -312,6 +369,7 @@ describe('DeletionAcceptanceService', () => {
       expect(await statusOf(service.acceptByAdmin(userId, jobId))).toBe(409);
       expect(policyChange.lockPolicy).not.toHaveBeenCalled();
       noWrites();
+      expect(record.mock.calls).toEqual([['key_conflict']]);
     });
 
     it('returns an existing running job unchanged (another key too)', async () => {
@@ -323,6 +381,9 @@ describe('DeletionAcceptanceService', () => {
       );
       expect(jobsRepository.update).not.toHaveBeenCalled();
       noWrites();
+      expect(record.mock.calls).toEqual([
+        ['admin_accepted', { code: 'job_exists' }],
+      ]);
     });
 
     it('queues a failed job again: same id and tombstone, counters reset', async () => {
@@ -357,6 +418,16 @@ describe('DeletionAcceptanceService', () => {
         expect.objectContaining({ status: 'queued', attempts: 0 }),
       );
       noWrites();
+      expect(record.mock.calls).toEqual([['admin_retry']]);
+    });
+
+    it('refuses to queue a failed job again with 503 while an eraser is missing', async () => {
+      erasers.missingRequired.mockReturnValue(['profile-photo']);
+      jobs(null, { id: jobId, userId, status: 'failed' });
+
+      expect(await statusOf(service.acceptByAdmin(userId, jobId))).toBe(503);
+      expect(jobsRepository.update).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
     });
 
     it('passes 404 through for a missing target', async () => {

@@ -2,7 +2,11 @@ import { BadRequestException, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 
 import { ErrorCode } from './api-error';
-import { ParamFormat, ParamFormatGuard } from './param-format.guard';
+import {
+  HeaderFormat,
+  ParamFormat,
+  ParamFormatGuard,
+} from './param-format.guard';
 
 const ID = /^[a-z]+$/;
 const NUM = /^[0-9]+$/;
@@ -22,6 +26,12 @@ class WithoutRules {
   route() {}
 }
 
+@ParamFormat({ userId: ID })
+class WithHeaderRules {
+  @HeaderFormat({ 'Idempotency-Key': NUM })
+  route() {}
+}
+
 describe('ParamFormatGuard', () => {
   const guard = new ParamFormatGuard(new Reflector());
 
@@ -29,11 +39,12 @@ describe('ParamFormatGuard', () => {
     target: new () => object,
     method: string,
     params: unknown,
+    headers: Record<string, unknown> = {},
   ): ExecutionContext =>
     ({
       getClass: () => target,
       getHandler: () => Reflect.get(target.prototype, method) as object,
-      switchToHttp: () => ({ getRequest: () => ({ params }) }),
+      switchToHttp: () => ({ getRequest: () => ({ params, headers }) }),
     }) as unknown as ExecutionContext;
 
   const errorOf = (context: ExecutionContext): unknown => {
@@ -108,5 +119,46 @@ describe('ParamFormatGuard', () => {
         contextFor(WithClassRules, 'overridden', { userId: '123' }),
       ),
     ).toBe(true);
+  });
+
+  describe('header rules', () => {
+    it('passes a header that matches (names are case-insensitive)', () => {
+      expect(
+        guard.canActivate(
+          contextFor(
+            WithHeaderRules,
+            'route',
+            { userId: 'abc' },
+            { 'idempotency-key': '123' },
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    it.each([
+      ['missing', {}],
+      ['malformed', { 'idempotency-key': 'abc' }],
+      ['repeated (an array)', { 'idempotency-key': ['1', '2'] }],
+    ])('rejects a %s header with 400, without echoing it', (_name, headers) => {
+      const error = errorOf(
+        contextFor(WithHeaderRules, 'route', { userId: 'abc' }, headers),
+      );
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as BadRequestException).getResponse()).toEqual({
+        code: ErrorCode.BAD_REQUEST,
+        message: 'Invalid Idempotency-Key',
+      });
+    });
+
+    it('checks the path before the header', () => {
+      const error = errorOf(
+        contextFor(WithHeaderRules, 'route', { userId: '1' }, {}),
+      );
+
+      expect((error as BadRequestException).getResponse()).toMatchObject({
+        message: 'Invalid userId',
+      });
+    });
   });
 });

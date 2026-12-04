@@ -10,6 +10,7 @@ import type {
   ErasureResult,
   UserDataEraser,
 } from '@/core/erasure/user-data-eraser.types';
+import { DeletionAuditLogger } from './deletion-audit';
 import {
   DeletionFinalizationError,
   DeletionFinalizationService,
@@ -60,7 +61,8 @@ export type DeletionJobOutcome =
  *    → back to `queued` with a one-minute pause; a permanent failure or the
  *    fifth run → `failed`. The user stays `deleting` in both cases.
  *
- * Logs carry only the outcome and a safe code: no job id, user id or key.
+ * Every step goes to `DeletionAuditLogger` (claim, success, retry, failure,
+ * a dropped result) with a safe code only: no job id, user id or key.
  */
 @Injectable()
 export class DeletionWorker {
@@ -75,6 +77,7 @@ export class DeletionWorker {
     private readonly registry: UserDataEraserRegistry,
     private readonly finalization: DeletionFinalizationService,
     private readonly configService: ConfigService,
+    private readonly audit: DeletionAuditLogger,
   ) {}
 
   /**
@@ -106,6 +109,7 @@ export class DeletionWorker {
     if (!job) {
       return 'idle';
     }
+    this.audit.record('job_claimed');
     return this.processJob(job);
   }
 
@@ -178,7 +182,7 @@ export class DeletionWorker {
         DeletionWorkerErrorCode.FINALIZATION_FAILED,
       );
     }
-    this.logger.log('Deletion job succeeded');
+    this.audit.record('job_succeeded');
     return 'succeeded';
   }
 
@@ -235,19 +239,15 @@ export class DeletionWorker {
       },
     );
     if (!result.affected) {
-      this.logger.warn('Deletion job result dropped, reason=lease_lost');
+      this.audit.record('job_result_dropped', { code: 'lease_lost' });
       return 'skipped';
     }
 
     if (retry) {
-      this.logger.warn(
-        `Deletion job will retry, attempts=${job.attempts}, error=${code}`,
-      );
+      this.audit.record('job_retry', { code });
       return 'retry';
     }
-    this.logger.error(
-      `Deletion job failed, attempts=${job.attempts}, error=${code}`,
-    );
+    this.audit.record('job_failed', { code });
     return 'failed';
   }
 }

@@ -1,13 +1,20 @@
-import { ConflictException, HttpException } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
 import { MailService } from '@/core/mail/mail.service';
+import { rateLimitExceeded } from '@/core/throttler/api-throttler.guard';
 import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
+import { DeletionChallengeSendLimiter } from './deletion-challenge-send-limiter';
 import {
   DeletionChallengeConsumedReason,
   DeletionChallengeMethod,
@@ -31,6 +38,7 @@ describe('SelfDeletionService', () => {
   const email = 'user@example.com';
 
   let service: SelfDeletionService;
+  let record: jest.Mock;
   let config: Record<string, string>;
   let usersService: { findByIdForUpdate: jest.Mock };
   let challengeService: {
@@ -49,6 +57,7 @@ describe('SelfDeletionService', () => {
   let policyChange: { lockPolicy: jest.Mock };
   let acceptance: { accept: jest.Mock };
   let jobsRepository: { findOne: jest.Mock };
+  let sendLimiter: { consume: jest.Mock };
   let mailService: {
     sendDeletionOtp: jest.Mock;
     sendDeletionMagicLink: jest.Mock;
@@ -122,6 +131,8 @@ describe('SelfDeletionService', () => {
     policyChange = { lockPolicy: jest.fn().mockResolvedValue(undefined) };
     acceptance = { accept: jest.fn() };
     jobsRepository = { findOne: jest.fn().mockResolvedValue(null) };
+    sendLimiter = { consume: jest.fn().mockResolvedValue(undefined) };
+    record = jest.fn();
     mailService = {
       sendDeletionOtp: jest.fn().mockResolvedValue(undefined),
       sendDeletionMagicLink: jest.fn().mockResolvedValue(undefined),
@@ -136,7 +147,9 @@ describe('SelfDeletionService', () => {
         { provide: MailService, useValue: mailService },
         { provide: RbacPolicyChangeService, useValue: policyChange },
         { provide: DeletionAcceptanceService, useValue: acceptance },
+        { provide: DeletionChallengeSendLimiter, useValue: sendLimiter },
         { provide: getRepositoryToken(DeletionJob), useValue: jobsRepository },
+        { provide: DeletionAuditLogger, useValue: { record } },
       ],
     }).compile();
 
@@ -252,7 +265,47 @@ describe('SelfDeletionService', () => {
       });
       expect(challengeService.consume).not.toHaveBeenCalled();
       expect(challengeService.create).not.toHaveBeenCalled();
+      expect(sendLimiter.consume).not.toHaveBeenCalled();
       noEmailSent();
+    });
+
+    it('spends one email of the hourly budget before any write', async () => {
+      challengeService.findActiveForUserForUpdate.mockResolvedValue(
+        challengeWith({ id: 'old' }),
+      );
+
+      await service.initiate(userId);
+
+      expect(sendLimiter.consume).toHaveBeenCalledWith(userId);
+      expect(sendLimiter.consume.mock.invocationCallOrder[0]).toBeLessThan(
+        challengeService.consume.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('answers 429 over the hourly budget, without writes or email', async () => {
+      challengeService.findActiveForUserForUpdate.mockResolvedValue(
+        challengeWith(),
+      );
+      sendLimiter.consume.mockRejectedValue(rateLimitExceeded(1800));
+
+      const { status, body } = await caught(service.initiate(userId));
+
+      expect(status).toBe(429);
+      expect(body).toMatchObject({
+        code: 'rate_limit_exceeded',
+        details: { retryAfterSeconds: 1800 },
+      });
+      expect(challengeService.consume).not.toHaveBeenCalled();
+      expect(challengeService.create).not.toHaveBeenCalled();
+      noEmailSent();
+    });
+
+    it('spends nothing when the request is refused for another reason', async () => {
+      jobsRepository.findOne.mockResolvedValue({ id: 'a'.repeat(32), userId });
+
+      await caught(service.initiate(userId));
+
+      expect(sendLimiter.consume).not.toHaveBeenCalled();
     });
 
     it('answers 503 and sends nothing when the transaction fails', async () => {
@@ -367,6 +420,32 @@ describe('SelfDeletionService', () => {
 
       expect(status).toBe(429);
       expect(body).toMatchObject({ details: { retryAfterSeconds: 15 } });
+      expect(challengeService.rotateSecret).not.toHaveBeenCalled();
+      expect(sendLimiter.consume).not.toHaveBeenCalled();
+      noEmailSent();
+    });
+
+    it('spends one email of the shared hourly budget', async () => {
+      await service.resend(userId, challengeId);
+
+      expect(sendLimiter.consume).toHaveBeenCalledWith(userId);
+      expect(sendLimiter.consume.mock.invocationCallOrder[0]).toBeLessThan(
+        challengeService.rotateSecret.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('answers 429 over the hourly budget, without rotating or email', async () => {
+      sendLimiter.consume.mockRejectedValue(rateLimitExceeded(600));
+
+      const { status, body } = await caught(
+        service.resend(userId, challengeId),
+      );
+
+      expect(status).toBe(429);
+      expect(body).toMatchObject({
+        code: 'rate_limit_exceeded',
+        details: { retryAfterSeconds: 600 },
+      });
       expect(challengeService.rotateSecret).not.toHaveBeenCalled();
       noEmailSent();
     });
@@ -664,12 +743,184 @@ describe('SelfDeletionService', () => {
       expect(challengeService.consume).not.toHaveBeenCalled();
     });
 
-    it('transaction fails: 503', async () => {
+    it('transaction fails (rolled back): 503, challenge not consumed, so it can be confirmed again', async () => {
       acceptance.accept.mockRejectedValue(new Error('connection lost'));
+
+      const { status, body } = await caught(
+        service.confirm(userId, jobId, otp),
+      );
+
+      expect(status).toBe(503);
+      expect(body).toMatchObject({ code: 'service_unavailable' });
+      expect(challengeService.consume).not.toHaveBeenCalled();
+    });
+
+    it('erasers not ready (503 from the acceptance): passes through, challenge not consumed', async () => {
+      const unavailable = new ServiceUnavailableException();
+      acceptance.accept.mockRejectedValue(unavailable);
+
+      await expect(service.confirm(userId, jobId, otp)).rejects.toBe(
+        unavailable,
+      );
+      expect(challengeService.consume).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('audit', () => {
+    const jobId = '0123456789abcdef0123456789abcdef';
+    const otp = { challengeId, code: '123456' };
+    const newJob = { id: jobId, userId, status: 'queued' } as DeletionJob;
+
+    /** Nothing that identifies the user, the challenge or the job. */
+    const expectNoIds = () => {
+      const logged = JSON.stringify(record.mock.calls);
+      for (const value of [userId, challengeId, jobId, email, '123456']) {
+        expect(logged).not.toContain(value);
+      }
+    };
+
+    it('initiate: replaced and created, after the commit', async () => {
+      challengeService.findActiveForUserForUpdate.mockResolvedValue(
+        challengeWith({ id: 'old' }),
+      );
+
+      await service.initiate(userId);
+
+      expect(record.mock.calls).toEqual([
+        ['challenge_consumed', { code: 'replaced' }],
+        ['challenge_created', { method: 'otp' }],
+      ]);
+      expectNoIds();
+    });
+
+    it('resend: challenge_resent', async () => {
+      await service.resend(userId, challengeId);
+
+      expect(record.mock.calls).toEqual([
+        ['challenge_resent', { method: 'otp' }],
+      ]);
+    });
+
+    it('the 60 s pause: rate_limited resend_too_soon, nothing created', async () => {
+      challengeService.findActiveForUserForUpdate.mockResolvedValue(
+        challengeWith(),
+      );
+      challengeService.secondsUntilResend.mockReturnValue(42);
+
+      await caught(service.initiate(userId));
+
+      expect(record.mock.calls).toEqual([
+        ['rate_limited', { code: 'resend_too_soon' }],
+      ]);
+    });
+
+    it('SMTP failure: challenge_email_failed, never the error text', async () => {
+      mailService.sendDeletionOtp.mockRejectedValue(new Error(email));
+
+      await caught(service.initiate(userId));
+
+      expect(record).toHaveBeenCalledWith('challenge_email_failed', {
+        code: 'smtp_unavailable',
+        method: 'otp',
+      });
+      expectNoIds();
+    });
+
+    it('findRepeat: idempotent_repeat, or key_conflict', async () => {
+      jobsRepository.findOne.mockResolvedValueOnce(newJob);
+      await service.findRepeat(userId, jobId);
+      jobsRepository.findOne.mockResolvedValueOnce({
+        ...newJob,
+        userId: 'someone-else',
+      });
+      await caught(service.findRepeat(userId, jobId));
+
+      expect(record.mock.calls).toEqual([
+        ['idempotent_repeat'],
+        ['key_conflict'],
+      ]);
+      expectNoIds();
+    });
+
+    it('confirm accepted: consumed, self_accepted, user_deleting', async () => {
+      acceptance.accept.mockResolvedValue({ job: newJob, created: true });
+
+      await service.confirm(userId, jobId, otp);
+
+      expect(record.mock.calls).toEqual([
+        ['challenge_consumed', { code: 'confirmed', method: 'otp' }],
+        ['self_accepted', { code: 'created', method: 'otp' }],
+        ['user_deleting'],
+      ]);
+      expectNoIds();
+    });
+
+    it('wrong OTP: challenge_incorrect_entry', async () => {
+      challengeService.secretMatches.mockReturnValue(false);
+      challengeService.registerWrongOtp.mockResolvedValue(
+        challengeWith({ attempts: 1 }),
+      );
+
+      await caught(service.confirm(userId, jobId, otp));
+
+      expect(record.mock.calls).toEqual([
+        ['challenge_incorrect_entry', { code: 'wrong_secret', method: 'otp' }],
+      ]);
+    });
+
+    it('fifth wrong OTP: incorrect entry and consumed as attempts_exhausted', async () => {
+      challengeService.secretMatches.mockReturnValue(false);
+      challengeService.registerWrongOtp.mockResolvedValue(
+        challengeWith({
+          attempts: 5,
+          consumedAt: new Date(),
+          consumedReason: DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+        }),
+      );
+
+      await caught(service.confirm(userId, jobId, otp));
+
+      expect(record.mock.calls).toEqual([
+        [
+          'challenge_incorrect_entry',
+          { code: 'attempts_exhausted', method: 'otp' },
+        ],
+        ['challenge_consumed', { code: 'attempts_exhausted', method: 'otp' }],
+      ]);
+    });
+
+    it('expired: challenge_expired', async () => {
+      challengeService.isExpired.mockReturnValue(true);
+
+      await caught(service.confirm(userId, jobId, otp));
+
+      expect(record.mock.calls).toEqual([
+        ['challenge_expired', { method: 'otp' }],
+      ]);
+    });
+
+    it('a job_exists challenge without a job: consistency_violation', async () => {
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({
+          consumedAt: new Date(),
+          consumedReason: DeletionChallengeConsumedReason.JOB_EXISTS,
+        }),
+      );
 
       const { status } = await caught(service.confirm(userId, jobId, otp));
 
       expect(status).toBe(503);
+      expect(record.mock.calls).toEqual([
+        ['consistency_violation', { code: 'challenge_without_job' }],
+      ]);
+    });
+
+    it('a rolled-back confirm logs nothing', async () => {
+      acceptance.accept.mockRejectedValue(new Error('connection lost'));
+
+      await caught(service.confirm(userId, jobId, otp));
+
+      expect(record).not.toHaveBeenCalled();
     });
   });
 });

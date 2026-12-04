@@ -39,6 +39,7 @@ import { AccessCheckGuard } from '@/modules/auth/access-check.guard';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import {
   ActorUserId,
+  AuditWithoutUserIds,
   ReceiptHeader,
   RequirePermission,
 } from '@/modules/rbac/rbac.decorators';
@@ -70,8 +71,13 @@ import {
   DELETION_RECEIPT_HEADER,
   DeletionStatusService,
 } from './deletion-status.service';
+import { DeletionStatusThrottle } from './deletion-status-throttle.guard';
 import { EmailChangeService } from './email-change.service';
-import { IDEMPOTENCY_KEY_HEADER, IdempotencyKey } from './idempotency-key';
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IdempotencyKey,
+  RequireIdempotencyKey,
+} from './idempotency-key';
 import { readPhotoUpload } from './photo-upload';
 import { SelfDeletionService } from './self-deletion.service';
 import { UpdateUserBody } from './update-user-body';
@@ -114,7 +120,8 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
  * same 403 for an existing id and a made-up one and can't probe who exists.
  *
  * Audit (theory 1.4 §1.5): `@UsersReadAudit()` logs the outcome of steps 5–6
- * as `users.read`; the guards log their own refusals.
+ * as `users.read`; the guards log their own refusals. On the deletion routes
+ * `@AuditWithoutUserIds()` keeps user ids out of those logs (1.6 §1.5).
  */
 @Controller('users')
 @ApiUsersRead()
@@ -468,11 +475,13 @@ export class UsersController {
    *    deletes someone else with `DELETE /users/{userId}`, so
    *    `users@delete_any` does not open this route;
    * 4. the service: 401 if no longer `active`, 409 if a deletion job
-   *    already exists, 429 inside the 60-second pause, 503 if nothing was
+   *    already exists, 429 inside the 60-second pause or after 5 emails
+   *    an hour (shared with resend), 503 if nothing was
    *    committed or the email failed after the commit (then with the safe
    *    challenge fields and `retryAfterSeconds`).
    */
   @Post(':userId/deletion-challenge')
+  @AuditWithoutUserIds()
   @RequirePermission('users', 'delete')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
@@ -500,9 +509,11 @@ export class UsersController {
    * `challengeId` as a UUID, an unknown or repeated field: 400). The
    * service maps a used-up challenge by its reason: not found, `replaced`,
    * `confirmed` or `user_inactive` 400, `attempts_exhausted` 429,
-   * `job_exists` 409; 429 inside the pause; 503 like on start.
+   * `job_exists` 409; 429 inside the pause or after 5 emails an hour;
+   * 503 like on start.
    */
   @Post(':userId/deletion-challenge/resend')
+  @AuditWithoutUserIds()
   @RequirePermission('users', 'delete')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
@@ -529,10 +540,11 @@ export class UsersController {
   /**
    * Confirming a Self account deletion (1.6 §1.3.2). The order is the
    * point of this route:
-   * 1. `userId` format (400, `ParamFormatGuard`), then `Idempotency-Key`
-   *    (exactly 32 lowercase hex, 400) and the body: JSON only (415),
-   *    exactly one of `{challengeId, code}` or `{token}` (400). CSRF is a
-   *    global guard and runs before all of this.
+   * 1. `userId` format, then `Idempotency-Key` (exactly 32 lowercase hex):
+   *    400 from `ParamFormatGuard`, the first guard, so before any session
+   *    check. Then the body: JSON only (415), exactly one of
+   *    `{challengeId, code}` or `{token}` (400). CSRF is a global guard and
+   *    runs before the body.
    * 2. The idempotent repeat, **before the session**: the key's job is this
    *    user's → 202 with its current status; another user's → 409. After
    *    acceptance the user is `deleting` and the session no longer works,
@@ -540,8 +552,8 @@ export class UsersController {
    * 3. Only now the protected chain, run here, not by the guards:
    *    `@ReceiptHeader('Idempotency-Key')` makes the global access and RBAC
    *    guards step aside when the header is present (the handler "checks
-   *    the receipt"). Without the header they run as usual, and step 1
-   *    then answers 400. Access + `active` (401), `users@delete` (403
+   *    the receipt"). Without a valid header step 1 already answered 400.
+   *    Access + `active` (401), `users@delete` (403
    *    `permission_denied`), Self (403 `ownership_denied`).
    * 4. The service: challenge checks (400 / 401 / 429), the acceptance
    *    (409 last `rbac@manage` holder or key race), 503 if not committed.
@@ -549,6 +561,8 @@ export class UsersController {
    *    refresh cookies: the session ends with the account.
    */
   @Post(':userId/deletion-confirm')
+  @AuditWithoutUserIds()
+  @RequireIdempotencyKey()
   @ReceiptHeader(IDEMPOTENCY_KEY_HEADER)
   @RequirePermission('users', 'delete')
   @HttpCode(HttpStatus.ACCEPTED)
@@ -601,9 +615,9 @@ export class UsersController {
   /**
    * An admin deleting another user (1.6 §1.3.3). No email challenge: the
    * admin's session stays valid, so the usual global guards run.
-   * 1. guards: `userId` format (400), access token of an `active` user
-   *    (401), CSRF (403), `users@delete` (403 `permission_denied`); then
-   *    `Idempotency-Key` (400), read by the param decorator;
+   * 1. guards: `userId` and `Idempotency-Key` format (400), access token
+   *    of an `active` user (401), CSRF (403), `users@delete` (403
+   *    `permission_denied`);
    * 2. own id → 403 `self_confirmation_required`: you delete yourself only
    *    through the challenge and `deletion-confirm`;
    * 3. `users@delete_any` (403 `ownership_denied`), before any lookup;
@@ -613,6 +627,8 @@ export class UsersController {
    *    job or nothing committed → 503.
    */
   @Delete(':userId')
+  @AuditWithoutUserIds()
+  @RequireIdempotencyKey()
   @RequirePermission('users', 'delete')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
@@ -675,9 +691,14 @@ export class UsersController {
    *
    * 200 with `jobId`, `status`, `createdAt`, `updatedAt`, `finishedAt`.
    * Only reads: it never starts or retries a job.
+   *
+   * `@DeletionStatusThrottle()`: 60 requests per IP a minute for both
+   * branches, checked before the receipt or job lookup, then 429.
    */
   @Get(':userId/deletion-status')
+  @AuditWithoutUserIds()
   @ReceiptHeader(DELETION_RECEIPT_HEADER)
+  @DeletionStatusThrottle()
   @RequirePermission('users', 'delete')
   @ApiOperation({
     summary: 'Check the state of an account deletion',
@@ -777,8 +798,11 @@ export class UsersController {
     if (actorUserId === userId) {
       return;
     }
+    // No actor id: the deletion routes use this check too, and their logs
+    // must not carry user ids (1.6 §1.5). The request id links the line to
+    // the request.
     this.logger.warn(
-      `Self-only route refused, operation=${operation}, actorUserId=${actorUserId}, category=ownership_denied`,
+      `Self-only route refused, operation=${operation}, category=ownership_denied`,
     );
     throw new ForbiddenException(
       apiError(

@@ -6,6 +6,7 @@ import {
 import type { FastifyRequest } from 'fastify';
 
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import { HeaderFormat } from '@/core/http/param-format.guard';
 
 /**
  * The header of a deletion acceptance (1.6 §1.3.2, §1.3.3). The client
@@ -16,6 +17,15 @@ export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 
 /** Exactly 32 lowercase hex characters (16 bytes); the `jobId` format. */
 export const IDEMPOTENCY_KEY_PATTERN = /^[0-9a-f]{32}$/;
+
+/**
+ * Checks the `Idempotency-Key` format in `ParamFormatGuard`, right after the
+ * path and before the session (1.6 §1.3.2 step 1, §1.3.3 step 1): a request
+ * without a valid key is a 400 whether or not the caller is logged in.
+ * `@IdempotencyKey()` then reads the same, already checked value.
+ */
+export const RequireIdempotencyKey = () =>
+  HeaderFormat({ [IDEMPOTENCY_KEY_HEADER]: IDEMPOTENCY_KEY_PATTERN });
 
 /**
  * The validated `Idempotency-Key` header, or 400. Missing, empty, repeated

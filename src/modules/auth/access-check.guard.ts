@@ -15,7 +15,9 @@ import {
   UnauthorizedCategory,
   UnavailableCategory,
 } from '@/core/logging/refusal-log';
+import { userIdsOmittedFromLogs } from '@/core/logging/request-context';
 import {
+  applyAuditWithoutUserIds,
   getRouteAccess,
   resolveRequestAccess,
 } from '@/modules/rbac/rbac.decorators';
@@ -58,6 +60,9 @@ export class AccessCheckGuard implements CanActivate {
     const request = context
       .switchToHttp()
       .getRequest<FastifyRequest & AuthenticatedRequest>();
+    // This guard runs before `RbacGuard` and logs the user id on a 401:
+    // on the deletion routes it must not (1.6 §1.5).
+    applyAuditWithoutUserIds(this.reflector, context);
     const access = resolveRequestAccess(
       getRouteAccess(this.reflector, context.getHandler(), context.getClass()),
       request.headers,
@@ -101,6 +106,8 @@ export class AccessCheckGuard implements CanActivate {
     }
 
     const { userId } = verification;
+    // The id for the log lines below: left out on the deletion routes.
+    const loggedUserId = userIdsOmittedFromLogs() ? undefined : userId;
     let user: Awaited<ReturnType<UsersService['findStatusById']>>;
     try {
       user = await this.usersService.findStatusById(userId);
@@ -108,7 +115,7 @@ export class AccessCheckGuard implements CanActivate {
       this.logger.error(
         formatRefusal(
           { status: 503, category: UnavailableCategory.USERS },
-          { userId, error: (error as Error).name },
+          { userId: loggedUserId, error: (error as Error).name },
         ),
       );
       throw new ServiceUnavailableException(
@@ -124,13 +131,13 @@ export class AccessCheckGuard implements CanActivate {
     if (!user) {
       this.reject(UnauthorizedCategory.USER_INACTIVE, {
         detail: 'not_found',
-        userId,
+        userId: loggedUserId,
       });
     }
     if (user.status !== UserStatus.ACTIVE) {
       this.reject(UnauthorizedCategory.USER_INACTIVE, {
         detail: user.status,
-        userId,
+        userId: loggedUserId,
       });
     }
 

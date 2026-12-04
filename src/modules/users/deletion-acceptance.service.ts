@@ -12,9 +12,11 @@ import { Repository } from 'typeorm';
 import { Transactional } from 'typeorm-transactional';
 
 import { isUniqueViolation } from '@/core/database/pg-errors';
+import { UserDataEraserRegistry } from '@/core/erasure/user-data-eraser.registry';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
 import { UserRole } from '@/modules/rbac/user-role.entity';
+import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import { DeletionChallengeConsumedReason } from './deletion-challenge.types';
 import { DeletionJob } from './deletion-job.entity';
@@ -73,6 +75,8 @@ export class DeletionAcceptanceService {
     private readonly jobsRepository: Repository<DeletionJob>,
     @InjectRepository(UserRole)
     private readonly userRolesRepository: Repository<UserRole>,
+    private readonly erasers: UserDataEraserRegistry,
+    private readonly audit: DeletionAuditLogger,
   ) {}
 
   /**
@@ -89,7 +93,9 @@ export class DeletionAcceptanceService {
    *
    * 1. Lock the policy state, the user, then the user's job.
    * 2. A job exists → `{ created: false, job }`, nothing changed.
-   * 3. Missing user → 404; `deleting` / `deleted` without a job → 503.
+   * 3. Missing user → 404; `deleting` / `deleted` without a job → 503;
+   *    a required eraser is not registered → 503 (the worker could not
+   *    remove all the data, so nothing is accepted).
    * 4. `active` / `blocked` holder of `rbac@manage` without another active
    *    holder → 409, before any write.
    * 5. Insert the job (`queued`, `attempts = 0`, `next_attempt_at = now`,
@@ -117,10 +123,12 @@ export class DeletionAcceptanceService {
       return { job: existing, created: false };
     }
     if (!ACCEPTABLE_STATUSES.includes(user.status)) {
+      this.audit.record('consistency_violation', { code: 'user_without_job' });
       throw new ServiceUnavailableException(
         apiError(ErrorCode.SERVICE_UNAVAILABLE, DELETION_CONSISTENCY_MESSAGE),
       );
     }
+    this.assertErasersReady();
     if (RBAC_CHECKED_STATUSES.includes(user.status)) {
       await this.policyChange.assertOtherActiveRbacManager(user.id);
     }
@@ -148,8 +156,9 @@ export class DeletionAcceptanceService {
    * retry with the same key.
    */
   async acceptByAdmin(userId: string, jobId: string): Promise<DeletionJob> {
+    let accepted: AdminAcceptance;
     try {
-      return await this.applyAdminAcceptance(userId, jobId);
+      accepted = await this.applyAdminAcceptance(userId, jobId);
     } catch (error) {
       if (error instanceof HttpException) {
         throw error;
@@ -158,13 +167,40 @@ export class DeletionAcceptanceService {
         apiError(ErrorCode.SERVICE_UNAVAILABLE, DELETION_CONSISTENCY_MESSAGE),
       );
     }
+
+    this.auditAdminAcceptance(accepted, jobId);
+    return accepted.job;
+  }
+
+  /**
+   * After the commit, so a rolled-back acceptance is never logged:
+   * - a new job → `admin_accepted` (`created`) and `user_deleting`;
+   * - a `failed` job queued again → `admin_retry`;
+   * - the same key again → `idempotent_repeat`;
+   * - another key, the user's existing job → `admin_accepted` (`job_exists`).
+   */
+  private auditAdminAcceptance(
+    { job, created, requeued }: AdminAcceptance,
+    jobId: string,
+  ): void {
+    if (created) {
+      this.audit.record('admin_accepted', { code: 'created' });
+      this.audit.record('user_deleting');
+    } else if (requeued) {
+      this.audit.record('admin_retry');
+    } else if (job.id === jobId) {
+      this.audit.record('idempotent_repeat');
+    } else {
+      this.audit.record('admin_accepted', { code: 'job_exists' });
+    }
   }
 
   /**
    * One transaction:
    * 5. The key is already another user's `jobId` → 409, before any lock.
    * 6-11. The shared `accept()`: 404, 409 (last `rbac@manage` holder),
-   *    503 (`deleting` / `deleted` without a job), or the job.
+   *    503 (`deleting` / `deleted` without a job, erasers not ready), or
+   *    the job.
    * 7. An existing `failed` job goes back to `queued` (the admin's retry);
    *    any other existing job is returned unchanged.
    */
@@ -172,19 +208,22 @@ export class DeletionAcceptanceService {
   private async applyAdminAcceptance(
     userId: string,
     jobId: string,
-  ): Promise<DeletionJob> {
+  ): Promise<AdminAcceptance> {
     const keyJob = await this.jobsRepository.findOne({ where: { id: jobId } });
     if (keyJob && keyJob.userId !== userId) {
+      this.audit.record('key_conflict');
       throw new ConflictException(
         apiError(ErrorCode.CONFLICT, DELETION_KEY_CONFLICT_MESSAGE),
       );
     }
 
-    const { job } = await this.accept(userId, jobId);
+    const { job, created } = await this.accept(userId, jobId);
     if (job.status === DeletionJobStatus.FAILED) {
-      return this.requeue(job);
+      // A retry that would run without all erasers is refused like a new one.
+      this.assertErasersReady();
+      return { job: await this.requeue(job), created, requeued: true };
     }
-    return job;
+    return { job, created, requeued: false };
   }
 
   /**
@@ -204,6 +243,24 @@ export class DeletionAcceptanceService {
     };
     await this.jobsRepository.update({ id: job.id }, changes);
     return Object.assign(job, changes);
+  }
+
+  /**
+   * 503 while a module that stores user data has no registered eraser
+   * (1.6 §1.4: "the mandatory eraser configuration is not ready"), the
+   * same rule that fails readiness. Checked before any write, so the throw
+   * rolls nothing back that matters: the user stays as they were and a
+   * Self challenge stays usable.
+   */
+  private assertErasersReady(): void {
+    if (this.erasers.missingRequired().length > 0) {
+      throw new ServiceUnavailableException(
+        apiError(
+          ErrorCode.SERVICE_UNAVAILABLE,
+          'Account deletion is temporarily unavailable',
+        ),
+      );
+    }
   }
 
   /** The user's job, locked. `user_id` is unique, so there is at most one. */
@@ -240,6 +297,8 @@ export class DeletionAcceptanceService {
       return job;
     } catch (error) {
       if (isUniqueViolation(error)) {
+        // A refusal, not a change: logged now, whatever the commit does.
+        this.audit.record('key_conflict');
         throw new ConflictException(
           apiError(ErrorCode.CONFLICT, DELETION_KEY_CONFLICT_MESSAGE),
         );
@@ -247,4 +306,10 @@ export class DeletionAcceptanceService {
       throw error;
     }
   }
+}
+
+/** What the admin transaction did, for the audit after the commit. */
+interface AdminAcceptance extends DeletionAcceptance {
+  /** An existing `failed` job was queued again (the admin's retry). */
+  requeued: boolean;
 }
