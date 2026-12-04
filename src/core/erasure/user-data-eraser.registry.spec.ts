@@ -61,6 +61,17 @@ describe('UserDataEraserRegistry', () => {
       ).toEqual(['transformations']);
     });
 
+    it('reports the profile-photo eraser as missing in an empty registry', () => {
+      expect(registry.list()).toEqual([]);
+      expect(registry.missingRequired()).toEqual([PROFILE_PHOTO_ERASER]);
+    });
+
+    it('does not count other erasers as the required one', () => {
+      registry.register(eraser('transformations'));
+
+      expect(registry.missingRequired()).toEqual([PROFILE_PHOTO_ERASER]);
+    });
+
     it('is empty when every required eraser is registered', () => {
       registry.register(eraser(PROFILE_PHOTO_ERASER));
 

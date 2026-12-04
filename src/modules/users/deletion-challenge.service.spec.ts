@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -8,9 +8,20 @@ import { ConfigService } from '@/core/config/config.service';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import {
+  DELETION_CHALLENGE_MAX_ATTEMPTS,
+  DELETION_CHALLENGE_RESEND_AFTER_SECONDS,
+  DELETION_CHALLENGE_TTL_SECONDS,
   DeletionChallengeConsumedReason,
   DeletionChallengeMethod,
 } from './deletion-challenge.types';
+
+// The real crypto, with `timingSafeEqual` wrapped so a test can see that
+// the secret check uses the constant-time compare.
+jest.mock('node:crypto', () => {
+  const actual =
+    jest.requireActual<typeof import('node:crypto')>('node:crypto');
+  return { ...actual, timingSafeEqual: jest.fn(actual.timingSafeEqual) };
+});
 
 describe('DeletionChallengeService', () => {
   const hmacKey = 'd'.repeat(32);
@@ -57,6 +68,12 @@ describe('DeletionChallengeService', () => {
     service = module.get(DeletionChallengeService);
   });
 
+  it('uses the limits of the theory: 10-minute TTL, 5 attempts, 60 s pause', () => {
+    expect(DELETION_CHALLENGE_TTL_SECONDS).toBe(600);
+    expect(DELETION_CHALLENGE_MAX_ATTEMPTS).toBe(5);
+    expect(DELETION_CHALLENGE_RESEND_AFTER_SECONDS).toBe(60);
+  });
+
   describe('generateSecret', () => {
     it('creates a 6-digit OTP', () => {
       for (let i = 0; i < 50; i++) {
@@ -78,6 +95,13 @@ describe('DeletionChallengeService', () => {
     it('hashes with HMAC-SHA256 and DELETION_CHALLENGE_HMAC_KEY', () => {
       expect(service.hashSecret('123456')).toBe(hmac('123456'));
       expect(configGet).toHaveBeenCalledWith('DELETION_CHALLENGE_HMAC_KEY');
+    });
+
+    it('depends on the key, so another key gives another hash', () => {
+      const withOurKey = service.hashSecret('123456');
+      configGet.mockReturnValue('e'.repeat(32));
+
+      expect(service.hashSecret('123456')).not.toBe(withOurKey);
     });
   });
 
@@ -121,6 +145,21 @@ describe('DeletionChallengeService', () => {
       expect(Object.values(saved)).not.toContain(secret);
       expect(challenge.id).toBe(challengeId);
     });
+
+    it('stores only the HMAC of a magic link secret too', async () => {
+      const { secret } = await service.create(
+        userId,
+        DeletionChallengeMethod.MAGIC_LINK,
+      );
+
+      const [[saved]] = repository.save.mock.calls as [
+        [Record<string, unknown>],
+      ];
+      expect(saved.method).toBe('magic_link');
+      expect(saved.secretHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(saved.secretHash).toBe(hmac(secret));
+      expect(JSON.stringify(saved)).not.toContain(secret);
+    });
   });
 
   describe('rotateSecret', () => {
@@ -146,6 +185,26 @@ describe('DeletionChallengeService', () => {
         attempts: 0,
       });
       expect(challenge.lastSentAt.getTime()).toBeGreaterThan(0);
+    });
+
+    it('kills the old OTP: the new hash differs and the old code no longer matches', async () => {
+      const old = challengeWith({
+        method: DeletionChallengeMethod.OTP,
+        // Not 6 digits, so the new OTP can never equal it by chance.
+        secretHash: hmac('old-code'),
+        lastSentAt: new Date(0),
+        attempts: 4,
+      });
+
+      const { challenge, secret } = await service.rotateSecret(old);
+
+      expect(secret).toMatch(/^\d{6}$/);
+      expect(challenge.secretHash).not.toBe(old.secretHash);
+      expect(service.secretMatches(challenge, secret)).toBe(true);
+      expect(service.secretMatches(challenge, 'old-code')).toBe(false);
+      // A rotated challenge is fresh again: TTL and pause restart.
+      expect(service.isExpired(challenge)).toBe(false);
+      expect(service.secondsUntilResend(challenge)).toBeGreaterThan(0);
     });
   });
 
@@ -213,6 +272,19 @@ describe('DeletionChallengeService', () => {
       expect(service.secretMatches(challenge, '123457')).toBe(false);
     });
 
+    it('secretMatches: compares the HMACs with timingSafeEqual', () => {
+      const challenge = challengeWith({ secretHash: hmac('123456') });
+      const compare = timingSafeEqual as unknown as jest.Mock;
+      compare.mockClear();
+
+      expect(service.secretMatches(challenge, '000000')).toBe(false);
+
+      expect(compare).toHaveBeenCalledTimes(1);
+      const [expected, actual] = compare.mock.calls[0] as [Buffer, Buffer];
+      expect(expected.toString('hex')).toBe(hmac('123456'));
+      expect(actual.toString('hex')).toBe(hmac('000000'));
+    });
+
     it('secretMatches: false for a stored hash of another length', () => {
       const challenge = challengeWith({ secretHash: 'abcd' });
       expect(service.secretMatches(challenge, '123456')).toBe(false);
@@ -225,7 +297,41 @@ describe('DeletionChallengeService', () => {
         new Date(lastSentAt.getTime() + seconds * 1000);
 
       expect(service.isExpired(challenge, at(599))).toBe(false);
+      expect(service.isExpired(challenge, at(599.999))).toBe(false);
       expect(service.isExpired(challenge, at(600))).toBe(true);
+      expect(service.isExpired(challenge, at(3600))).toBe(true);
+    });
+
+    it('isExpired: a challenge sent just now is valid (default clock)', () => {
+      expect(service.isExpired(challengeWith({ lastSentAt: new Date() }))).toBe(
+        false,
+      );
+    });
+
+    it('registerWrongOtp: four wrong codes keep it open, the fifth exhausts it', async () => {
+      let challenge = challengeWith({
+        attempts: 0,
+        consumedAt: null,
+        consumedReason: null,
+      });
+
+      for (let n = 1; n < DELETION_CHALLENGE_MAX_ATTEMPTS; n++) {
+        challenge = await service.registerWrongOtp(challenge);
+        expect(challenge).toMatchObject({
+          attempts: n,
+          consumedAt: null,
+          consumedReason: null,
+        });
+      }
+
+      challenge = await service.registerWrongOtp(challenge);
+      expect(challenge.attempts).toBe(DELETION_CHALLENGE_MAX_ATTEMPTS);
+      expect(challenge.consumedReason).toBe(
+        DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+      );
+      expect(repository.update).toHaveBeenCalledTimes(
+        DELETION_CHALLENGE_MAX_ATTEMPTS,
+      );
     });
 
     it('registerWrongOtp: counts, and the fifth consumes as attempts_exhausted', async () => {

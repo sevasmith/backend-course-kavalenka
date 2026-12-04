@@ -209,6 +209,21 @@ describe('DeletionFinalizationService', () => {
     expect(bumpVersionLocked).toHaveBeenCalledTimes(1);
   });
 
+  it('bumps the version under the lock, after deleting the roles and before the user update', async () => {
+    rolesDelete.mockImplementation(() => {
+      calls.push('deleteRoles');
+      return Promise.resolve({ affected: 2 });
+    });
+
+    await service.finalize(claimed);
+
+    expect(calls.indexOf('bumpVersion')).toBe(calls.indexOf('deleteRoles') + 1);
+    expect(calls.indexOf('bumpVersion')).toBeLessThan(
+      calls.indexOf('updateUser'),
+    );
+    expect(rolesDelete).toHaveBeenCalledWith({ userId: claimed.userId });
+  });
+
   it('is an idempotent success for a succeeded job and a deleted user', async () => {
     givenUser(UserStatus.DELETED);
     givenJob(DeletionJobStatus.SUCCEEDED);
@@ -216,6 +231,15 @@ describe('DeletionFinalizationService', () => {
     await expect(service.finalize(claimed)).resolves.toBeUndefined();
     noWrites();
     expect(record).not.toHaveBeenCalled();
+  });
+
+  it('is idempotent even when the lease moved on (another run finished it)', async () => {
+    givenUser(UserStatus.DELETED);
+    givenJob(DeletionJobStatus.SUCCEEDED, claimed.attempts + 1);
+
+    await expect(service.finalize(claimed)).resolves.toBeUndefined();
+    noWrites();
+    expect(bumpVersionLocked).not.toHaveBeenCalled();
   });
 
   it('audits user_deleted after the anonymization', async () => {
@@ -250,6 +274,34 @@ describe('DeletionFinalizationService', () => {
       expect(record).not.toHaveBeenCalledWith('user_deleted');
     },
   );
+
+  it.each([
+    DeletionJobStatus.QUEUED,
+    DeletionJobStatus.FAILED,
+    DeletionJobStatus.SUCCEEDED,
+  ])(
+    'refuses as retryable when the job is %s and the user still deleting',
+    async (status) => {
+      givenJob(status);
+
+      await expectRefusal(
+        'retryable_failure',
+        DeletionWorkerErrorCode.FINALIZATION_FAILED,
+      );
+      noWrites();
+      expect(record).not.toHaveBeenCalledWith('user_deleted');
+    },
+  );
+
+  it('is a retryable consistency violation when the job is missing', async () => {
+    jobFindOne.mockResolvedValue(null);
+
+    await expectRefusal(
+      'retryable_failure',
+      DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
+    );
+    noWrites();
+  });
 
   it('is a retryable consistency violation when the user is missing', async () => {
     usersFindOne.mockResolvedValue(null);

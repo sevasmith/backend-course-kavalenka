@@ -144,14 +144,14 @@ describe('RbacAuditLogger', () => {
         omitUserIdsFromLogs();
         fn();
       });
-    const decision = {
+    const check = {
       actorUserId: ID,
       permission: 'users',
       action: 'delete_any',
       operation: 'UsersController.deleteUser',
       requestId: 'req-9',
-      policyVersion: 4,
     };
+    const decision = { ...check, policyVersion: 4 };
 
     it('leaves out the actor and target ids of an admission, keeps the rest', () => {
       inMarkedRequest(() => audit.accessGranted({ ...decision, targetId: ID }));
@@ -165,10 +165,7 @@ describe('RbacAuditLogger', () => {
       inMarkedRequest(() => {
         audit.accessDenied(decision, ForbiddenCategory.OWNERSHIP_DENIED);
         // No policy version: the check could not run.
-        audit.accessUnavailable(
-          { ...decision, policyVersion: undefined },
-          UnavailableCategory.RBAC_SNAPSHOT,
-        );
+        audit.accessUnavailable(check, UnavailableCategory.RBAC_SNAPSHOT);
       });
 
       expect(warn).toHaveBeenCalledWith(

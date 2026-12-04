@@ -227,6 +227,25 @@ describe('DeletionAcceptanceService', () => {
     noWrites();
   });
 
+  it.each([
+    ['setting deleting', () => usersService.updateStatus],
+    ['deleting the roles', () => userRolesRepository.delete],
+    ['bumping the RBAC version', () => policyChange.bumpVersionLocked],
+  ])(
+    'a failure while %s is rethrown and the later steps do not run (the rollback itself: @Transactional, e2e 409 test)',
+    async (_step, failing) => {
+      const error = new Error('connection lost');
+      failing().mockRejectedValue(error);
+
+      await expect(service.accept(userId, jobId)).rejects.toBe(error);
+      // Nothing after the failed step runs; the challenges stay open.
+      expect(challengeService.consumeAllForUser).not.toHaveBeenCalled();
+      expect(
+        usersService.consumeChallengesOfInactiveUser,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
   it('returns the existing job without changes', async () => {
     const existing = { id: 'f'.repeat(32), userId, status: 'running' };
     jobsRepository.findOne.mockResolvedValue(existing);

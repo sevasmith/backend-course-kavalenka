@@ -17,13 +17,7 @@ import {
   StreamableFile,
   UnauthorizedException,
 } from '@nestjs/common';
-import {
-  ApiAcceptedResponse,
-  ApiBody,
-  ApiHeader,
-  ApiOkResponse,
-  ApiOperation,
-} from '@nestjs/swagger';
+import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import { ModuleRef } from '@nestjs/core';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
@@ -84,10 +78,15 @@ import { UpdateUserBody } from './update-user-body';
 import { UserPhotoService } from './user-photo.service';
 import { USER_ID_PATTERN } from './user-id';
 import {
+  ApiAdminDeleteUserDocs,
   ApiClearPhotoDocs,
+  ApiConfirmDeletionDocs,
   ApiConfirmEmailChangeDocs,
+  ApiDeletionStatusDocs,
   ApiReplacePhotoDocs,
+  ApiResendDeletionDocs,
   ApiResendEmailChangeDocs,
+  ApiStartDeletionDocs,
   ApiStartEmailChangeDocs,
   ApiUpdateUserDocs,
   ApiUserPhotoResponses,
@@ -491,7 +490,7 @@ export class UsersController {
       'picks the method) to your current address. A new request replaces ' +
       'the previous challenge.',
   })
-  @ApiAcceptedResponse({ type: DeletionChallengeAcceptedDto })
+  @ApiStartDeletionDocs()
   async startDeletionChallenge(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -522,8 +521,7 @@ export class UsersController {
       'Own id only, with `users@delete`. Same method, new secret: the old ' +
       'code or link stops working.',
   })
-  @ApiBody({ type: ResendDeletionChallengeDto })
-  @ApiAcceptedResponse({ type: DeletionChallengeAcceptedDto })
+  @ApiResendDeletionDocs()
   async resendDeletionChallenge(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -574,14 +572,7 @@ export class UsersController {
       '`Idempotency-Key`: it becomes the `jobId`. Retrying with the same ' +
       'key returns the same job, even after the session has ended.',
   })
-  @ApiHeader({
-    name: IDEMPOTENCY_KEY_HEADER,
-    required: true,
-    description: '32 lowercase hex characters from 16 random bytes.',
-    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
-  })
-  @ApiBody({ type: ConfirmDeletionDto })
-  @ApiAcceptedResponse({ type: DeletionAcceptedDto })
+  @ApiConfirmDeletionDocs()
   async confirmDeletion(
     @Param('userId') userId: string,
     @IdempotencyKey() jobId: string,
@@ -640,13 +631,7 @@ export class UsersController {
       'same key returns the same job; a `failed` job is queued again. ' +
       'Your own account is deleted only by email confirmation.',
   })
-  @ApiHeader({
-    name: IDEMPOTENCY_KEY_HEADER,
-    required: true,
-    description: '32 lowercase hex characters from 16 random bytes.',
-    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
-  })
-  @ApiAcceptedResponse({ type: DeletionAcceptedDto })
+  @ApiAdminDeleteUserDocs()
   async deleteUser(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
@@ -707,15 +692,7 @@ export class UsersController {
       "`Deletion-Receipt` header; no session is needed. Someone else's: " +
       'no header, a session with `users@delete` and `users@delete_any`.',
   })
-  @ApiHeader({
-    name: DELETION_RECEIPT_HEADER,
-    required: false,
-    description:
-      'Self only: the `jobId`, 32 lowercase hex characters. When sent, the ' +
-      'auth cookie is ignored.',
-    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
-  })
-  @ApiOkResponse({ type: DeletionStatusDto })
+  @ApiDeletionStatusDocs()
   async findDeletionStatus(
     @Param('userId') userId: string,
     @Req() request: FastifyRequest & AuthenticatedRequest,

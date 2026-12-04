@@ -74,12 +74,17 @@ describe('DeletionWorker', () => {
   });
 
   describe('claimJob', () => {
+    /** The SQL with every run of whitespace as one space, so the checks
+     * below do not depend on how the query is wrapped. */
+    const oneLine = (sql: string) => sql.replace(/\s+/g, ' ');
+
     it('claims a due queued or lease-expired running job with SKIP LOCKED', async () => {
       query.mockResolvedValue([[job], 1]);
 
       await expect(worker.claimJob()).resolves.toEqual(job);
 
-      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+      const [rawSql, params] = query.mock.calls[0] as [string, unknown[]];
+      const sql = oneLine(rawSql);
       expect(sql).toContain('FOR UPDATE SKIP LOCKED');
       expect(sql).toContain('next_attempt_at <= now()');
       expect(sql).toContain('lease_until < now()');
@@ -89,6 +94,53 @@ describe('DeletionWorker', () => {
         DeletionJobStatus.RUNNING,
         300,
       ]);
+    });
+
+    it('makes the job running with a lease from DELETION_WORKER_LEASE_SECONDS and attempts + 1', async () => {
+      const get = jest.fn().mockReturnValue(300);
+      worker = new DeletionWorker(
+        { query, update } as unknown as Repository<DeletionJob>,
+        registry,
+        { finalize } as unknown as DeletionFinalizationService,
+        { get } as unknown as ConfigService,
+        { record } as unknown as DeletionAuditLogger,
+      );
+      query.mockResolvedValue([[job], 1]);
+
+      await worker.claimJob();
+
+      expect(get).toHaveBeenCalledWith('DELETION_WORKER_LEASE_SECONDS');
+      const [rawSql, params] = query.mock.calls[0] as [string, unknown[]];
+      const sql = oneLine(rawSql);
+      const [setPart] = sql.split('WHERE');
+      expect(setPart).toContain('status = $2::deletion_job_status');
+      expect(setPart).toContain(
+        'lease_until = now() + make_interval(secs => $3)',
+      );
+      expect(setPart).toContain('attempts = attempts + 1');
+      expect(setPart).toContain('next_attempt_at = NULL');
+      expect(params[1]).toBe(DeletionJobStatus.RUNNING);
+      expect(params[2]).toBe(300);
+    });
+
+    it('claims a running job only when its lease has expired, one job at a time', async () => {
+      query.mockResolvedValue([[], 0]);
+
+      await worker.claimJob();
+
+      const sql = oneLine((query.mock.calls[0] as [string])[0]);
+      const where = sql.slice(sql.indexOf('SELECT id FROM deletion_jobs'));
+      // The only branch for `running` ($2) requires an expired lease, so a
+      // job with a live lease is never picked.
+      expect(where.match(/\$2::deletion_job_status/g)).toHaveLength(1);
+      expect(where).toMatch(
+        /status = \$2::deletion_job_status AND lease_until < now\(\)/,
+      );
+      // `queued` ($1) only once its pause is over.
+      expect(where).toMatch(
+        /status = \$1::deletion_job_status AND next_attempt_at <= now\(\)/,
+      );
+      expect(where).toContain('LIMIT 1');
     });
 
     it('audits job_claimed when runOnce claims a job', async () => {
@@ -174,6 +226,23 @@ describe('DeletionWorker', () => {
       });
     });
 
+    it('still retries a retryable failure on the fourth run', async () => {
+      addEraser('a', () =>
+        Promise.resolve({
+          outcome: 'retryable_failure',
+          code: ErasureFailureCode.STORAGE_UNAVAILABLE,
+        }),
+      );
+
+      await expect(
+        worker.processJob({ ...job, attempts: DELETION_MAX_RUNS - 1 }),
+      ).resolves.toBe('retry');
+
+      expect(updatedFields()).toMatchObject({
+        status: DeletionJobStatus.QUEUED,
+      });
+    });
+
     it('fails the job after a retryable failure on the fifth run', async () => {
       addEraser('a', () =>
         Promise.resolve({
@@ -213,6 +282,42 @@ describe('DeletionWorker', () => {
       });
     });
 
+    it('a permanent failure stops the run: no later eraser, no finalization, user left deleting', async () => {
+      addEraser('a', () =>
+        Promise.resolve({
+          outcome: 'permanent_failure',
+          code: ErasureFailureCode.STORAGE_UNAVAILABLE,
+        }),
+      );
+      const later = addEraser('b', () =>
+        Promise.resolve({ outcome: 'succeeded' }),
+      );
+
+      await expect(worker.processJob(job)).resolves.toBe('failed');
+
+      expect(later).not.toHaveBeenCalled();
+      // The finalization is the only place that changes the user, so the
+      // user stays `deleting`.
+      expect(finalize).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenCalledWith(
+        {
+          id: job.id,
+          status: DeletionJobStatus.RUNNING,
+          attempts: job.attempts,
+        },
+        {
+          status: DeletionJobStatus.FAILED,
+          leaseUntil: null,
+          nextAttemptAt: null,
+          lastErrorCode: ErasureFailureCode.STORAGE_UNAVAILABLE,
+        },
+      );
+      expect(record).toHaveBeenCalledWith('job_failed', {
+        code: ErasureFailureCode.STORAGE_UNAVAILABLE,
+      });
+    });
+
     it('treats a throwing eraser as a retryable failure', async () => {
       addEraser('a', () => Promise.reject(new Error('secret key in message')));
 
@@ -222,6 +327,23 @@ describe('DeletionWorker', () => {
         status: DeletionJobStatus.QUEUED,
         lastErrorCode: DeletionWorkerErrorCode.ERASER_THREW,
       });
+    });
+
+    it('a throwing eraser never leaks its message and fails the job on the fifth run', async () => {
+      addEraser('a', () => Promise.reject(new Error('secret key in message')));
+
+      await expect(
+        worker.processJob({ ...job, attempts: DELETION_MAX_RUNS }),
+      ).resolves.toBe('failed');
+
+      expect(finalize).not.toHaveBeenCalled();
+      expect(updatedFields()).toMatchObject({
+        status: DeletionJobStatus.FAILED,
+        lastErrorCode: DeletionWorkerErrorCode.ERASER_THREW,
+      });
+      expect(
+        JSON.stringify([update.mock.calls, record.mock.calls]),
+      ).not.toContain('secret key');
     });
 
     it('retries when the finalization throws', async () => {
@@ -247,6 +369,22 @@ describe('DeletionWorker', () => {
 
       expect(updatedFields()).toMatchObject({
         status: DeletionJobStatus.QUEUED,
+        lastErrorCode: DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
+      });
+    });
+
+    it('fails the job on a permanent finalization refusal', async () => {
+      finalize.mockRejectedValue(
+        new DeletionFinalizationError(
+          'permanent_failure',
+          DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
+        ),
+      );
+
+      await expect(worker.processJob(job)).resolves.toBe('failed');
+
+      expect(updatedFields()).toMatchObject({
+        status: DeletionJobStatus.FAILED,
         lastErrorCode: DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
       });
     });
@@ -288,6 +426,25 @@ describe('DeletionWorker', () => {
       query.mockRejectedValue(new Error('connection refused'));
 
       await expect(worker.tick()).resolves.toBeUndefined();
+    });
+
+    it('does not start a second run while one is still going', async () => {
+      let release!: (value: [ClaimedDeletionJob[], number]) => void;
+      query.mockReturnValue(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+
+      const first = worker.tick();
+      await worker.tick();
+      expect(query).toHaveBeenCalledTimes(1);
+
+      release([[], 0]);
+      await first;
+      query.mockResolvedValue([[], 0]);
+      await worker.tick();
+      expect(query).toHaveBeenCalledTimes(2);
     });
   });
 });

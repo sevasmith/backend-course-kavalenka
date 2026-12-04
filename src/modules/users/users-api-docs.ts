@@ -4,10 +4,12 @@ import {
   ApiBody,
   ApiConsumes,
   ApiExtraModels,
+  ApiHeader,
   ApiNoContentResponse,
   ApiOkResponse,
   ApiParam,
   ApiResponse,
+  ApiSecurity,
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
@@ -22,6 +24,13 @@ import {
 } from '@/core/http/openapi';
 import { MAX_UPLOAD_FILE_BYTES } from '@/core/http/multipart';
 import {
+  DeletionAcceptedDto,
+  DeletionChallengeAcceptedDto,
+  DeletionChallengeUnavailableErrorDto,
+  DeletionStatusDto,
+  ResendDeletionChallengeDto,
+} from './dto/deletion-challenge.dto';
+import {
   EmailChangeAcceptedDto,
   EmailChangeUnavailableErrorDto,
   ResendEmailChangeDto,
@@ -29,6 +38,8 @@ import {
 } from './dto/email-change.dto';
 import { UPDATE_USER_FIELDS, UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileResponse } from './dto/user-profile.dto';
+import { DELETION_RECEIPT_HEADER } from './deletion-status.service';
+import { IDEMPOTENCY_KEY_HEADER } from './idempotency-key';
 import { PHOTO_FIELD_NAME } from './photo-upload';
 import { USER_ID_PATTERN } from './user-id';
 
@@ -423,5 +434,315 @@ export const ApiConfirmEmailChangeDocs = () =>
       503,
       `${AUTHORIZATION_UNAVAILABLE_DESCRIPTION} Or \`service_unavailable\`: ` +
         'nothing was committed; the challenge is untouched, retry later.',
+    ),
+  );
+
+// ---------------------------------------------------------------------------
+// Deleting a user (1.6). The route-level 400, 401, 403, 429 and 503 replace
+// the controller's read texts. None of these routes uses the per-user read
+// or write limits: only their own limits and the global per-IP one.
+// ---------------------------------------------------------------------------
+
+const DELETE_PERMISSION_DENIED_DESCRIPTION =
+  '`permission_denied`: the user lacks `users@delete`. Returned before any ' +
+  'lookup, so it never reveals whether the user exists.';
+
+/** The 403 of a Self-only deletion route. */
+const SELF_DELETION_FORBIDDEN_DESCRIPTION =
+  `${DELETE_PERMISSION_DENIED_DESCRIPTION} Or \`ownership_denied\`: ` +
+  '`userId` is not your own id, whatever your rights (an admin deletes ' +
+  'someone else with `DELETE /users/{userId}`). Checked before any lookup.';
+
+/** 401 of the Self deletion routes: also when the user stopped being active. */
+const DELETION_SESSION_DESCRIPTION =
+  `${INVALID_SESSION_DESCRIPTION} Also returned when the user stopped ` +
+  'being `active` after the access check.';
+
+const DELETION_JOB_EXISTS_DESCRIPTION =
+  '`conflict`: you already have a deletion job; no email is sent. Race ' +
+  'only: a user with a job is `deleting`, so the access check answers 401 ' +
+  'first.';
+
+const IDEMPOTENCY_KEY_FORMAT_DESCRIPTION =
+  `\`bad_request\`: \`${IDEMPOTENCY_KEY_HEADER}\` is missing, repeated or not ` +
+  '32 lowercase hex characters. Checked right after `userId`, before the ' +
+  'session.';
+
+const KEY_CONFLICT_DESCRIPTION =
+  `\`conflict\`: the \`${IDEMPOTENCY_KEY_HEADER}\` is already the \`jobId\` of ` +
+  "another user's deletion";
+
+const LAST_RBAC_MANAGER_DESCRIPTION =
+  'the deletion would leave no `active` holder of `rbac@manage` (nothing ' +
+  'is changed)';
+
+const DELETION_UNAVAILABLE_DESCRIPTION =
+  `${AUTHORIZATION_UNAVAILABLE_DESCRIPTION} Or \`service_unavailable\`: ` +
+  'nothing was committed (the database is down), a module that stores ' +
+  'user data has no registered eraser, or the user is `deleting` / ' +
+  '`deleted` without a job (a consistency violation). Retry later with ' +
+  `the same \`${IDEMPOTENCY_KEY_HEADER}\`.`;
+
+/** The header both acceptance routes require; its value becomes the `jobId`. */
+const ApiIdempotencyKeyHeader = () =>
+  ApiHeader({
+    name: IDEMPOTENCY_KEY_HEADER,
+    required: true,
+    description:
+      '32 lowercase hex characters from 16 random bytes, made by the ' +
+      'client before the request. It becomes the `jobId`, so a lost 202 ' +
+      'does not lose the receipt. Retry with the same key.',
+    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+  });
+
+/** The answers both `deletion-challenge` and its `resend` share. */
+const ApiDeletionChallengeSendResponses = (
+  badRequest: string,
+  conflict: string,
+  rateLimit: string,
+) =>
+  applyDecorators(
+    ApiAcceptedResponse({
+      type: DeletionChallengeAcceptedDto,
+      description:
+        'The code or link is sent to your current address. No email, code ' +
+        'or token in the body.',
+    }),
+    ApiProtectedWrite({
+      permissionDenied: SELF_DELETION_FORBIDDEN_DESCRIPTION,
+    }),
+    ApiErrorResponse(401, DELETION_SESSION_DESCRIPTION),
+    ApiErrorResponse(400, badRequest),
+    ApiErrorResponse(409, conflict),
+    ApiRateLimitResponse(rateLimit),
+    ApiResponse({
+      status: 503,
+      type: DeletionChallengeUnavailableErrorDto,
+      description:
+        `${AUTHORIZATION_UNAVAILABLE_DESCRIPTION} Or \`service_unavailable\`: ` +
+        'nothing was committed (the database is down; no email is sent), or ' +
+        'the email could not be sent after the commit. In the second case ' +
+        'the challenge stays valid and the body adds `confirmationRequired`, ' +
+        '`method`, `challengeId` and `retryAfterSeconds`: resend after that ' +
+        'wait.',
+    }),
+  );
+
+const DELETION_EMAIL_RATE_LIMIT_DESCRIPTION =
+  'inside the 60-second pause after the last email (`retryAfterSeconds` ' +
+  'is the rest of it), or more than 5 deletion emails this hour for this ' +
+  'user, start and resend together (plus the global per-IP limit).';
+
+/** `POST /users/{userId}/deletion-challenge`: no body. */
+export const ApiStartDeletionDocs = () =>
+  ApiDeletionChallengeSendResponses(
+    `${BAD_USER_ID_DESCRIPTION} There is no body; a sent one is ignored.`,
+    DELETION_JOB_EXISTS_DESCRIPTION,
+    DELETION_EMAIL_RATE_LIMIT_DESCRIPTION,
+  );
+
+/** `POST /users/{userId}/deletion-challenge/resend`. */
+export const ApiResendDeletionDocs = () =>
+  applyDecorators(
+    ApiBody({ type: ResendDeletionChallengeDto }),
+    ApiDeletionChallengeSendResponses(
+      `${BAD_USER_ID_DESCRIPTION} Or \`bad_request\`: the body is not a JSON ` +
+        'object, repeats a key, has an unknown field or `challengeId` is ' +
+        'not a UUID; or the challenge is unknown, not yours, replaced, ' +
+        'confirmed or cancelled because you stopped being active.',
+      `${DELETION_JOB_EXISTS_DESCRIPTION} (The challenge was consumed as ` +
+        '`job_exists`.)',
+      `${DELETION_EMAIL_RATE_LIMIT_DESCRIPTION} Or the challenge is used up ` +
+        'by 5 wrong codes (`attempts_exhausted`), without ' +
+        '`retryAfterSeconds`: start a new deletion challenge.',
+    ),
+    ApiErrorResponse(415, JSON_ONLY_DESCRIPTION),
+  );
+
+/**
+ * `POST /users/{userId}/deletion-confirm`: the `Idempotency-Key` header and
+ * `{challengeId, code}` or `{token}`.
+ */
+export const ApiConfirmDeletionDocs = () =>
+  applyDecorators(
+    ApiIdempotencyKeyHeader(),
+    ApiBody({
+      description:
+        'Exactly one form: `{challengeId, code}` (OTP) or `{token}` (magic ' +
+        'link). Mixing them, or any other field, is a 400.',
+      schema: {
+        oneOf: [
+          {
+            title: 'OTP',
+            type: 'object',
+            required: ['challengeId', 'code'],
+            additionalProperties: false,
+            properties: {
+              challengeId: {
+                type: 'string',
+                format: 'uuid',
+                description: 'From the 202 of `deletion-challenge`.',
+              },
+              code: {
+                type: 'string',
+                pattern: '^\\d{6}$',
+                example: '123456',
+                description: 'The 6-digit code from the email.',
+              },
+            },
+          },
+          {
+            title: 'Magic link',
+            type: 'object',
+            required: ['token'],
+            additionalProperties: false,
+            properties: {
+              token: {
+                type: 'string',
+                minLength: 1,
+                maxLength: 128,
+                pattern: '^[A-Za-z0-9_.-]+$',
+                description:
+                  '`challengeId.secret` from the link fragment (after `#`).',
+              },
+            },
+          },
+        ],
+      },
+    }),
+    ApiAcceptedResponse({
+      type: DeletionAcceptedDto,
+      description:
+        'Deletion accepted: you are `deleting` at once and the access and ' +
+        'refresh cookies are expired. `jobId` is your `Idempotency-Key`. A ' +
+        'retry with the same key returns the same job with its current ' +
+        'status, without a session (that check runs before the cookie). ' +
+        'If you already had a job, that job is returned.',
+    }),
+    ApiProtectedWrite({
+      permissionDenied: SELF_DELETION_FORBIDDEN_DESCRIPTION,
+    }),
+    ApiErrorResponse(
+      401,
+      `${DELETION_SESSION_DESCRIPTION} The challenge is then consumed as ` +
+        '`user_inactive`. Not returned for a retry with a key that is ' +
+        'already your job: that one needs no session.',
+    ),
+    ApiErrorResponse(
+      400,
+      `${BAD_USER_ID_DESCRIPTION} Or ${IDEMPOTENCY_KEY_FORMAT_DESCRIPTION} ` +
+        'Or `bad_request`: a bad body; the challenge is unknown, not yours, ' +
+        'of the other method, expired (10 minutes from the last email), ' +
+        'replaced, confirmed or consumed as `user_inactive`; or the code or ' +
+        'link is wrong (the fifth wrong code too, which uses the challenge ' +
+        'up).',
+    ),
+    ApiErrorResponse(
+      409,
+      `${KEY_CONFLICT_DESCRIPTION}, or ${LAST_RBAC_MANAGER_DESCRIPTION}; the ` +
+        'challenge stays usable.',
+    ),
+    ApiErrorResponse(415, JSON_ONLY_DESCRIPTION),
+    ApiRateLimitResponse(
+      'the challenge is used up after 5 wrong codes (`attempts_exhausted`), ' +
+        'without `retryAfterSeconds`: start a new deletion challenge (plus ' +
+        'the global per-IP limit).',
+    ),
+    ApiErrorResponse(
+      503,
+      `${DELETION_UNAVAILABLE_DESCRIPTION} You stay \`active\` and the ` +
+        'challenge stays usable.',
+    ),
+  );
+
+/** `DELETE /users/{userId}`: the `Idempotency-Key` header, no body. */
+export const ApiAdminDeleteUserDocs = () =>
+  applyDecorators(
+    ApiIdempotencyKeyHeader(),
+    ApiAcceptedResponse({
+      type: DeletionAcceptedDto,
+      description:
+        'Deletion accepted: the target is `deleting` at once. If the target ' +
+        'already has a job, that job is returned (a `failed` one is queued ' +
+        'again). No email challenge is created.',
+    }),
+    ApiProtectedWrite({
+      permissionDenied:
+        `${DELETE_PERMISSION_DENIED_DESCRIPTION} Or ` +
+        '`self_confirmation_required`: `userId` is your own id; delete your ' +
+        'own account with `deletion-challenge` and `deletion-confirm`.',
+      ownership: true,
+    }),
+    ApiErrorResponse(
+      400,
+      `${BAD_USER_ID_DESCRIPTION} Or ${IDEMPOTENCY_KEY_FORMAT_DESCRIPTION}`,
+    ),
+    ApiErrorResponse(
+      404,
+      `${NOT_FOUND_AFTER_RIGHTS_DESCRIPTION} (both \`users@delete\` and ` +
+        '`users@delete_any`).',
+    ),
+    ApiErrorResponse(
+      409,
+      `${KEY_CONFLICT_DESCRIPTION}, or ${LAST_RBAC_MANAGER_DESCRIPTION}.`,
+    ),
+    ApiRateLimitResponse('too many requests from this IP.'),
+    ApiErrorResponse(503, DELETION_UNAVAILABLE_DESCRIPTION),
+  );
+
+/**
+ * `GET /users/{userId}/deletion-status`: two branches. With
+ * `Deletion-Receipt` the cookie is not read, so the security also lists
+ * the empty requirement `{}` (no auth).
+ */
+export const ApiDeletionStatusDocs = () =>
+  applyDecorators(
+    // Added to the controller's `access_token`: either one, or none.
+    ApiSecurity({}),
+    ApiHeader({
+      name: DELETION_RECEIPT_HEADER,
+      required: false,
+      description:
+        'Self branch: the `jobId` from the 202, 32 lowercase hex ' +
+        'characters. When it is sent, no session is needed and the ' +
+        '`access_token` cookie is not read, even if it is sent too. ' +
+        'Without it, the Admin branch runs.',
+      schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+    }),
+    ApiOkResponse({
+      type: DeletionStatusDto,
+      description:
+        'The state of the job. `finishedAt` is set only for `succeeded`. ' +
+        'Only reads: it never starts or retries a job.',
+    }),
+    ApiErrorResponse(400, BAD_USER_ID_DESCRIPTION),
+    ApiErrorResponse(
+      401,
+      `Admin branch only (no \`${DELETION_RECEIPT_HEADER}\`). ` +
+        INVALID_SESSION_DESCRIPTION,
+    ),
+    ApiErrorResponse(
+      403,
+      `Admin branch only. ${DELETE_PERMISSION_DENIED_DESCRIPTION} Or ` +
+        '`permission_denied`: `userId` is your own id (send the ' +
+        `\`${DELETION_RECEIPT_HEADER}\` instead). Or \`ownership_denied\`: ` +
+        'the user lacks `users@delete_any`. Checked before any lookup.',
+    ),
+    ApiErrorResponse(
+      404,
+      `\`not_found\`: Self branch: the \`${DELETION_RECEIPT_HEADER}\` is ` +
+        "malformed, unknown, or another user's job (one answer for all). " +
+        'Admin branch, after both rights: the user or their job does not ' +
+        'exist.',
+    ),
+    ApiRateLimitResponse(
+      'more than 60 requests a minute from this IP, both branches ' +
+        'together, checked before the receipt or job lookup (instead of ' +
+        'the global per-IP limit).',
+    ),
+    ApiErrorResponse(
+      503,
+      `\`service_unavailable\`: the database could not be read. Or, Admin ` +
+        `branch only, ${AUTHORIZATION_UNAVAILABLE_DESCRIPTION}`,
     ),
   );

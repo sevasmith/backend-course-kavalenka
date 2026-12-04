@@ -9,6 +9,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 
+import { ErrorCode } from '@/core/http/api-error';
 import {
   DELETION_CHALLENGE_RESEND_AFTER_SECONDS,
   DELETION_CHALLENGE_TTL_SECONDS,
@@ -48,6 +49,54 @@ export class DeletionChallengeAcceptedDto implements DeletionChallengeAccepted {
 
   @ApiProperty({ example: DELETION_CHALLENGE_RESEND_AFTER_SECONDS })
   resendAfterSeconds: number;
+}
+
+/**
+ * The 503 of `deletion-challenge` and `deletion-challenge/resend`, for the
+ * OpenAPI document only. If the email failed after the commit, the
+ * challenge is valid and the body adds its safe fields, so the client can
+ * resend after `retryAfterSeconds`. Otherwise only the shared fields.
+ */
+export class DeletionChallengeUnavailableErrorDto {
+  @ApiProperty({ example: 503 })
+  statusCode: number;
+
+  @ApiProperty({
+    enum: [ErrorCode.SERVICE_UNAVAILABLE, ErrorCode.AUTHORIZATION_UNAVAILABLE],
+    example: ErrorCode.SERVICE_UNAVAILABLE,
+  })
+  code: ErrorCode;
+
+  @ApiProperty({ example: 'Confirmation email could not be sent' })
+  message: string;
+
+  @ApiPropertyOptional({
+    enum: [true],
+    description: 'Only when the email failed after the commit.',
+  })
+  confirmationRequired?: true;
+
+  @ApiPropertyOptional({
+    enum: Object.values(DeletionChallengeMethod),
+    description: 'Only when the email failed after the commit.',
+  })
+  method?: DeletionChallengeMethod;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Only when the email failed after the commit: the challenge to ' +
+      'resend.',
+  })
+  challengeId?: string;
+
+  @ApiPropertyOptional({
+    example: DELETION_CHALLENGE_RESEND_AFTER_SECONDS,
+    description:
+      'Only when the email failed after the commit: seconds until ' +
+      '`deletion-challenge/resend` can pass.',
+  })
+  retryAfterSeconds?: number;
 }
 
 /**
