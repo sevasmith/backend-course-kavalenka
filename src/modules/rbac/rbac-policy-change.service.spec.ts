@@ -273,6 +273,18 @@ describe('RbacPolicyChangeService', () => {
     });
   });
 
+  describe('bumpVersionLocked', () => {
+    it('locks the state row and bumps the version by one', async () => {
+      await expect(service.bumpVersionLocked()).resolves.toBe(6);
+
+      expect(policyState.findOne).toHaveBeenCalledWith({
+        where: { id: 1 },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(policyState.update).toHaveBeenCalledWith(1, { version: 6 });
+    });
+  });
+
   describe('assertOtherActiveRbacManager', () => {
     const OTHER_ADMIN = { userId: 'carol', roleId: 'role-admin' };
 

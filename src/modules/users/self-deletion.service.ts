@@ -14,6 +14,8 @@ import { Transactional } from 'typeorm-transactional';
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { MailService } from '@/core/mail/mail.service';
+import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import {
@@ -29,20 +31,28 @@ import {
   INVALID_DELETION_CHALLENGE_MESSAGE,
 } from './deletion-challenge.types';
 import { DeletionJob } from './deletion-job.entity';
+import {
+  DELETION_CONSISTENCY_MESSAGE,
+  DELETION_KEY_CONFLICT_MESSAGE,
+} from './deletion-job.types';
+import type { ConfirmDeletionDto } from './dto/deletion-challenge.dto';
 import { User } from './user.entity';
 import { UserStatus } from './user.types';
 import { UsersService } from './users.service';
 
 /**
- * Self account deletion (1.6 §1.3.1): start a deletion challenge and resend
- * it. Confirm comes in a later step.
+ * Self account deletion (1.6 §1.3.1, §1.3.2): start a deletion challenge,
+ * resend it, confirm it.
  *
  * Every write runs in one transaction that locks the user, then the
  * challenge, then the deletion job: the common order of all user /
- * challenge / job transactions, so two of them never deadlock. The email
- * goes out only after the commit, to the user's current address.
+ * challenge / job transactions, so two of them never deadlock. Confirm
+ * takes the shared RBAC lock (policy state) before all of them, like every
+ * acceptance. The email goes out only after the commit, to the user's
+ * current address.
  *
- * The route checks the session, `users@delete` and Self before calling this.
+ * The route checks the session, `users@delete` and Self before calling
+ * `initiate`, `resend` and `confirm`; `findRepeat` runs before those checks.
  */
 @Injectable()
 export class SelfDeletionService {
@@ -51,6 +61,8 @@ export class SelfDeletionService {
     private readonly usersService: UsersService,
     private readonly challengeService: DeletionChallengeService,
     private readonly mailService: MailService,
+    private readonly policyChange: RbacPolicyChangeService,
+    private readonly acceptance: DeletionAcceptanceService,
     @InjectRepository(DeletionJob)
     private readonly jobsRepository: Repository<DeletionJob>,
   ) {}
@@ -77,6 +89,205 @@ export class SelfDeletionService {
       this.rotateChallenge(userId, challengeId),
     );
     return this.sendAndAccept(rotated);
+  }
+
+  /**
+   * The idempotent repeat (1.6 §1.3.2, step 2), before any session or
+   * permission check: a client whose 202 was lost retries with the same key
+   * after its session has already stopped working (the user is `deleting`).
+   *
+   * - no job with this key → null: the caller goes on with the full chain;
+   * - the key's job is this `userId`'s → that job (its current status), and
+   *   nothing is created, retried or rechecked;
+   * - the key's job is another user's → 409.
+   *
+   * The key is 128 random bits known only to the client that made it, so it
+   * works like the `Deletion-Receipt`: it reveals only that job's status.
+   * A database error → 503.
+   */
+  async findRepeat(userId: string, jobId: string): Promise<DeletionJob | null> {
+    const job = await this.commitOr503(() =>
+      this.jobsRepository.findOne({ where: { id: jobId } }),
+    );
+    if (job && job.userId !== userId) {
+      throw new ConflictException(
+        apiError(ErrorCode.CONFLICT, DELETION_KEY_CONFLICT_MESSAGE),
+      );
+    }
+    return job;
+  }
+
+  /**
+   * `POST /users/{userId}/deletion-confirm` (1.6 §1.3.2, steps 4-11) with
+   * `jobId` = the validated `Idempotency-Key`. Returns the accepted job: a
+   * new `queued` one, or the user's existing job (`job_exists`).
+   *
+   * The checks and writes run in `applyConfirmation` (one transaction),
+   * which returns an outcome instead of throwing: a wrong OTP and
+   * `user_inactive` must be **committed** even though the client gets an
+   * error, and a throw inside the transaction would roll them back. The
+   * acceptance's own refusals (409) do throw: nothing was written yet, so
+   * the rollback keeps the challenge usable.
+   *
+   * If nothing was committed (e.g. the database is down), the user stays
+   * `active`, there is no job, the challenge can be confirmed again: 503.
+   */
+  async confirm(
+    userId: string,
+    jobId: string,
+    dto: ConfirmDeletionDto,
+  ): Promise<DeletionJob> {
+    const target = this.parseConfirmation(dto);
+    if (!target) {
+      throw invalidChallengeError();
+    }
+
+    const outcome = await this.commitOr503(() =>
+      this.applyConfirmation(userId, jobId, target),
+    );
+    if (outcome.accepted) {
+      return outcome.job;
+    }
+
+    switch (outcome.reason) {
+      case 'consumed':
+        throw consumedChallengeError(outcome.consumedReason ?? null);
+      case 'attempts_exhausted':
+        // The fifth wrong code itself is a 400; only the next request is 429.
+        throw new BadRequestException(
+          apiError(ErrorCode.BAD_REQUEST, DELETION_ATTEMPTS_EXHAUSTED_MESSAGE),
+        );
+      case 'user_inactive':
+        throw sessionNoLongerValidError();
+      default:
+        throw invalidChallengeError();
+    }
+  }
+
+  /**
+   * One transaction, in the order of 1.6 §1.3.2:
+   * 4. The shared RBAC lock, then the user, then the challenge by id **and**
+   *    owner (another user's challenge looks like a missing one).
+   * 5. Missing, or sent with the other method's body → 400; consumed → by
+   *    its reason, except `job_exists` → the user's job (202); expired
+   *    (`last_sent_at + 10 min`) → 400, the counter is not touched.
+   * 6. User no longer `active` → consume as `user_inactive`, 401.
+   * 7. The secret, in constant time. A wrong OTP is counted (the fifth
+   *    consumes the challenge); a wrong link is not (32 random bytes can't
+   *    be guessed).
+   * 8-11. The shared acceptance step (it locks the job after the user). The
+   *    user already had a job → consume as `job_exists`, return that job;
+   *    otherwise consume as `confirmed` and return the new job.
+   */
+  @Transactional()
+  private async applyConfirmation(
+    userId: string,
+    jobId: string,
+    target: ConfirmationTarget,
+  ): Promise<ConfirmOutcome> {
+    await this.policyChange.lockPolicy();
+    const user = await this.usersService.findByIdForUpdate(userId);
+    const challenge = await this.challengeService.findByIdForUpdate(
+      target.challengeId,
+      userId,
+    );
+
+    // Step 2 again, now under the locks: a concurrent request with the same
+    // key may have committed after our `findRepeat` (a double-click or a
+    // client retry). Its challenge is now `confirmed`, so without this check
+    // the repeat would get 400 instead of its job. Locked third (user →
+    // challenge → job), like the rest of the order.
+    const ownJob = await this.findJobForUpdate(userId);
+    if (ownJob?.id === jobId) {
+      return { accepted: true, job: ownJob };
+    }
+
+    if (!challenge) {
+      return { accepted: false, reason: 'not_found' };
+    }
+    if (challenge.method !== target.method) {
+      return { accepted: false, reason: 'wrong_method' };
+    }
+    if (challenge.consumedAt !== null) {
+      if (
+        challenge.consumedReason === DeletionChallengeConsumedReason.JOB_EXISTS
+      ) {
+        return { accepted: true, job: await this.findExistingJob(userId) };
+      }
+      return {
+        accepted: false,
+        reason: 'consumed',
+        consumedReason: challenge.consumedReason,
+      };
+    }
+    if (this.challengeService.isExpired(challenge)) {
+      return { accepted: false, reason: 'expired' };
+    }
+
+    if (user?.status !== UserStatus.ACTIVE) {
+      await this.challengeService.consume(
+        challenge,
+        DeletionChallengeConsumedReason.USER_INACTIVE,
+      );
+      return { accepted: false, reason: 'user_inactive' };
+    }
+
+    if (!this.challengeService.secretMatches(challenge, target.secret)) {
+      if (challenge.method !== DeletionChallengeMethod.OTP) {
+        return { accepted: false, reason: 'wrong_secret' };
+      }
+      const counted = await this.challengeService.registerWrongOtp(challenge);
+      return {
+        accepted: false,
+        reason:
+          counted.consumedAt !== null ? 'attempts_exhausted' : 'wrong_secret',
+      };
+    }
+
+    // Throws 409 (last `rbac@manage` holder, key of another user's job) or
+    // a database error before any write: all rolled back.
+    const { job, created } = await this.acceptance.accept(userId, jobId);
+    await this.challengeService.consume(
+      challenge,
+      created
+        ? DeletionChallengeConsumedReason.CONFIRMED
+        : DeletionChallengeConsumedReason.JOB_EXISTS,
+    );
+    return { accepted: true, job };
+  }
+
+  /**
+   * The job a `job_exists` challenge points to. Jobs are never deleted, so
+   * a missing one is a consistency violation: 503, not repaired here.
+   */
+  private async findExistingJob(userId: string): Promise<DeletionJob> {
+    const job = await this.findJobForUpdate(userId);
+    if (!job) {
+      throw new ServiceUnavailableException(
+        apiError(ErrorCode.SERVICE_UNAVAILABLE, DELETION_CONSISTENCY_MESSAGE),
+      );
+    }
+    return job;
+  }
+
+  /**
+   * Which challenge, secret and method the body is for. Null for a token
+   * that is not `challengeId.secret`: a 400 without a database query.
+   */
+  private parseConfirmation(
+    dto: ConfirmDeletionDto,
+  ): ConfirmationTarget | null {
+    if (dto.token !== undefined) {
+      const parsed = this.challengeService.parseMagicLinkToken(dto.token);
+      return (
+        parsed && { ...parsed, method: DeletionChallengeMethod.MAGIC_LINK }
+      );
+    }
+    return {
+      challengeId: dto.challengeId!,
+      secret: dto.code!,
+      method: DeletionChallengeMethod.OTP,
+    };
   }
 
   /**
@@ -303,6 +514,29 @@ function sessionNoLongerValidError(): UnauthorizedException {
     apiError(ErrorCode.INVALID_SESSION, 'Session is no longer valid'),
   );
 }
+
+interface ConfirmationTarget {
+  challengeId: string;
+  secret: string;
+  /** Which body form was sent: `code` → OTP, `token` → magic link. */
+  method: DeletionChallengeMethod;
+}
+
+/** What `applyConfirmation` decided; turned into a response after commit. */
+type ConfirmOutcome =
+  | { accepted: true; job: DeletionJob }
+  | {
+      accepted: false;
+      reason:
+        | 'not_found'
+        | 'wrong_method'
+        | 'consumed'
+        | 'expired'
+        | 'user_inactive'
+        | 'wrong_secret'
+        | 'attempts_exhausted';
+      consumedReason?: DeletionChallengeConsumedReason | null;
+    };
 
 /**
  * What the transaction hands to the send step: the challenge, its plain

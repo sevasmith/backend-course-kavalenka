@@ -19,9 +19,11 @@ import {
 import {
   ApiAcceptedResponse,
   ApiBody,
+  ApiHeader,
   ApiOkResponse,
   ApiOperation,
 } from '@nestjs/swagger';
+import { ModuleRef } from '@nestjs/core';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -30,8 +32,17 @@ import { ParamFormat } from '@/core/http/param-format.guard';
 import { StrictBody } from '@/core/http/strict-json-body';
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
+import { clearAuthCookies } from '@/modules/auth/auth-cookies';
+import type { AuthCookieSameSite } from '@/core/config/config.types';
+import { AccessCheckGuard } from '@/modules/auth/access-check.guard';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
-import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
+import {
+  ActorUserId,
+  ReceiptHeader,
+  RequirePermission,
+} from '@/modules/rbac/rbac.decorators';
+import type { AuthenticatedRequest } from '@/modules/rbac/rbac.guard';
+import { RbacGuard } from '@/modules/rbac/rbac.guard';
 import {
   hasServablePhoto,
   toUserProfileResponse,
@@ -45,10 +56,14 @@ import {
   StartEmailChangeDto,
 } from './dto/email-change.dto';
 import {
+  ConfirmDeletionDto,
+  DeletionAcceptedDto,
   DeletionChallengeAcceptedDto,
   ResendDeletionChallengeDto,
+  toDeletionAccepted,
 } from './dto/deletion-challenge.dto';
 import { EmailChangeService } from './email-change.service';
+import { IDEMPOTENCY_KEY_HEADER, IdempotencyKey } from './idempotency-key';
 import { readPhotoUpload } from './photo-upload';
 import { SelfDeletionService } from './self-deletion.service';
 import { UpdateUserBody } from './update-user-body';
@@ -99,6 +114,7 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
 export class UsersController {
   private readonly logger = new Logger(UsersController.name);
   private readonly publicApiBaseUrl: string;
+  private readonly cookieSameSite: AuthCookieSameSite;
 
   constructor(
     private readonly usersService: UsersService,
@@ -107,9 +123,12 @@ export class UsersController {
     private readonly emailChangeService: EmailChangeService,
     private readonly userPhotoService: UserPhotoService,
     private readonly selfDeletionService: SelfDeletionService,
+    private readonly rbacGuard: RbacGuard,
+    private readonly moduleRef: ModuleRef,
     configService: ConfigService,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
+    this.cookieSameSite = configService.get('AUTH_COOKIE_SAME_SITE');
   }
 
   @Get(':userId')
@@ -495,6 +514,105 @@ export class UsersController {
       'UsersController.resendDeletionChallenge',
     );
     return this.selfDeletionService.resend(userId, dto.challengeId);
+  }
+
+  /**
+   * Confirming a Self account deletion (1.6 §1.3.2). The order is the
+   * point of this route:
+   * 1. `userId` format (400, `ParamFormatGuard`), then `Idempotency-Key`
+   *    (exactly 32 lowercase hex, 400) and the body: JSON only (415),
+   *    exactly one of `{challengeId, code}` or `{token}` (400). CSRF is a
+   *    global guard and runs before all of this.
+   * 2. The idempotent repeat, **before the session**: the key's job is this
+   *    user's → 202 with its current status; another user's → 409. After
+   *    acceptance the user is `deleting` and the session no longer works,
+   *    so a client whose 202 was lost could never get it again otherwise.
+   * 3. Only now the protected chain, run here, not by the guards:
+   *    `@ReceiptHeader('Idempotency-Key')` makes the global access and RBAC
+   *    guards step aside when the header is present (the handler "checks
+   *    the receipt"). Without the header they run as usual, and step 1
+   *    then answers 400. Access + `active` (401), `users@delete` (403
+   *    `permission_denied`), Self (403 `ownership_denied`).
+   * 4. The service: challenge checks (400 / 401 / 429), the acceptance
+   *    (409 last `rbac@manage` holder or key race), 503 if not committed.
+   * 5. 202 with `jobId`, `status`, `statusUrl`, and expired access and
+   *    refresh cookies: the session ends with the account.
+   */
+  @Post(':userId/deletion-confirm')
+  @ReceiptHeader(IDEMPOTENCY_KEY_HEADER)
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Confirm deleting your own account',
+    description:
+      'Own id only, with `users@delete`. Send `{challengeId, code}` (OTP) ' +
+      'or `{token}` (magic link), never both, and a new random ' +
+      '`Idempotency-Key`: it becomes the `jobId`. Retrying with the same ' +
+      'key returns the same job, even after the session has ended.',
+  })
+  @ApiHeader({
+    name: IDEMPOTENCY_KEY_HEADER,
+    required: true,
+    description: '32 lowercase hex characters from 16 random bytes.',
+    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+  })
+  @ApiBody({ type: ConfirmDeletionDto })
+  @ApiAcceptedResponse({ type: DeletionAcceptedDto })
+  async confirmDeletion(
+    @Param('userId') userId: string,
+    @IdempotencyKey() jobId: string,
+    @StrictBody(ConfirmDeletionDto) dto: ConfirmDeletionDto,
+    @Req() request: FastifyRequest & AuthenticatedRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<DeletionAcceptedDto> {
+    const operation = 'UsersController.confirmDeletion';
+
+    const repeat = await this.selfDeletionService.findRepeat(userId, jobId);
+    if (repeat) {
+      // The same answer as the first time, cookies included: the session
+      // of a `deleting` user is dead anyway.
+      clearAuthCookies(reply, this.cookieSameSite);
+      return toDeletionAccepted(userId, repeat);
+    }
+
+    const actorUserId = await this.runProtectedChain(
+      request,
+      'users',
+      'delete',
+      operation,
+    );
+    this.assertSelf(actorUserId, userId, operation);
+
+    const job = await this.selfDeletionService.confirm(userId, jobId, dto);
+    clearAuthCookies(reply, this.cookieSameSite);
+    return toDeletionAccepted(userId, job);
+  }
+
+  /**
+   * The checks the global `AccessCheckGuard` and `RbacGuard` make, for a
+   * route where they stepped aside because of a receipt header: the same
+   * code, so the same 401 / 403 / 503 and the same logs.
+   *
+   * `AccessCheckGuard` lives in `AuthModule`, which imports this module, so
+   * it can't be injected here without a module cycle; `ModuleRef` finds the
+   * one instance the app already has.
+   */
+  private async runProtectedChain(
+    request: FastifyRequest & AuthenticatedRequest,
+    permission: string,
+    action: string,
+    operation: string,
+  ): Promise<string> {
+    const accessCheck = this.moduleRef.get(AccessCheckGuard, {
+      strict: false,
+    });
+    const actorUserId = await accessCheck.authenticate(request);
+    await this.rbacGuard.assertPermission(
+      request,
+      { permission, action },
+      operation,
+    );
+    return actorUserId;
   }
 
   /**

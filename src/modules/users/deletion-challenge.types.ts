@@ -36,6 +36,9 @@ export type DeletionChallengeConsumedReason =
 /** Both methods live 10 minutes, counted from `last_sent_at`. */
 export const DELETION_CHALLENGE_TTL_SECONDS = 600;
 
+/** The fifth wrong OTP consumes the challenge as `attempts_exhausted`. */
+export const DELETION_CHALLENGE_MAX_ATTEMPTS = 5;
+
 /**
  * A new email (by a new request or a resend) only 60 seconds after
  * `last_sent_at`.
@@ -76,4 +79,10 @@ export interface DeletionChallengeAccepted {
   challengeId: string;
   expiresInSeconds: number;
   resendAfterSeconds: number;
+}
+
+/** The two parts of a magic link token `challengeId.secret`. */
+export interface DeletionMagicLinkToken {
+  challengeId: string;
+  secret: string;
 }

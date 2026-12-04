@@ -24,7 +24,16 @@ import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import type { StorageAdapter } from '@/core/storage/storage.types';
-import { ResendDeletionChallengeDto } from './dto/deletion-challenge.dto';
+import {
+  ConfirmDeletionDto,
+  ResendDeletionChallengeDto,
+} from './dto/deletion-challenge.dto';
+import { IdempotencyKey } from './idempotency-key';
+import type { ModuleRef } from '@nestjs/core';
+import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
+import type { ExecutionContext } from '@nestjs/common';
+import { RECEIPT_HEADER_KEY } from '@/modules/rbac/rbac.decorators';
+import type { RbacGuard } from '@/modules/rbac/rbac.guard';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileSource } from './dto/user-profile.dto';
 import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
@@ -63,6 +72,10 @@ describe('UsersController', () => {
   let clearPhoto: jest.Mock;
   let initiateDeletion: jest.Mock;
   let resendDeletion: jest.Mock;
+  let findRepeat: jest.Mock;
+  let confirmDeletion: jest.Mock;
+  let authenticate: jest.Mock;
+  let assertPermission: jest.Mock;
   let controller: UsersController;
 
   const profile: UserProfileSource = {
@@ -97,6 +110,14 @@ describe('UsersController', () => {
     clearPhoto = jest.fn().mockResolvedValue(undefined);
     initiateDeletion = jest.fn().mockResolvedValue(accepted);
     resendDeletion = jest.fn().mockResolvedValue(accepted);
+    findRepeat = jest.fn().mockResolvedValue(null);
+    confirmDeletion = jest.fn();
+    authenticate = jest.fn();
+    assertPermission = jest.fn().mockResolvedValue(undefined);
+    const config: Record<string, string> = {
+      PUBLIC_API_BASE_URL: BASE_URL,
+      AUTH_COOKIE_SAME_SITE: 'strict',
+    };
     controller = new UsersController(
       {
         findProfileById,
@@ -114,8 +135,12 @@ describe('UsersController', () => {
       {
         initiate: initiateDeletion,
         resend: resendDeletion,
+        findRepeat,
+        confirm: confirmDeletion,
       } as unknown as SelfDeletionService,
-      { get: () => BASE_URL } as unknown as ConfigService,
+      { assertPermission } as unknown as RbacGuard,
+      { get: () => ({ authenticate }) } as unknown as ModuleRef,
+      { get: (key: string) => config[key] } as unknown as ConfigService,
     );
   });
 
@@ -717,6 +742,231 @@ describe('UsersController', () => {
         { challengeId: accepted.challengeId, method: 'otp' },
       ],
       ['a JSON array', [accepted.challengeId]],
+    ])('rejects %s with 400', async (_name, body) => {
+      await expect(validate(body)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('confirmDeletion', () => {
+    const KEY = '0123456789abcdef0123456789abcdef';
+    const dto = { challengeId: accepted.challengeId, code: '123456' };
+    const queuedJob = { id: KEY, userId: BOB, status: 'queued' };
+    let order: string[];
+    let reply: { clearCookie: jest.Mock };
+    const request = {} as FastifyRequest;
+
+    const call = () =>
+      controller.confirmDeletion(
+        BOB,
+        KEY,
+        dto,
+        request,
+        reply as unknown as FastifyReply,
+      );
+
+    beforeEach(() => {
+      order = [];
+      reply = { clearCookie: jest.fn() };
+      findRepeat.mockImplementation(() => {
+        order.push('repeat');
+        return Promise.resolve(null);
+      });
+      authenticate.mockImplementation(() => {
+        order.push('access');
+        return Promise.resolve(BOB);
+      });
+      assertPermission.mockImplementation(() => {
+        order.push('rbac');
+        return Promise.resolve();
+      });
+      confirmDeletion.mockImplementation(() => {
+        order.push('confirm');
+        return Promise.resolve(queuedJob);
+      });
+    });
+
+    /** Both auth cookies are cleared with `Max-Age=0` on their own paths. */
+    const expectCookiesExpired = () => {
+      expect(reply.clearCookie).toHaveBeenCalledWith(
+        'access_token',
+        expect.objectContaining({ path: '/', httpOnly: true }),
+      );
+      expect(reply.clearCookie).toHaveBeenCalledWith(
+        'refresh_token',
+        expect.objectContaining({ path: '/auth/refresh', httpOnly: true }),
+      );
+    };
+
+    it('declares Idempotency-Key as its receipt, users@delete, and 202', () => {
+      const handler = Reflect.get(
+        UsersController.prototype,
+        'confirmDeletion',
+      ) as object;
+
+      expect(Reflect.getMetadata(RECEIPT_HEADER_KEY, handler)).toBe(
+        'Idempotency-Key',
+      );
+      expect(Reflect.getMetadata(REQUIRED_PERMISSION_KEY, handler)).toEqual({
+        permission: 'users',
+        action: 'delete',
+      });
+      expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(202);
+    });
+
+    it('first acceptance: repeat check, then access, users@delete, service; 202 and expired cookies', async () => {
+      await expect(call()).resolves.toEqual({
+        jobId: KEY,
+        status: 'queued',
+        statusUrl: `/users/${BOB}/deletion-status`,
+      });
+
+      expect(order).toEqual(['repeat', 'access', 'rbac', 'confirm']);
+      expect(findRepeat).toHaveBeenCalledWith(BOB, KEY);
+      expect(assertPermission).toHaveBeenCalledWith(
+        request,
+        { permission: 'users', action: 'delete' },
+        'UsersController.confirmDeletion',
+      );
+      expect(confirmDeletion).toHaveBeenCalledWith(BOB, KEY, dto);
+      expectCookiesExpired();
+    });
+
+    it('idempotent repeat: 202 with the current status, no session check, no service call', async () => {
+      findRepeat.mockResolvedValue({ ...queuedJob, status: 'running' });
+
+      await expect(call()).resolves.toEqual({
+        jobId: KEY,
+        status: 'running',
+        statusUrl: `/users/${BOB}/deletion-status`,
+      });
+      expect(authenticate).not.toHaveBeenCalled();
+      expect(assertPermission).not.toHaveBeenCalled();
+      expect(confirmDeletion).not.toHaveBeenCalled();
+      expectCookiesExpired();
+    });
+
+    it("key of another user's job: 409 before the session check", async () => {
+      const conflict = new ConflictException(
+        apiError(ErrorCode.CONFLICT, 'Idempotency-Key is already used'),
+      );
+      findRepeat.mockRejectedValue(conflict);
+
+      await expect(call()).rejects.toBe(conflict);
+      expect(authenticate).not.toHaveBeenCalled();
+      expect(reply.clearCookie).not.toHaveBeenCalled();
+    });
+
+    it('no valid session: the 401 of the access check, no service call', async () => {
+      const unauthorized = new HttpException(
+        apiError(ErrorCode.INVALID_SESSION, 'Invalid session'),
+        HttpStatus.UNAUTHORIZED,
+      );
+      authenticate.mockRejectedValue(unauthorized);
+
+      await expect(call()).rejects.toBe(unauthorized);
+      expect(assertPermission).not.toHaveBeenCalled();
+      expect(confirmDeletion).not.toHaveBeenCalled();
+      expect(reply.clearCookie).not.toHaveBeenCalled();
+    });
+
+    it('without users@delete: 403, no service call', async () => {
+      assertPermission.mockRejectedValue(new ForbiddenException());
+
+      await expect(call()).rejects.toBeInstanceOf(ForbiddenException);
+      expect(confirmDeletion).not.toHaveBeenCalled();
+    });
+
+    it("someone else's id: 403 ownership_denied before the service", async () => {
+      authenticate.mockResolvedValue(ALICE);
+
+      await expect(call()).rejects.toMatchObject({
+        status: 403,
+        response: { code: ErrorCode.OWNERSHIP_DENIED },
+      });
+      expect(confirmDeletion).not.toHaveBeenCalled();
+      expect(assertOwnerOrAny).not.toHaveBeenCalled();
+    });
+
+    it('a service error passes through and no cookies are sent', async () => {
+      const error = new ServiceUnavailableException();
+      confirmDeletion.mockRejectedValue(error);
+
+      await expect(call()).rejects.toBe(error);
+      expect(reply.clearCookie).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Idempotency-Key header', () => {
+    /** Runs the param decorator's factory against a fake request. */
+    const readKey = (headers: Record<string, unknown>): unknown => {
+      class Probe {
+        handler(@IdempotencyKey() key: string): string {
+          return key;
+        }
+      }
+      const args = Reflect.getMetadata(
+        ROUTE_ARGS_METADATA,
+        Probe,
+        'handler',
+      ) as Record<string, { factory: (d: unknown, c: unknown) => unknown }>;
+      const { factory } = Object.values(args)[0];
+      const context = {
+        switchToHttp: () => ({ getRequest: () => ({ headers }) }),
+      } as unknown as ExecutionContext;
+      return factory(undefined, context);
+    };
+
+    it('accepts exactly 32 lowercase hex characters', () => {
+      const key = '0123456789abcdef0123456789abcdef';
+      expect(readKey({ 'idempotency-key': key })).toBe(key);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+      ['uppercase', '0123456789ABCDEF0123456789ABCDEF'],
+      ['31 characters', '0123456789abcdef0123456789abcde'],
+      ['33 characters', '0123456789abcdef0123456789abcdef0'],
+      ['not hex', '0123456789abcdef0123456789abcdeg'],
+      [
+        'repeated (joined by Fastify)',
+        '0123456789abcdef0123456789abcdef, 0123456789abcdef0123456789abcdef',
+      ],
+    ])('rejects a %s key with 400', (_name, value) => {
+      expect(() => readKey({ 'idempotency-key': value })).toThrow(
+        BadRequestException,
+      );
+    });
+  });
+
+  describe('confirmDeletion body', () => {
+    const pipe = new StrictValidationPipe(ConfirmDeletionDto);
+    const validate = (body: unknown) => pipe.transform(body, { type: 'body' });
+    const token = `${accepted.challengeId}.${'a'.repeat(43)}`;
+
+    it.each([
+      ['the OTP form', { challengeId: accepted.challengeId, code: '012345' }],
+      ['the magic link form', { token }],
+    ])('accepts %s', async (_name, body) => {
+      await expect(validate(body)).resolves.toEqual(body);
+    });
+
+    it.each([
+      ['an empty body', {}],
+      [
+        'both forms',
+        { challengeId: accepted.challengeId, code: '012345', token },
+      ],
+      ['token with code', { code: '012345', token }],
+      ['challengeId without code', { challengeId: accepted.challengeId }],
+      ['code without challengeId', { code: '012345' }],
+      ['a 5-digit code', { challengeId: accepted.challengeId, code: '12345' }],
+      ['a numeric code', { challengeId: accepted.challengeId, code: 123456 }],
+      ['a non-UUID challengeId', { challengeId: 'abc', code: '123456' }],
+      ['an empty token', { token: '' }],
+      ['a token with bad characters', { token: 'a b' }],
+      ['an unknown field', { token, method: 'otp' }],
+      ['a JSON array', [token]],
     ])('rejects %s with 400', async (_name, body) => {
       await expect(validate(body)).rejects.toBeInstanceOf(BadRequestException);
     });

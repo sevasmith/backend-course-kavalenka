@@ -15,7 +15,11 @@ import {
   formatRefusal,
   UnavailableCategory,
 } from '@/core/logging/refusal-log';
-import { getRouteAccess, resolveRequestAccess } from './rbac.decorators';
+import {
+  getRouteAccess,
+  RequiredPermission,
+  resolveRequestAccess,
+} from './rbac.decorators';
 import {
   isCriticalOperation,
   RbacAccessCheckEvent,
@@ -115,56 +119,74 @@ export class RbacGuard implements CanActivate {
         );
       }
 
-      case 'permission': {
-        // `userId` comes only from the auth context, never from the request
-        // body, params or headers the client controls.
-        const userId = request.user?.id;
-        // `AccessCheckGuard` already refused a request without a user. This
-        // is a second line of defence if the guard order ever changes.
-        if (!userId) {
-          throw new UnauthorizedException();
-        }
-
-        const auditEvent: RbacAccessCheckEvent = {
-          actorUserId: userId,
-          permission: access.permission,
-          action: access.action,
-          operation: `${context.getClass().name}.${context.getHandler().name}`,
-          requestId: request.id,
-        };
-
-        let decision: RbacDecision;
-        try {
-          decision = await this.authorizationService.authorize(
-            userId,
-            access.permission,
-            access.action,
-          );
-        } catch (error) {
-          // Logged, then rethrown unchanged: it stays a 503, never a 403.
-          if (error instanceof RbacPolicyUnavailableError) {
-            this.audit.accessUnavailable(auditEvent, error.category);
-          }
-          throw error;
-        }
-
-        const decisionEvent = {
-          ...auditEvent,
-          policyVersion: decision.policyVersion,
-        };
-        if (!decision.allowed) {
-          // Logged here, not in the response: the 403 itself stays neutral.
-          this.audit.accessDenied(
-            decisionEvent,
-            ForbiddenCategory.PERMISSION_DENIED,
-          );
-          throw new ForbiddenException();
-        }
-        if (isCriticalOperation(access.permission, access.action)) {
-          this.audit.accessGranted(decisionEvent);
-        }
+      case 'permission':
+        await this.assertPermission(
+          request,
+          access,
+          `${context.getClass().name}.${context.getHandler().name}`,
+        );
         return true;
+    }
+  }
+
+  /**
+   * The `permission` decision for one request: 403 `permission_denied`
+   * unless the authenticated user holds `permission@action`, 503 if the
+   * policy can't be read. Public for a route that must look at its receipt
+   * before the session (`POST /users/{userId}/deletion-confirm`, 1.6
+   * §1.3.2): it runs `AccessCheckGuard.authenticate` and then this itself.
+   */
+  async assertPermission(
+    request: AuthenticatedRequest,
+    required: RequiredPermission,
+    operation: string,
+  ): Promise<void> {
+    // `userId` comes only from the auth context, never from the request
+    // body, params or headers the client controls.
+    const userId = request.user?.id;
+    // `AccessCheckGuard` already refused a request without a user. This
+    // is a second line of defence if the guard order ever changes.
+    if (!userId) {
+      throw new UnauthorizedException();
+    }
+
+    const auditEvent: RbacAccessCheckEvent = {
+      actorUserId: userId,
+      permission: required.permission,
+      action: required.action,
+      operation,
+      requestId: request.id,
+    };
+
+    let decision: RbacDecision;
+    try {
+      decision = await this.authorizationService.authorize(
+        userId,
+        required.permission,
+        required.action,
+      );
+    } catch (error) {
+      // Logged, then rethrown unchanged: it stays a 503, never a 403.
+      if (error instanceof RbacPolicyUnavailableError) {
+        this.audit.accessUnavailable(auditEvent, error.category);
       }
+      throw error;
+    }
+
+    const decisionEvent = {
+      ...auditEvent,
+      policyVersion: decision.policyVersion,
+    };
+    if (!decision.allowed) {
+      // Logged here, not in the response: the 403 itself stays neutral.
+      this.audit.accessDenied(
+        decisionEvent,
+        ForbiddenCategory.PERMISSION_DENIED,
+      );
+      throw new ForbiddenException();
+    }
+    if (isCriticalOperation(required.permission, required.action)) {
+      this.audit.accessGranted(decisionEvent);
     }
   }
 }

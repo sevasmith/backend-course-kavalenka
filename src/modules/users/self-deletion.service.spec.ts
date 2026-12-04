@@ -1,9 +1,11 @@
-import { HttpException } from '@nestjs/common';
+import { ConflictException, HttpException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
 import { MailService } from '@/core/mail/mail.service';
+import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.service';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import {
@@ -39,7 +41,13 @@ describe('SelfDeletionService', () => {
     consume: jest.Mock;
     secondsUntilResend: jest.Mock;
     buildMagicLinkToken: jest.Mock;
+    isExpired: jest.Mock;
+    secretMatches: jest.Mock;
+    registerWrongOtp: jest.Mock;
+    parseMagicLinkToken: jest.Mock;
   };
+  let policyChange: { lockPolicy: jest.Mock };
+  let acceptance: { accept: jest.Mock };
   let jobsRepository: { findOne: jest.Mock };
   let mailService: {
     sendDeletionOtp: jest.Mock;
@@ -103,7 +111,16 @@ describe('SelfDeletionService', () => {
       buildMagicLinkToken: jest.fn(
         (id: string, secret: string) => `${id}.${secret}`,
       ),
+      isExpired: jest.fn().mockReturnValue(false),
+      secretMatches: jest.fn().mockReturnValue(true),
+      registerWrongOtp: jest.fn(),
+      parseMagicLinkToken: jest.fn((token: string) => {
+        const [id, secret] = token.split('.');
+        return secret ? { challengeId: id, secret } : null;
+      }),
     };
+    policyChange = { lockPolicy: jest.fn().mockResolvedValue(undefined) };
+    acceptance = { accept: jest.fn() };
     jobsRepository = { findOne: jest.fn().mockResolvedValue(null) };
     mailService = {
       sendDeletionOtp: jest.fn().mockResolvedValue(undefined),
@@ -117,6 +134,8 @@ describe('SelfDeletionService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: DeletionChallengeService, useValue: challengeService },
         { provide: MailService, useValue: mailService },
+        { provide: RbacPolicyChangeService, useValue: policyChange },
+        { provide: DeletionAcceptanceService, useValue: acceptance },
         { provide: getRepositoryToken(DeletionJob), useValue: jobsRepository },
       ],
     }).compile();
@@ -387,6 +406,270 @@ describe('SelfDeletionService', () => {
           retryAfterSeconds: 60,
         },
       });
+    });
+  });
+
+  describe('findRepeat', () => {
+    const jobId = '0123456789abcdef0123456789abcdef';
+
+    it('no job with this key: null, the full chain goes on', async () => {
+      await expect(service.findRepeat(userId, jobId)).resolves.toBeNull();
+      expect(jobsRepository.findOne).toHaveBeenCalledWith({
+        where: { id: jobId },
+      });
+    });
+
+    it("the key is this user's job: returns it as it is now", async () => {
+      const job = { id: jobId, userId, status: 'running' };
+      jobsRepository.findOne.mockResolvedValue(job);
+
+      await expect(service.findRepeat(userId, jobId)).resolves.toBe(job);
+    });
+
+    it("the key is another user's job: 409", async () => {
+      jobsRepository.findOne.mockResolvedValue({
+        id: jobId,
+        userId: 'someone-else',
+        status: 'queued',
+      });
+
+      const { status } = await caught(service.findRepeat(userId, jobId));
+      expect(status).toBe(409);
+    });
+
+    it('database down: 503', async () => {
+      jobsRepository.findOne.mockRejectedValue(new Error('timeout'));
+
+      const { status } = await caught(service.findRepeat(userId, jobId));
+      expect(status).toBe(503);
+    });
+  });
+
+  describe('confirm', () => {
+    const jobId = '0123456789abcdef0123456789abcdef';
+    const otp = { challengeId, code: '123456' };
+    const secret = 'a'.repeat(43);
+    const link = { token: `${challengeId}.${secret}` };
+    const newJob = { id: jobId, userId, status: 'queued' } as DeletionJob;
+
+    beforeEach(() => {
+      acceptance.accept.mockResolvedValue({ job: newJob, created: true });
+    });
+
+    const consumedWith = (reason: DeletionChallengeConsumedReason) =>
+      expect(challengeService.consume).toHaveBeenCalledWith(
+        expect.objectContaining({ id: challengeId }),
+        reason,
+      );
+
+    it('OTP: locks policy → user → challenge, accepts, consumes as confirmed', async () => {
+      const order: string[] = [];
+      policyChange.lockPolicy.mockImplementation(() => order.push('policy'));
+      usersService.findByIdForUpdate.mockImplementation(() => {
+        order.push('user');
+        return Promise.resolve({ id: userId, status: UserStatus.ACTIVE });
+      });
+      challengeService.findByIdForUpdate.mockImplementation(() => {
+        order.push('challenge');
+        return Promise.resolve(challengeWith());
+      });
+      acceptance.accept.mockImplementation(() => {
+        order.push('accept');
+        return Promise.resolve({ job: newJob, created: true });
+      });
+
+      await expect(service.confirm(userId, jobId, otp)).resolves.toBe(newJob);
+
+      expect(order).toEqual(['policy', 'user', 'challenge', 'accept']);
+      expect(challengeService.findByIdForUpdate).toHaveBeenCalledWith(
+        challengeId,
+        userId,
+      );
+      expect(challengeService.secretMatches).toHaveBeenCalledWith(
+        expect.objectContaining({ id: challengeId }),
+        '123456',
+      );
+      expect(acceptance.accept).toHaveBeenCalledWith(userId, jobId);
+      consumedWith(DeletionChallengeConsumedReason.CONFIRMED);
+    });
+
+    it('magic link: splits the token and accepts', async () => {
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ method: DeletionChallengeMethod.MAGIC_LINK }),
+      );
+
+      await expect(service.confirm(userId, jobId, link)).resolves.toBe(newJob);
+      expect(challengeService.secretMatches).toHaveBeenCalledWith(
+        expect.anything(),
+        secret,
+      );
+    });
+
+    it('a malformed token: 400 without a database query', async () => {
+      const { status } = await caught(
+        service.confirm(userId, jobId, { token: 'no-dot' }),
+      );
+
+      expect(status).toBe(400);
+      expect(policyChange.lockPolicy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a missing challenge', () => null],
+      [
+        'the other method (link body for an OTP challenge)',
+        () => challengeWith({ method: DeletionChallengeMethod.MAGIC_LINK }),
+      ],
+    ])('%s: 400, nothing accepted', async (_name, found) => {
+      challengeService.findByIdForUpdate.mockResolvedValue(found());
+
+      const { status } = await caught(service.confirm(userId, jobId, otp));
+
+      expect(status).toBe(400);
+      expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it('expired (TTL from last_sent_at): 400, counter untouched', async () => {
+      challengeService.isExpired.mockReturnValue(true);
+
+      const { status } = await caught(service.confirm(userId, jobId, otp));
+
+      expect(status).toBe(400);
+      expect(challengeService.registerWrongOtp).not.toHaveBeenCalled();
+      expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [DeletionChallengeConsumedReason.REPLACED, 400],
+      [DeletionChallengeConsumedReason.CONFIRMED, 400],
+      [DeletionChallengeConsumedReason.USER_INACTIVE, 400],
+      [DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED, 429],
+    ])('consumed as %s: %i', async (reason, expected) => {
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ consumedAt: new Date(), consumedReason: reason }),
+      );
+
+      const { status } = await caught(service.confirm(userId, jobId, otp));
+
+      expect(status).toBe(expected);
+      expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it('same key committed concurrently: returns that job (202), challenge not rechecked', async () => {
+      const committed = { id: jobId, userId, status: 'queued' };
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({
+          consumedAt: new Date(),
+          consumedReason: DeletionChallengeConsumedReason.CONFIRMED,
+        }),
+      );
+      jobsRepository.findOne.mockResolvedValue(committed);
+
+      await expect(service.confirm(userId, jobId, otp)).resolves.toBe(
+        committed,
+      );
+      expect(jobsRepository.findOne).toHaveBeenCalledWith({
+        where: { userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(challengeService.secretMatches).not.toHaveBeenCalled();
+      expect(acceptance.accept).not.toHaveBeenCalled();
+      expect(challengeService.consume).not.toHaveBeenCalled();
+    });
+
+    it("consumed as job_exists: the user's existing job (202), no new acceptance", async () => {
+      const existing = { id: 'f'.repeat(32), userId, status: 'running' };
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({
+          consumedAt: new Date(),
+          consumedReason: DeletionChallengeConsumedReason.JOB_EXISTS,
+        }),
+      );
+      jobsRepository.findOne.mockResolvedValue(existing);
+
+      await expect(service.confirm(userId, jobId, otp)).resolves.toBe(existing);
+      expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it('user no longer active: consumes as user_inactive, 401, secret not checked', async () => {
+      usersService.findByIdForUpdate.mockResolvedValue({
+        id: userId,
+        status: UserStatus.BLOCKED,
+      });
+
+      const { status } = await caught(service.confirm(userId, jobId, otp));
+
+      expect(status).toBe(401);
+      consumedWith(DeletionChallengeConsumedReason.USER_INACTIVE);
+      expect(challengeService.secretMatches).not.toHaveBeenCalled();
+      expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it('wrong OTP: counted, 400', async () => {
+      challengeService.secretMatches.mockReturnValue(false);
+      challengeService.registerWrongOtp.mockResolvedValue(
+        challengeWith({ attempts: 1 }),
+      );
+
+      const { status } = await caught(service.confirm(userId, jobId, otp));
+
+      expect(status).toBe(400);
+      expect(challengeService.registerWrongOtp).toHaveBeenCalled();
+      expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it('fifth wrong OTP: still 400 (it consumes the challenge; the next one is 429)', async () => {
+      challengeService.secretMatches.mockReturnValue(false);
+      challengeService.registerWrongOtp.mockResolvedValue(
+        challengeWith({
+          attempts: 5,
+          consumedAt: new Date(),
+          consumedReason: DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+        }),
+      );
+
+      const { status, body } = await caught(
+        service.confirm(userId, jobId, otp),
+      );
+
+      expect(status).toBe(400);
+      expect(body).toMatchObject({ code: 'bad_request' });
+    });
+
+    it('wrong magic link: 400 without a counter', async () => {
+      challengeService.findByIdForUpdate.mockResolvedValue(
+        challengeWith({ method: DeletionChallengeMethod.MAGIC_LINK }),
+      );
+      challengeService.secretMatches.mockReturnValue(false);
+
+      const { status } = await caught(service.confirm(userId, jobId, link));
+
+      expect(status).toBe(400);
+      expect(challengeService.registerWrongOtp).not.toHaveBeenCalled();
+    });
+
+    it('the user already has a job: consumes as job_exists, returns that job', async () => {
+      const existing = { id: 'f'.repeat(32), userId, status: 'failed' };
+      acceptance.accept.mockResolvedValue({ job: existing, created: false });
+
+      await expect(service.confirm(userId, jobId, otp)).resolves.toBe(existing);
+      consumedWith(DeletionChallengeConsumedReason.JOB_EXISTS);
+    });
+
+    it('acceptance refuses (409, last rbac@manage holder): passes through, challenge not consumed', async () => {
+      const conflict = new ConflictException('last rbac@manage');
+      acceptance.accept.mockRejectedValue(conflict);
+
+      await expect(service.confirm(userId, jobId, otp)).rejects.toBe(conflict);
+      expect(challengeService.consume).not.toHaveBeenCalled();
+    });
+
+    it('transaction fails: 503', async () => {
+      acceptance.accept.mockRejectedValue(new Error('connection lost'));
+
+      const { status } = await caught(service.confirm(userId, jobId, otp));
+
+      expect(status).toBe(503);
     });
   });
 });

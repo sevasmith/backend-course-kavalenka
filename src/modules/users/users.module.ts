@@ -8,6 +8,8 @@ import { StorageModule } from '@/core/storage/storage.module';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
+import { UserRole } from '@/modules/rbac/user-role.entity';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import { DeletionJob } from './deletion-job.entity';
@@ -42,6 +44,8 @@ import { UsersService } from './users.service';
       DeletionJob,
       LoginChallenge,
       StorageCleanupJob,
+      // Deletion acceptance removes the user's roles (1.6).
+      UserRole,
     ]),
     // The ownership check ("own data or `users@read_any`") for the routes,
     // and the shared RBAC lock for blocking.
@@ -71,6 +75,8 @@ import { UsersService } from './users.service';
     // Self deletion: the email challenge before acceptance (1.6).
     DeletionChallengeService,
     SelfDeletionService,
+    // The shared acceptance step of Self and admin deletion (1.6).
+    DeletionAcceptanceService,
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
     UsersReadAuditLogger,

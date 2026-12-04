@@ -1,27 +1,40 @@
-import { createHmac, randomBytes, randomInt } from 'node:crypto';
+import {
+  createHmac,
+  randomBytes,
+  randomInt,
+  timingSafeEqual,
+} from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { isUUID } from 'class-validator';
 import { IsNull, Repository } from 'typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import {
   CreatedDeletionChallenge,
+  DELETION_CHALLENGE_MAX_ATTEMPTS,
   DELETION_CHALLENGE_RESEND_AFTER_SECONDS,
+  DELETION_CHALLENGE_TTL_SECONDS,
   DeletionChallengeConsumedReason,
   DeletionChallengeMethod,
+  DeletionMagicLinkToken,
 } from './deletion-challenge.types';
 
 const OTP_MAX = 1_000_000;
 const OTP_LENGTH = 6;
 const MAGIC_LINK_SECRET_BYTES = 32;
+/**
+ * 32 bytes in base64url without padding: ceil(32 * 4 / 3) = 43 characters.
+ */
+const MAGIC_LINK_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const TOKEN_SEPARATOR = '.';
 
 /**
  * Rows of `deletion_challenges` and their secrets: generation, HMAC, the
- * magic link token and the 60-second pause. The same shape as
- * `EmailChangeChallengeService`; confirm (task 10) adds the checks.
+ * magic link token, the constant-time check, the TTL, the OTP counter and
+ * the 60-second pause. The same shape as `EmailChangeChallengeService`.
  *
  * No transactions and no SMTP here: `SelfDeletionService` opens the
  * transaction, decides the lock order and sends the email after the commit.
@@ -119,6 +132,20 @@ export class DeletionChallengeService {
   }
 
   /**
+   * Consumes the user's open challenge, if any (at most one), with `reason`.
+   * Used when a deletion is accepted: the code or link must stop working.
+   */
+  async consumeAllForUser(
+    userId: string,
+    reason: DeletionChallengeConsumedReason,
+  ): Promise<void> {
+    await this.challengesRepository.update(
+      { userId, consumedAt: IsNull() },
+      { consumedAt: new Date(), consumedReason: reason },
+    );
+  }
+
+  /**
    * OTP: 6 digits with leading zeros, from a CSPRNG (`randomInt`, not
    * `Math.random`). Magic link: 32 random bytes as base64url, safe in a URL.
    */
@@ -149,6 +176,68 @@ export class DeletionChallengeService {
    */
   buildMagicLinkToken(challengeId: string, secret: string): string {
     return `${challengeId}${TOKEN_SEPARATOR}${secret}`;
+  }
+
+  /**
+   * The constant-time check (1.6 §1.3.2, step 7): HMAC the submitted secret
+   * and compare it with the stored one with `timingSafeEqual`, so the time
+   * taken doesn't leak how many leading bytes matched.
+   */
+  secretMatches(challenge: DeletionChallenge, secret: string): boolean {
+    const expected = Buffer.from(challenge.secretHash, 'hex');
+    const actual = Buffer.from(this.hashSecret(secret), 'hex');
+
+    // timingSafeEqual throws on different lengths; a stored hash is always 32 bytes.
+    return (
+      expected.length === actual.length && timingSafeEqual(expected, actual)
+    );
+  }
+
+  /**
+   * Counts a wrong OTP. The fifth one consumes the challenge as
+   * `attempts_exhausted` in the same `UPDATE`, so the next request gets 429.
+   * The row is locked by the caller. Returns the updated challenge.
+   */
+  async registerWrongOtp(
+    challenge: DeletionChallenge,
+  ): Promise<DeletionChallenge> {
+    const attempts = challenge.attempts + 1;
+    const exhausted = attempts >= DELETION_CHALLENGE_MAX_ATTEMPTS;
+    const changes = {
+      attempts,
+      consumedAt: exhausted ? new Date() : null,
+      consumedReason: exhausted
+        ? DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED
+        : null,
+    };
+
+    await this.challengesRepository.update(challenge.id, changes);
+    return { ...challenge, ...changes };
+  }
+
+  /**
+   * Splits `challengeId.secret` from the link. Null if the shape is wrong
+   * (not a UUID, not 43 base64url characters), so a bad token is a 400
+   * without a database query.
+   */
+  parseMagicLinkToken(token: string): DeletionMagicLinkToken | null {
+    const parts = token.split(TOKEN_SEPARATOR);
+    if (parts.length !== 2) {
+      return null;
+    }
+
+    const [challengeId, secret] = parts;
+    if (!isUUID(challengeId) || !MAGIC_LINK_SECRET_PATTERN.test(secret)) {
+      return null;
+    }
+    return { challengeId, secret };
+  }
+
+  /** Both methods live 10 minutes from `last_sent_at` (a resend restarts it). */
+  isExpired(challenge: DeletionChallenge, now: Date = new Date()): boolean {
+    const expiresAt =
+      challenge.lastSentAt.getTime() + DELETION_CHALLENGE_TTL_SECONDS * 1000;
+    return now.getTime() >= expiresAt;
   }
 
   /**

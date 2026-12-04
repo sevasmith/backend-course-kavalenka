@@ -1,5 +1,13 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsUUID } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsNotEmpty,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+  ValidateBy,
+  ValidateIf,
+} from 'class-validator';
 
 import {
   DELETION_CHALLENGE_RESEND_AFTER_SECONDS,
@@ -7,6 +15,8 @@ import {
   DeletionChallengeAccepted,
   DeletionChallengeMethod,
 } from '../deletion-challenge.types';
+import type { DeletionJob } from '../deletion-job.entity';
+import { DeletionJobStatus } from '../deletion-job.types';
 
 /**
  * Body of `POST /users/{userId}/deletion-challenge/resend`. Only the
@@ -38,4 +48,109 @@ export class DeletionChallengeAcceptedDto implements DeletionChallengeAccepted {
 
   @ApiProperty({ example: DELETION_CHALLENGE_RESEND_AFTER_SECONDS })
   resendAfterSeconds: number;
+}
+
+/**
+ * Rejects `token` when `challengeId` or `code` is sent too: the body
+ * carries exactly one form of the secret (1.6 §1.3.2).
+ */
+function IsNotSentWithOtpFields(): PropertyDecorator {
+  return ValidateBy({
+    name: 'isNotSentWithOtpFields',
+    validator: {
+      validate: (_value, args) => {
+        const dto = args?.object as ConfirmDeletionDto;
+        return dto.challengeId === undefined && dto.code === undefined;
+      },
+      defaultMessage: () =>
+        'send either challengeId and code, or token, not both',
+    },
+  });
+}
+
+/**
+ * Body of `POST /users/{userId}/deletion-confirm`, exactly one form:
+ * - OTP: `{ challengeId, code }`;
+ * - magic link: `{ token }`, where the token is `challengeId.secret` from
+ *   the link fragment.
+ *
+ * The DTO checks the characters and length of the token only;
+ * `DeletionChallengeService.parseMagicLinkToken` checks its exact shape.
+ * Same rules as `ConfirmEmailChangeDto`.
+ */
+export class ConfirmDeletionDto {
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'OTP form only, together with `code`.',
+  })
+  @ValidateIf((dto: ConfirmDeletionDto) => dto.token === undefined)
+  @IsUUID(undefined, { message: 'challengeId must be a UUID' })
+  challengeId?: string;
+
+  @ApiPropertyOptional({
+    pattern: '^\\d{6}$',
+    example: '123456',
+    description: 'OTP form only: the 6-digit code from the email.',
+  })
+  @ValidateIf((dto: ConfirmDeletionDto) => dto.token === undefined)
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'code must be exactly 6 digits' })
+  code?: string;
+
+  @ApiPropertyOptional({
+    maxLength: 128,
+    description:
+      'Magic link form only: `challengeId.secret` from the link fragment ' +
+      '(after `#`). Never sent together with `challengeId` or `code`.',
+  })
+  @ValidateIf(
+    (dto: ConfirmDeletionDto) =>
+      dto.token !== undefined ||
+      (dto.challengeId === undefined && dto.code === undefined),
+  )
+  @IsString()
+  @IsNotEmpty()
+  // The real token is 36 + 1 + 43 = 80 characters; the cap stops huge
+  // strings early.
+  @MaxLength(128)
+  @Matches(/^[A-Za-z0-9_.-]+$/, {
+    message: 'token must be in the format challengeId.secret',
+  })
+  @IsNotSentWithOtpFields()
+  token?: string;
+}
+
+/**
+ * The 202 of `deletion-confirm` (1.6 §1.3.2): the receipt and where to
+ * check it. No profile, email, secret, JWT, tombstone or internal fields.
+ */
+export class DeletionAcceptedDto {
+  @ApiProperty({
+    pattern: '^[0-9a-f]{32}$',
+    description: 'The `Idempotency-Key` of the accepting request.',
+  })
+  jobId: string;
+
+  @ApiProperty({ enum: Object.values(DeletionJobStatus) })
+  status: DeletionJobStatus;
+
+  @ApiProperty({
+    example: '/users/0b6f2a8e-1c2d-4e5f-8a9b-0c1d2e3f4a5b/deletion-status',
+    description:
+      'Path only. Send the `jobId` there in the `Deletion-Receipt` header, ' +
+      'never in the path or query.',
+  })
+  statusUrl: string;
+}
+
+/** The 202 body for a job, on the first acceptance and on a repeat. */
+export function toDeletionAccepted(
+  userId: string,
+  job: Pick<DeletionJob, 'id' | 'status'>,
+): DeletionAcceptedDto {
+  return {
+    jobId: job.id,
+    status: job.status,
+    statusUrl: `/users/${userId}/deletion-status`,
+  };
 }

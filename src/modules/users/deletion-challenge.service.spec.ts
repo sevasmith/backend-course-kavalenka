@@ -163,6 +163,20 @@ describe('DeletionChallengeService', () => {
     });
   });
 
+  describe('consumeAllForUser', () => {
+    it('consumes the open challenges of the user with the reason', async () => {
+      await service.consumeAllForUser(
+        userId,
+        DeletionChallengeConsumedReason.JOB_EXISTS,
+      );
+
+      expect(repository.update).toHaveBeenCalledWith(
+        { userId, consumedAt: IsNull() },
+        { consumedAt: expect.any(Date) as Date, consumedReason: 'job_exists' },
+      );
+    });
+  });
+
   describe('buildMagicLinkToken', () => {
     it('joins the challenge id and the secret with a dot', () => {
       expect(service.buildMagicLinkToken(challengeId, 'secret')).toBe(
@@ -188,6 +202,64 @@ describe('DeletionChallengeService', () => {
 
       expect(service.secondsUntilResend(challenge, at(60_000))).toBe(0);
       expect(service.secondsUntilResend(challenge, at(600_000))).toBe(0);
+    });
+  });
+
+  describe('confirm helpers', () => {
+    it('secretMatches: true only for the secret behind the stored HMAC', () => {
+      const challenge = challengeWith({ secretHash: hmac('123456') });
+
+      expect(service.secretMatches(challenge, '123456')).toBe(true);
+      expect(service.secretMatches(challenge, '123457')).toBe(false);
+    });
+
+    it('secretMatches: false for a stored hash of another length', () => {
+      const challenge = challengeWith({ secretHash: 'abcd' });
+      expect(service.secretMatches(challenge, '123456')).toBe(false);
+    });
+
+    it('isExpired: 10 minutes from last_sent_at', () => {
+      const lastSentAt = new Date('2026-01-01T12:00:00Z');
+      const challenge = challengeWith({ lastSentAt });
+      const at = (seconds: number) =>
+        new Date(lastSentAt.getTime() + seconds * 1000);
+
+      expect(service.isExpired(challenge, at(599))).toBe(false);
+      expect(service.isExpired(challenge, at(600))).toBe(true);
+    });
+
+    it('registerWrongOtp: counts, and the fifth consumes as attempts_exhausted', async () => {
+      const fourth = await service.registerWrongOtp(
+        challengeWith({ attempts: 3 }),
+      );
+      expect(fourth).toMatchObject({ attempts: 4, consumedAt: null });
+
+      const fifth = await service.registerWrongOtp(
+        challengeWith({ attempts: 4 }),
+      );
+      expect(fifth).toMatchObject({
+        attempts: 5,
+        consumedReason: DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+      });
+      expect(fifth.consumedAt).toBeInstanceOf(Date);
+      expect(repository.update).toHaveBeenLastCalledWith(challengeId, {
+        attempts: 5,
+        consumedAt: fifth.consumedAt,
+        consumedReason: DeletionChallengeConsumedReason.ATTEMPTS_EXHAUSTED,
+      });
+    });
+
+    it('parseMagicLinkToken: challengeId.secret, else null', () => {
+      const secret = 'A'.repeat(43);
+      expect(service.parseMagicLinkToken(`${challengeId}.${secret}`)).toEqual({
+        challengeId,
+        secret,
+      });
+      expect(service.parseMagicLinkToken(`${challengeId}.short`)).toBeNull();
+      expect(service.parseMagicLinkToken(`abc.${secret}`)).toBeNull();
+      expect(
+        service.parseMagicLinkToken(`${challengeId}.${secret}.x`),
+      ).toBeNull();
     });
   });
 });

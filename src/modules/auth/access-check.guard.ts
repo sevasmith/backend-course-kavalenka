@@ -76,6 +76,20 @@ export class AccessCheckGuard implements CanActivate {
       return true;
     }
 
+    await this.authenticate(request);
+    return true;
+  }
+
+  /**
+   * Steps 1-3 for one request: sets `request.user = { id }` and returns the
+   * id, or throws 401 / 503. Public for a route that must look at its
+   * receipt before the session: `POST /users/{userId}/deletion-confirm`
+   * checks the idempotent repeat first and then runs this itself
+   * (1.6 §1.3.2, steps 2-3).
+   */
+  async authenticate(
+    request: FastifyRequest & AuthenticatedRequest,
+  ): Promise<string> {
     // Never trust a `user` set by anything before this guard.
     request.user = undefined;
 
@@ -122,7 +136,7 @@ export class AccessCheckGuard implements CanActivate {
 
     // Only the id: no roles or other claims. RBAC reads the roles itself.
     request.user = { id: user.id };
-    return true;
+    return user.id;
   }
 
   /** Logs the category (never the token) and throws the shared 401. */
