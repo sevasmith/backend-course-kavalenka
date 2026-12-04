@@ -1,5 +1,9 @@
 import {
+  BadRequestException,
+  ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   ServiceUnavailableException,
   StreamableFile,
@@ -15,10 +19,12 @@ import { Readable } from 'node:stream';
 
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import { StrictValidationPipe } from '@/core/http/strict-json-body';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import type { StorageAdapter } from '@/core/storage/storage.types';
+import { ResendDeletionChallengeDto } from './dto/deletion-challenge.dto';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileSource } from './dto/user-profile.dto';
 import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
@@ -35,6 +41,7 @@ import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
+import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
 
@@ -54,6 +61,8 @@ describe('UsersController', () => {
   let confirm: jest.Mock;
   let replace: jest.Mock;
   let clearPhoto: jest.Mock;
+  let initiateDeletion: jest.Mock;
+  let resendDeletion: jest.Mock;
   let controller: UsersController;
 
   const profile: UserProfileSource = {
@@ -86,6 +95,8 @@ describe('UsersController', () => {
     confirm = jest.fn().mockResolvedValue(profile);
     replace = jest.fn().mockResolvedValue(profile);
     clearPhoto = jest.fn().mockResolvedValue(undefined);
+    initiateDeletion = jest.fn().mockResolvedValue(accepted);
+    resendDeletion = jest.fn().mockResolvedValue(accepted);
     controller = new UsersController(
       {
         findProfileById,
@@ -100,6 +111,10 @@ describe('UsersController', () => {
       { read } as unknown as StorageAdapter,
       { start, resend, confirm } as unknown as EmailChangeService,
       { replace } as unknown as UserPhotoService,
+      {
+        initiate: initiateDeletion,
+        resend: resendDeletion,
+      } as unknown as SelfDeletionService,
       { get: () => BASE_URL } as unknown as ConfigService,
     );
   });
@@ -150,6 +165,8 @@ describe('UsersController', () => {
     'startEmailChange',
     'resendEmailChange',
     'confirmEmailChange',
+    'startDeletionChallenge',
+    'resendDeletionChallenge',
   ] as const)(
     '%s has no change-limit guard (emails are limited in the service)',
     (handler) => {
@@ -586,6 +603,122 @@ describe('UsersController', () => {
         response: { code: ErrorCode.OWNERSHIP_DENIED },
       });
       expect(confirm).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each([
+    ['startDeletionChallenge', () => initiateDeletion, [BOB]],
+    [
+      'resendDeletionChallenge',
+      () => resendDeletion,
+      [BOB, accepted.challengeId],
+    ],
+  ] as const)('%s', (method, serviceMock, expectedArgs) => {
+    const call = (actor: string, target: string): Promise<unknown> => {
+      const handler = controller[method].bind(controller) as (
+        a: string,
+        t: string,
+        b: unknown,
+      ) => Promise<unknown>;
+      return handler(actor, target, { challengeId: accepted.challengeId });
+    };
+
+    it('requires users@delete and answers 202', () => {
+      const handler = Reflect.get(UsersController.prototype, method) as object;
+
+      expect(Reflect.getMetadata(REQUIRED_PERMISSION_KEY, handler)).toEqual({
+        permission: 'users',
+        action: 'delete',
+      });
+      expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(202);
+    });
+
+    it('returns the 202 body for your own id', async () => {
+      await expect(call(BOB, BOB)).resolves.toEqual(accepted);
+      expect(serviceMock()).toHaveBeenCalledWith(...expectedArgs);
+    });
+
+    it("someone else's id: 403 ownership_denied before the service", async () => {
+      await expect(call(ALICE, BOB)).rejects.toMatchObject({
+        status: 403,
+        response: { code: ErrorCode.OWNERSHIP_DENIED },
+      });
+      expect(serviceMock()).not.toHaveBeenCalled();
+      // `users@delete_any` does not open this route.
+      expect(assertOwnerOrAny).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        '400',
+        new BadRequestException(
+          apiError(
+            ErrorCode.BAD_REQUEST,
+            'Invalid or expired deletion challenge',
+          ),
+        ),
+      ],
+      [
+        '409',
+        new ConflictException(
+          apiError(
+            ErrorCode.CONFLICT,
+            'Account deletion has already been accepted',
+          ),
+        ),
+      ],
+      [
+        '429',
+        new HttpException(
+          apiError(ErrorCode.RATE_LIMIT_EXCEEDED, 'Too soon', {
+            retryAfterSeconds: 42,
+          }),
+          HttpStatus.TOO_MANY_REQUESTS,
+        ),
+      ],
+      [
+        '503 after the commit',
+        new ServiceUnavailableException(
+          apiError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            'Service temporarily unavailable',
+            {
+              confirmationRequired: true,
+              method: 'otp',
+              challengeId: accepted.challengeId,
+              retryAfterSeconds: 60,
+            },
+          ),
+        ),
+      ],
+    ])('passes the service %s through unchanged', async (_name, error) => {
+      serviceMock().mockRejectedValue(error);
+
+      await expect(call(BOB, BOB)).rejects.toBe(error);
+    });
+  });
+
+  describe('resendDeletionChallenge body', () => {
+    const pipe = new StrictValidationPipe(ResendDeletionChallengeDto);
+    const validate = (body: unknown) => pipe.transform(body, { type: 'body' });
+
+    it('accepts { challengeId } as a UUID', async () => {
+      await expect(
+        validate({ challengeId: accepted.challengeId }),
+      ).resolves.toEqual({ challengeId: accepted.challengeId });
+    });
+
+    it.each([
+      ['an empty body', {}],
+      ['a non-UUID challengeId', { challengeId: 'abc' }],
+      ['a non-string challengeId', { challengeId: 42 }],
+      [
+        'an unknown field',
+        { challengeId: accepted.challengeId, method: 'otp' },
+      ],
+      ['a JSON array', [accepted.challengeId]],
+    ])('rejects %s with 400', async (_name, body) => {
+      await expect(validate(body)).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 

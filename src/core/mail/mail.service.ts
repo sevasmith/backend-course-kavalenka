@@ -63,6 +63,22 @@ export class MailService {
     );
   }
 
+  async sendDeletionOtp(to: string, code: string): Promise<void> {
+    await this.send(
+      to,
+      'Confirm your account deletion',
+      `Your code to confirm deleting your account: ${code}\n\nIt expires in 10 minutes. If you did not ask to delete your account, change your password.`,
+    );
+  }
+
+  async sendDeletionMagicLink(to: string, url: string): Promise<void> {
+    await this.send(
+      to,
+      'Confirm your account deletion',
+      `Open this link while logged in to confirm deleting your account:\n${url}\n\nIt expires in 10 minutes. If you did not ask to delete your account, change your password.`,
+    );
+  }
+
   private async send(to: string, subject: string, text: string): Promise<void> {
     await this.transporter.sendMail({
       from: this.configService.get('SMTP_FROM'),

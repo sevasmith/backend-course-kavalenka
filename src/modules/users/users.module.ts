@@ -9,6 +9,7 @@ import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { DeletionChallenge } from './deletion-challenge.entity';
+import { DeletionChallengeService } from './deletion-challenge.service';
 import { DeletionJob } from './deletion-job.entity';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
@@ -18,6 +19,7 @@ import { EmailChangeService } from './email-change.service';
 import { PhotoOrphanSweepService } from './photo-orphan-sweep.service';
 import { PhotoPipelineService } from './photo-pipeline.service';
 import { ProfilePhotoEraser } from './profile-photo.eraser';
+import { SelfDeletionService } from './self-deletion.service';
 import { User } from './user.entity';
 import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
@@ -48,7 +50,8 @@ import { UsersService } from './users.service';
     StorageModule,
     // The shared counter storage for the per-user read, change and email limits.
     ThrottlerModule,
-    // Email-change codes and links go to the new address.
+    // Email-change codes and links go to the new address; deletion codes
+    // and links to the current one.
     MailModule,
     // The profile-photo eraser registers itself for user deletion (1.6).
     ErasureModule,
@@ -65,6 +68,9 @@ import { UsersService } from './users.service';
     PhotoOrphanSweepService,
     // Deletes the profile photo object when the user is deleted (1.6).
     ProfilePhotoEraser,
+    // Self deletion: the email challenge before acceptance (1.6).
+    DeletionChallengeService,
+    SelfDeletionService,
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
     UsersReadAuditLogger,

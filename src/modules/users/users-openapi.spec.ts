@@ -20,6 +20,7 @@ import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
+import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
 
@@ -40,6 +41,7 @@ describe('Users OpenAPI document', () => {
         { provide: STORAGE_ADAPTER, useValue: {} },
         { provide: EmailChangeService, useValue: {} },
         { provide: UserPhotoService, useValue: {} },
+        { provide: SelfDeletionService, useValue: {} },
         { provide: ConfigService, useValue: { get: () => '' } },
       ],
     })
@@ -66,6 +68,8 @@ describe('Users OpenAPI document', () => {
   const EMAIL_CHANGE = '/users/{userId}/email-change';
   const EMAIL_CHANGE_RESEND = '/users/{userId}/email-change/resend';
   const EMAIL_CHANGE_CONFIRM = '/users/{userId}/email-change/confirm';
+  const DELETION_CHALLENGE = '/users/{userId}/deletion-challenge';
+  const DELETION_CHALLENGE_RESEND = '/users/{userId}/deletion-challenge/resend';
 
   const get = (path: string): OperationObject => {
     const found = document.paths[path]?.get;
@@ -84,6 +88,8 @@ describe('Users OpenAPI document', () => {
         EMAIL_CHANGE,
         EMAIL_CHANGE_RESEND,
         EMAIL_CHANGE_CONFIRM,
+        DELETION_CHALLENGE,
+        DELETION_CHALLENGE_RESEND,
       ].sort(),
     );
     expect(Object.keys(document.paths[EMAIL_CHANGE])).toEqual(['post']);

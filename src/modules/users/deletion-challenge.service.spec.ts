@@ -1,0 +1,193 @@
+import { createHmac } from 'node:crypto';
+
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { IsNull } from 'typeorm';
+
+import { ConfigService } from '@/core/config/config.service';
+import { DeletionChallenge } from './deletion-challenge.entity';
+import { DeletionChallengeService } from './deletion-challenge.service';
+import {
+  DeletionChallengeConsumedReason,
+  DeletionChallengeMethod,
+} from './deletion-challenge.types';
+
+describe('DeletionChallengeService', () => {
+  const hmacKey = 'd'.repeat(32);
+  const hmac = (secret: string) =>
+    createHmac('sha256', hmacKey).update(secret).digest('hex');
+  const challengeId = '3f1c2b9e-8d4a-4c6b-9e1f-2a7d5c8b0e41';
+  const userId = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+
+  let service: DeletionChallengeService;
+  let configGet: jest.Mock;
+  let repository: {
+    create: jest.Mock;
+    save: jest.Mock;
+    findOne: jest.Mock;
+    update: jest.Mock;
+  };
+
+  const challengeWith = (
+    fields: Partial<DeletionChallenge>,
+  ): DeletionChallenge =>
+    ({ id: challengeId, userId, ...fields }) as DeletionChallenge;
+
+  beforeEach(async () => {
+    repository = {
+      create: jest.fn((input: unknown) => input),
+      save: jest.fn((input: object) =>
+        Promise.resolve({ id: challengeId, ...input }),
+      ),
+      findOne: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue(undefined),
+    };
+    configGet = jest.fn(() => hmacKey);
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        DeletionChallengeService,
+        {
+          provide: getRepositoryToken(DeletionChallenge),
+          useValue: repository,
+        },
+        { provide: ConfigService, useValue: { get: configGet } },
+      ],
+    }).compile();
+
+    service = module.get(DeletionChallengeService);
+  });
+
+  describe('generateSecret', () => {
+    it('creates a 6-digit OTP', () => {
+      for (let i = 0; i < 50; i++) {
+        expect(service.generateSecret(DeletionChallengeMethod.OTP)).toMatch(
+          /^\d{6}$/,
+        );
+      }
+    });
+
+    it('creates a magic link secret of 32 bytes in base64url', () => {
+      const secret = service.generateSecret(DeletionChallengeMethod.MAGIC_LINK);
+
+      expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(Buffer.from(secret, 'base64url')).toHaveLength(32);
+    });
+  });
+
+  describe('hashSecret', () => {
+    it('hashes with HMAC-SHA256 and DELETION_CHALLENGE_HMAC_KEY', () => {
+      expect(service.hashSecret('123456')).toBe(hmac('123456'));
+      expect(configGet).toHaveBeenCalledWith('DELETION_CHALLENGE_HMAC_KEY');
+    });
+  });
+
+  describe('lookups', () => {
+    it('locks the unconsumed challenge of the user', async () => {
+      await service.findActiveForUserForUpdate(userId);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { userId, consumedAt: IsNull() },
+        lock: { mode: 'pessimistic_write' },
+      });
+    });
+
+    it('locks a challenge by id and owner', async () => {
+      await service.findByIdForUpdate(challengeId, userId);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { id: challengeId, userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+    });
+  });
+
+  describe('create', () => {
+    it('stores only the HMAC of the secret, with attempts = 0', async () => {
+      const { challenge, secret } = await service.create(
+        userId,
+        DeletionChallengeMethod.OTP,
+      );
+
+      const [[saved]] = repository.save.mock.calls as [
+        [Record<string, unknown>],
+      ];
+      expect(saved).toMatchObject({
+        userId,
+        method: 'otp',
+        secretHash: hmac(secret),
+        attempts: 0,
+      });
+      expect(saved.lastSentAt).toBeInstanceOf(Date);
+      expect(Object.values(saved)).not.toContain(secret);
+      expect(challenge.id).toBe(challengeId);
+    });
+  });
+
+  describe('rotateSecret', () => {
+    it('keeps the method, replaces the HMAC, moves last_sent_at, resets attempts', async () => {
+      const old = challengeWith({
+        method: DeletionChallengeMethod.MAGIC_LINK,
+        secretHash: hmac('old'),
+        lastSentAt: new Date(0),
+        attempts: 3,
+      });
+
+      const { challenge, secret } = await service.rotateSecret(old);
+
+      expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(repository.update).toHaveBeenCalledWith(challengeId, {
+        secretHash: hmac(secret),
+        lastSentAt: expect.any(Date) as Date,
+        attempts: 0,
+      });
+      expect(challenge).toMatchObject({
+        method: 'magic_link',
+        secretHash: hmac(secret),
+        attempts: 0,
+      });
+      expect(challenge.lastSentAt.getTime()).toBeGreaterThan(0);
+    });
+  });
+
+  describe('consume', () => {
+    it('sets consumed_at and the reason', async () => {
+      await service.consume(
+        challengeWith({}),
+        DeletionChallengeConsumedReason.REPLACED,
+      );
+
+      expect(repository.update).toHaveBeenCalledWith(challengeId, {
+        consumedAt: expect.any(Date) as Date,
+        consumedReason: 'replaced',
+      });
+    });
+  });
+
+  describe('buildMagicLinkToken', () => {
+    it('joins the challenge id and the secret with a dot', () => {
+      expect(service.buildMagicLinkToken(challengeId, 'secret')).toBe(
+        `${challengeId}.secret`,
+      );
+    });
+  });
+
+  describe('secondsUntilResend', () => {
+    const sentAt = new Date('2026-01-01T00:00:00.000Z');
+    const at = (ms: number) => new Date(sentAt.getTime() + ms);
+
+    it('counts down from 60 s, rounded up', () => {
+      const challenge = challengeWith({ lastSentAt: sentAt });
+
+      expect(service.secondsUntilResend(challenge, at(0))).toBe(60);
+      expect(service.secondsUntilResend(challenge, at(18_500))).toBe(42);
+      expect(service.secondsUntilResend(challenge, at(59_999))).toBe(1);
+    });
+
+    it('is 0 from exactly 60 s on', () => {
+      const challenge = challengeWith({ lastSentAt: sentAt });
+
+      expect(service.secondsUntilResend(challenge, at(60_000))).toBe(0);
+      expect(service.secondsUntilResend(challenge, at(600_000))).toBe(0);
+    });
+  });
+});

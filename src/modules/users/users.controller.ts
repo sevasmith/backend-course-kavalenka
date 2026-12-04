@@ -16,7 +16,12 @@ import {
   Res,
   StreamableFile,
 } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
+import {
+  ApiAcceptedResponse,
+  ApiBody,
+  ApiOkResponse,
+  ApiOperation,
+} from '@nestjs/swagger';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -39,8 +44,13 @@ import {
   ResendEmailChangeDto,
   StartEmailChangeDto,
 } from './dto/email-change.dto';
+import {
+  DeletionChallengeAcceptedDto,
+  ResendDeletionChallengeDto,
+} from './dto/deletion-challenge.dto';
 import { EmailChangeService } from './email-change.service';
 import { readPhotoUpload } from './photo-upload';
+import { SelfDeletionService } from './self-deletion.service';
 import { UpdateUserBody } from './update-user-body';
 import { UserPhotoService } from './user-photo.service';
 import { USER_ID_PATTERN } from './user-id';
@@ -96,6 +106,7 @@ export class UsersController {
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     private readonly emailChangeService: EmailChangeService,
     private readonly userPhotoService: UserPhotoService,
+    private readonly selfDeletionService: SelfDeletionService,
     configService: ConfigService,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
@@ -417,6 +428,73 @@ export class UsersController {
     this.assertSelf(actorUserId, userId, 'UsersController.confirmEmailChange');
     const user = await this.emailChangeService.confirm(userId, dto);
     return toUserProfileResponse(user, this.publicApiBaseUrl);
+  }
+
+  /**
+   * Starting a Self account deletion (1.6 §1.3.1):
+   * 1. guards: `userId` format (400), access token of an `active` user
+   *    (401), CSRF (403), `users@delete` (403 `permission_denied`);
+   * 2. no body: like the other no-body routes, a sent body is ignored;
+   * 3. Self only (403 `ownership_denied`), before any lookup: an admin
+   *    deletes someone else with `DELETE /users/{userId}`, so
+   *    `users@delete_any` does not open this route;
+   * 4. the service: 401 if no longer `active`, 409 if a deletion job
+   *    already exists, 429 inside the 60-second pause, 503 if nothing was
+   *    committed or the email failed after the commit (then with the safe
+   *    challenge fields and `retryAfterSeconds`).
+   */
+  @Post(':userId/deletion-challenge')
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Start deleting your own account',
+    description:
+      'Own id only, with `users@delete`. Sends a code or link (the server ' +
+      'picks the method) to your current address. A new request replaces ' +
+      'the previous challenge.',
+  })
+  @ApiAcceptedResponse({ type: DeletionChallengeAcceptedDto })
+  async startDeletionChallenge(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+  ): Promise<DeletionChallengeAcceptedDto> {
+    this.assertSelf(
+      actorUserId,
+      userId,
+      'UsersController.startDeletionChallenge',
+    );
+    return this.selfDeletionService.initiate(userId);
+  }
+
+  /**
+   * Same checks as `startDeletionChallenge`, plus the body (JSON only, 415;
+   * `challengeId` as a UUID, an unknown or repeated field: 400). The
+   * service maps a used-up challenge by its reason: not found, `replaced`,
+   * `confirmed` or `user_inactive` 400, `attempts_exhausted` 429,
+   * `job_exists` 409; 429 inside the pause; 503 like on start.
+   */
+  @Post(':userId/deletion-challenge/resend')
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Send a new account deletion code or link',
+    description:
+      'Own id only, with `users@delete`. Same method, new secret: the old ' +
+      'code or link stops working.',
+  })
+  @ApiBody({ type: ResendDeletionChallengeDto })
+  @ApiAcceptedResponse({ type: DeletionChallengeAcceptedDto })
+  async resendDeletionChallenge(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @StrictBody(ResendDeletionChallengeDto) dto: ResendDeletionChallengeDto,
+  ): Promise<DeletionChallengeAcceptedDto> {
+    this.assertSelf(
+      actorUserId,
+      userId,
+      'UsersController.resendDeletionChallenge',
+    );
+    return this.selfDeletionService.resend(userId, dto.challengeId);
   }
 
   /**
