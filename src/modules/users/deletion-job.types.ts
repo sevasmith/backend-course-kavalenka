@@ -60,6 +60,11 @@ export const DELETION_POLL_INTERVAL_MS = 10_000;
  * - `eraser_threw`: an eraser broke its contract and threw instead of
  *   returning a result; treated as retryable.
  * - `finalization_failed`: the final anonymization transaction failed.
+ * - `photo_still_present`: the finalization found the profile photo object
+ *   still in storage; retryable (the next run's eraser deletes it again).
+ * - `consistency_violation`: the finalization found the user or the job in
+ *   a state the deletion can't continue from (user not `deleting`, job not
+ *   `running`); permanent, needs a manual look.
  * - `lease_expired`: the last allowed run never reported back (the process
  *   crashed or ran past its lease), so no run is left.
  */
@@ -67,6 +72,8 @@ export const DeletionWorkerErrorCode = {
   ERASER_THREW: 'eraser_threw',
   FINALIZATION_FAILED: 'finalization_failed',
   LEASE_EXPIRED: 'lease_expired',
+  PHOTO_STILL_PRESENT: 'photo_still_present',
+  CONSISTENCY_VIOLATION: 'consistency_violation',
 } as const;
 
 export type DeletionWorkerErrorCode =

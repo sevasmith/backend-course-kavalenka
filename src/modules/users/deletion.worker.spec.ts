@@ -6,7 +6,10 @@ import {
   ErasureFailureCode,
   type ErasureResult,
 } from '@/core/erasure/user-data-eraser.types';
-import type { DeletionFinalizationService } from './deletion-finalization.service';
+import {
+  DeletionFinalizationError,
+  type DeletionFinalizationService,
+} from './deletion-finalization.service';
 import type { DeletionJob } from './deletion-job.entity';
 import {
   type ClaimedDeletionJob,
@@ -207,6 +210,22 @@ describe('DeletionWorker', () => {
       expect(updatedFields()).toMatchObject({
         status: DeletionJobStatus.QUEUED,
         lastErrorCode: DeletionWorkerErrorCode.FINALIZATION_FAILED,
+      });
+    });
+
+    it('records the outcome and code of a known finalization refusal', async () => {
+      finalize.mockRejectedValue(
+        new DeletionFinalizationError(
+          'permanent_failure',
+          DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
+        ),
+      );
+
+      await expect(worker.processJob(job)).resolves.toBe('failed');
+
+      expect(updatedFields()).toMatchObject({
+        status: DeletionJobStatus.FAILED,
+        lastErrorCode: DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
       });
     });
 

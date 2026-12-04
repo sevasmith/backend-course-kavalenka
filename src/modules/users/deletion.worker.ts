@@ -10,7 +10,10 @@ import type {
   ErasureResult,
   UserDataEraser,
 } from '@/core/erasure/user-data-eraser.types';
-import { DeletionFinalizationService } from './deletion-finalization.service';
+import {
+  DeletionFinalizationError,
+  DeletionFinalizationService,
+} from './deletion-finalization.service';
 import { DeletionJob } from './deletion-job.entity';
 import {
   DELETION_MAX_RUNS,
@@ -52,7 +55,8 @@ export type DeletionJobOutcome =
  *    `attempts + 1`. While the lease is alive, no other worker takes it.
  * 2. Call every registered eraser in turn, with no transaction open. They
  *    are idempotent, so a repeated run after a crash is safe.
- * 3. All succeeded → the final anonymization (task 14). A retryable failure
+ * 3. All succeeded → the final anonymization transaction
+ *    (`DeletionFinalizationService`). A retryable failure
  *    → back to `queued` with a one-minute pause; a permanent failure or the
  *    fifth run → `failed`. The user stays `deleting` in both cases.
  *
@@ -162,7 +166,12 @@ export class DeletionWorker {
 
     try {
       await this.finalization.finalize(job);
-    } catch {
+    } catch (error) {
+      // A known refusal carries its own outcome and code; anything else
+      // (usually the database) is a retryable `finalization_failed`.
+      if (error instanceof DeletionFinalizationError) {
+        return this.recordFailure(job, error.outcome, error.code);
+      }
       return this.recordFailure(
         job,
         'retryable_failure',

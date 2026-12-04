@@ -7,6 +7,7 @@ import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
 import { StorageModule } from '@/core/storage/storage.module';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
+import { RegistrationChallenge } from '@/modules/auth/registration-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { UserRole } from '@/modules/rbac/user-role.entity';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
@@ -46,6 +47,8 @@ import { UsersService } from './users.service';
       DeletionChallenge,
       DeletionJob,
       LoginChallenge,
+      // The final deletion step removes all of the user's challenges (1.6).
+      RegistrationChallenge,
       StorageCleanupJob,
       // Deletion acceptance removes the user's roles (1.6).
       UserRole,
