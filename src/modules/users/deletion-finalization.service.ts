@@ -26,6 +26,11 @@ import { UsersService } from './users.service';
  * A known reason the finalization refused to finish. The worker records
  * `outcome` and `code` on the job. Thrown (not returned) so the
  * transaction rolls back. The message is fixed text: no ids, keys or PII.
+ *
+ * Every refusal is a `retryable_failure`: a finalization that did not
+ * commit is retried with the same limit and pause (1.6 §1.3.5, step 6).
+ * `outcome` stays in the type so the worker handles it like an eraser
+ * result.
  */
 export class DeletionFinalizationError extends Error {
   constructor(
@@ -44,10 +49,14 @@ export class DeletionFinalizationError extends Error {
  * Lock order: policy state → user → job, the same as acceptance, blocking
  * and RBAC changes, so they can't deadlock.
  *
- * 1. Locks. `succeeded` job + `deleted` user → already done, return
+ * 1. Before the transaction: reads `photo_key` and rechecks in storage that
+ *    the photo object is gone. Storage is slow compared with the database,
+ *    and `lockPolicy()` is the one lock every RBAC change, block and
+ *    deletion acceptance waits for, so no storage call happens under it.
+ * 2. Locks. `succeeded` job + `deleted` user → already done, return
  *    (idempotent). Otherwise the job must be `running` with this run's
- *    `attempts` (else the lease was taken over) and the user `deleting`.
- * 2. Rechecks that the profile photo object is gone.
+ *    `attempts` (else the lease was taken over), the user `deleting`, and
+ *    `photo_key` the same one checked in step 1.
  * 3. Deletes the user's registration, login, email-change and deletion
  *    challenges.
  * 4. Deletes the remaining `user_roles`; bumps the RBAC version only if
@@ -84,10 +93,32 @@ export class DeletionFinalizationService {
   /**
    * Returns on success (also when the deletion was already finished);
    * throws `DeletionFinalizationError` for a known refusal and any other
-   * error for a database problem.
+   * error for a database or storage problem.
    */
-  @Transactional()
   async finalize(claimed: ClaimedDeletionJob): Promise<void> {
+    const checkedPhotoKey = await this.findPhotoKey(claimed.userId);
+    await this.assertPhotoGone(checkedPhotoKey);
+    await this.anonymize(claimed, checkedPhotoKey);
+  }
+
+  /**
+   * Unlocked read, outside any transaction. A missing user gives `null`;
+   * the transaction then reports it as a consistency violation.
+   */
+  private async findPhotoKey(userId: string): Promise<string | null> {
+    const user = await this.usersRepository.findOne({
+      where: { id: userId },
+      select: { id: true, photoKey: true },
+    });
+    return user?.photoKey ?? null;
+  }
+
+  /** Steps 2-6, in one transaction. */
+  @Transactional()
+  private async anonymize(
+    claimed: ClaimedDeletionJob,
+    checkedPhotoKey: string | null,
+  ): Promise<void> {
     await this.policyChange.lockPolicy();
     const user = await this.usersService.findByIdForUpdate(claimed.userId);
     const job = await this.jobsRepository.findOne({
@@ -109,7 +140,7 @@ export class DeletionFinalizationService {
       job.attempts !== claimed.attempts
     ) {
       // Another worker took the job over; the worker's fenced write drops
-      // this run's result. Retryable, so nothing is marked `failed` here.
+      // this run's result.
       throw new DeletionFinalizationError(
         'retryable_failure',
         DeletionWorkerErrorCode.FINALIZATION_FAILED,
@@ -118,8 +149,15 @@ export class DeletionFinalizationService {
     if (user.status !== UserStatus.DELETING) {
       throw this.consistencyViolation();
     }
-
-    await this.assertPhotoGone(user.photoKey);
+    // The photo routes refuse a `deleting` user, so the key can't change
+    // after acceptance. If it did anyway, the check above proved nothing
+    // about the new object: the next run erases and checks it again.
+    if (user.photoKey !== checkedPhotoKey) {
+      throw new DeletionFinalizationError(
+        'retryable_failure',
+        DeletionWorkerErrorCode.PHOTO_STILL_PRESENT,
+      );
+    }
 
     await this.registrationChallenges.delete({ userId: user.id });
     await this.loginChallenges.delete({ userId: user.id });
@@ -157,10 +195,7 @@ export class DeletionFinalizationService {
    * The photo eraser deleted the object but left `photo_key`, so the key
    * is still here to check. `read`, not `delete`: deleting is the eraser's
    * job; this only proves it worked before the key is forgotten for good.
-   *
-   * This is one storage call while the rows are locked. The photo routes
-   * don't accept a `deleting` user, so the only cost is a short wait for
-   * other writers of this user or the RBAC policy.
+   * Runs before any lock is taken (see the class comment).
    */
   private async assertPhotoGone(photoKey: string | null): Promise<void> {
     if (!photoKey) {
@@ -190,7 +225,7 @@ export class DeletionFinalizationService {
 
   private consistencyViolation(): DeletionFinalizationError {
     return new DeletionFinalizationError(
-      'permanent_failure',
+      'retryable_failure',
       DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
     );
   }

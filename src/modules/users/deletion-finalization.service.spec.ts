@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 
-import type { Repository } from 'typeorm';
+import type { ObjectLiteral, Repository } from 'typeorm';
 
 import { ErasureFailureCode } from '@/core/erasure/user-data-eraser.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
@@ -38,6 +38,7 @@ describe('DeletionFinalizationService', () => {
   let bumpVersionLocked: jest.Mock;
   let read: jest.Mock;
   let usersUpdate: jest.Mock;
+  let usersFindOne: jest.Mock;
   let jobFindOne: jest.Mock;
   let jobUpdate: jest.Mock;
   let rolesDelete: jest.Mock;
@@ -51,11 +52,29 @@ describe('DeletionFinalizationService', () => {
       return Promise.resolve(value);
     });
 
-  const givenUser = (status: UserStatus, photoKey: string | null = null) =>
+  /**
+   * The same row for the unlocked photo-key read before the transaction
+   * and for the locked read inside it. `lockedPhotoKey` simulates a key
+   * that changed in between.
+   */
+  const givenUser = (
+    status: UserStatus,
+    photoKey: string | null = null,
+    lockedPhotoKey: string | null = photoKey,
+  ) => {
+    usersFindOne.mockImplementation(() => {
+      calls.push('readPhotoKey');
+      return Promise.resolve({ id: claimed.userId, photoKey });
+    });
     findByIdForUpdate.mockImplementation(() => {
       calls.push('lockUser');
-      return Promise.resolve({ id: claimed.userId, status, photoKey });
+      return Promise.resolve({
+        id: claimed.userId,
+        status,
+        photoKey: lockedPhotoKey,
+      });
     });
+  };
 
   const givenJob = (status: DeletionJobStatus, attempts = claimed.attempts) =>
     jobFindOne.mockImplementation(() => {
@@ -94,6 +113,7 @@ describe('DeletionFinalizationService', () => {
     bumpVersionLocked = step('bumpVersion', 8);
     read = jest.fn().mockResolvedValue({ status: 'not_found' });
     usersUpdate = step('updateUser');
+    usersFindOne = jest.fn();
     jobFindOne = jest.fn();
     jobUpdate = step('updateJob');
     rolesDelete = step('deleteRoles', { affected: 0 });
@@ -106,12 +126,14 @@ describe('DeletionFinalizationService', () => {
     givenUser(UserStatus.DELETING);
     givenJob(DeletionJobStatus.RUNNING);
 
-    const repo = (methods: object) => methods as unknown as Repository<never>;
+    // The type parameter is inferred from the constructor parameter.
+    const repo = <T extends ObjectLiteral>(methods: object) =>
+      methods as unknown as Repository<T>;
     service = new DeletionFinalizationService(
       { findByIdForUpdate } as unknown as UsersService,
       { lockPolicy, bumpVersionLocked } as unknown as RbacPolicyChangeService,
       { read } as unknown as StorageAdapter,
-      repo({ update: usersUpdate }),
+      repo({ update: usersUpdate, findOne: usersFindOne }),
       repo({ findOne: jobFindOne, update: jobUpdate }),
       repo({ delete: rolesDelete }),
       repo({ delete: challengeDeletes.registration }),
@@ -125,6 +147,7 @@ describe('DeletionFinalizationService', () => {
     await service.finalize(claimed);
 
     expect(calls).toEqual([
+      'readPhotoKey',
       'lockPolicy',
       'lockUser',
       'lockJob',
@@ -201,23 +224,24 @@ describe('DeletionFinalizationService', () => {
   });
 
   it.each([UserStatus.ACTIVE, UserStatus.BLOCKED, UserStatus.DELETED])(
-    'is a permanent consistency violation for a %s user with a running job',
+    'is a retryable consistency violation for a %s user with a running job',
     async (status) => {
       givenUser(status);
 
       await expectRefusal(
-        'permanent_failure',
+        'retryable_failure',
         DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
       );
       noWrites();
     },
   );
 
-  it('is a permanent consistency violation when the user is missing', async () => {
+  it('is a retryable consistency violation when the user is missing', async () => {
+    usersFindOne.mockResolvedValue(null);
     findByIdForUpdate.mockResolvedValue(null);
 
     await expectRefusal(
-      'permanent_failure',
+      'retryable_failure',
       DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
     );
   });
@@ -227,11 +251,31 @@ describe('DeletionFinalizationService', () => {
 
     beforeEach(() => givenUser(UserStatus.DELETING, photoKey));
 
-    it('passes when storage no longer has the object', async () => {
+    it('checks storage before taking any lock', async () => {
+      read.mockImplementation(() => {
+        calls.push('storageRead');
+        return Promise.resolve({ status: 'not_found' });
+      });
+
       await service.finalize(claimed);
 
       expect(read).toHaveBeenCalledWith(photoKey);
+      expect(calls.slice(0, 3)).toEqual([
+        'readPhotoKey',
+        'storageRead',
+        'lockPolicy',
+      ]);
       expect(usersUpdate).toHaveBeenCalled();
+    });
+
+    it('refuses as retryable when the key changed before the lock', async () => {
+      givenUser(UserStatus.DELETING, photoKey, 'avatars/other.webp');
+
+      await expectRefusal(
+        'retryable_failure',
+        DeletionWorkerErrorCode.PHOTO_STILL_PRESENT,
+      );
+      noWrites();
     });
 
     it('refuses as retryable when the object is still there', async () => {
@@ -243,6 +287,7 @@ describe('DeletionFinalizationService', () => {
         DeletionWorkerErrorCode.PHOTO_STILL_PRESENT,
       );
       expect(stream.destroyed).toBe(true);
+      expect(lockPolicy).not.toHaveBeenCalled();
       noWrites();
     });
 
@@ -259,6 +304,7 @@ describe('DeletionFinalizationService', () => {
         'retryable_failure',
         ErasureFailureCode.STORAGE_UNAVAILABLE,
       );
+      expect(lockPolicy).not.toHaveBeenCalled();
       noWrites();
     });
 

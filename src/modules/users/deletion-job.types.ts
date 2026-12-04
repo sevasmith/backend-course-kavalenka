@@ -63,8 +63,10 @@ export const DELETION_POLL_INTERVAL_MS = 10_000;
  * - `photo_still_present`: the finalization found the profile photo object
  *   still in storage; retryable (the next run's eraser deletes it again).
  * - `consistency_violation`: the finalization found the user or the job in
- *   a state the deletion can't continue from (user not `deleting`, job not
- *   `running`); permanent, needs a manual look.
+ *   a state the deletion can't continue from (user missing or not
+ *   `deleting`). Retryable like every finalization that did not commit
+ *   (1.6 §1.3.5, step 6); after the last run the job is `failed` and needs
+ *   a manual look.
  * - `lease_expired`: the last allowed run never reported back (the process
  *   crashed or ran past its lease), so no run is left.
  */

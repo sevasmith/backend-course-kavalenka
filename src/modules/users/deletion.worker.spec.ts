@@ -216,15 +216,15 @@ describe('DeletionWorker', () => {
     it('records the outcome and code of a known finalization refusal', async () => {
       finalize.mockRejectedValue(
         new DeletionFinalizationError(
-          'permanent_failure',
+          'retryable_failure',
           DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
         ),
       );
 
-      await expect(worker.processJob(job)).resolves.toBe('failed');
+      await expect(worker.processJob(job)).resolves.toBe('retry');
 
       expect(updatedFields()).toMatchObject({
-        status: DeletionJobStatus.FAILED,
+        status: DeletionJobStatus.QUEUED,
         lastErrorCode: DeletionWorkerErrorCode.CONSISTENCY_VIOLATION,
       });
     });
