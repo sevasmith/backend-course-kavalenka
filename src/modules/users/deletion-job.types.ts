@@ -39,3 +39,48 @@ export const DELETION_KEY_CONFLICT_MESSAGE =
  */
 export const DELETION_CONSISTENCY_MESSAGE =
   'Account deletion is temporarily unavailable';
+
+/**
+ * Worker runs per job, the first one included (1.6: "retried up to five
+ * times with a one-minute pause"). The fifth failed run moves the job to
+ * `failed`; the user stays `deleting`.
+ */
+export const DELETION_MAX_RUNS = 5;
+
+/** Pause before a retryable failure is tried again (1.6: one minute). */
+export const DELETION_RETRY_DELAY_SECONDS = 60;
+
+/** How often each instance looks for a due deletion job. */
+export const DELETION_POLL_INTERVAL_MS = 10_000;
+
+/**
+ * `last_error_code` values the worker itself writes, next to the codes the
+ * erasers return (`ErasureFailureCode`). Safe machine codes only.
+ *
+ * - `eraser_threw`: an eraser broke its contract and threw instead of
+ *   returning a result; treated as retryable.
+ * - `finalization_failed`: the final anonymization transaction failed.
+ * - `lease_expired`: the last allowed run never reported back (the process
+ *   crashed or ran past its lease), so no run is left.
+ */
+export const DeletionWorkerErrorCode = {
+  ERASER_THREW: 'eraser_threw',
+  FINALIZATION_FAILED: 'finalization_failed',
+  LEASE_EXPIRED: 'lease_expired',
+} as const;
+
+export type DeletionWorkerErrorCode =
+  (typeof DeletionWorkerErrorCode)[keyof typeof DeletionWorkerErrorCode];
+
+/**
+ * The columns the worker needs from a job it claimed. `attempts` is the
+ * value after the claim and serves as a fencing token: every later write
+ * of this run requires the job to still be `running` with the same
+ * `attempts`, so a run whose lease expired and was taken over by another
+ * worker can no longer change the job.
+ */
+export interface ClaimedDeletionJob {
+  id: string;
+  userId: string;
+  attempts: number;
+}

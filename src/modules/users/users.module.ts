@@ -10,10 +10,12 @@ import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { UserRole } from '@/modules/rbac/user-role.entity';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionFinalizationService } from './deletion-finalization.service';
 import { DeletionStatusService } from './deletion-status.service';
 import { DeletionChallenge } from './deletion-challenge.entity';
 import { DeletionChallengeService } from './deletion-challenge.service';
 import { DeletionJob } from './deletion-job.entity';
+import { DeletionWorker } from './deletion.worker';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeService } from './email-change-challenge.service';
 import { EmailChangeAuditLogger } from './email-change-audit';
@@ -80,6 +82,10 @@ import { UsersService } from './users.service';
     DeletionAcceptanceService,
     // Reads the job for `GET /users/{userId}/deletion-status` (1.6).
     DeletionStatusService,
+    // Runs accepted deletions in the background: erasers, then the final
+    // anonymization (1.6).
+    DeletionWorker,
+    DeletionFinalizationService,
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
     UsersReadAuditLogger,
