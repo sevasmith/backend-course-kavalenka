@@ -25,6 +25,7 @@ HEALTH_CHECK_ENABLED=true
 | --------- | --------------------------------------------------------------------- |
 | `rbac`    | the RBAC policy snapshot can't be loaded or its version can't be read |
 | `erasers` | a module that stores user data has no registered eraser (1.6)         |
+| `userListCursorKeys` | the active user-list cursor key is missing, or a key is blank or shorter than 32 bytes (1.7) |
 
 ## Adding New Health Checks
 

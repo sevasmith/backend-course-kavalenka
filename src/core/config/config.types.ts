@@ -119,6 +119,17 @@ export interface Config {
   DELETION_WORKER_LEASE_SECONDS: number;
 
   /**
+   * User list options (1.7)
+   */
+  /** The `kid` that signs new list cursors. Must be in the key ring. */
+  USER_LIST_CURSOR_ACTIVE_KEY_ID: string;
+  /**
+   * The cursor key ring: `kid` → HMAC-SHA256 secret (at least 32 bytes
+   * each). Set as a JSON object in the env, parsed into a `Map`.
+   */
+  USER_LIST_CURSOR_HMAC_KEYS: ReadonlyMap<string, string>;
+
+  /**
    * RBAC options
    */
   /**
