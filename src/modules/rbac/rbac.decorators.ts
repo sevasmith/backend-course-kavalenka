@@ -6,12 +6,14 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 
+import { omitUserIdsFromLogs } from '@/core/logging/request-context';
 import { RBAC_NAME_PATTERN } from './dto/rbac-fields';
 import type { AuthenticatedRequest } from './rbac.guard';
 
 export const IS_PUBLIC_KEY = 'rbac:isPublic';
 export const REQUIRED_PERMISSION_KEY = 'rbac:requiredPermission';
 export const RECEIPT_HEADER_KEY = 'rbac:receiptHeader';
+export const AUDIT_WITHOUT_USER_IDS_KEY = 'rbac:auditWithoutUserIds';
 
 export interface RequiredPermission {
   permission: string;
@@ -36,6 +38,35 @@ export const RequirePermission = (permission: string, action: string) =>
  */
 export const ReceiptHeader = (header: string) =>
   SetMetadata<string, string>(RECEIPT_HEADER_KEY, header);
+
+/**
+ * The route's logs must not carry user ids: no `actorUserId` or target id
+ * in the RBAC audit and no `userId` in the 401 lines of `AccessCheckGuard`
+ * (1.6 §1.5, the deletion routes). Everything else stays: permission,
+ * action, operation, category, policy version, request id and result.
+ * Other routes keep logging ids (1.3 §1.5).
+ */
+export const AuditWithoutUserIds = () =>
+  SetMetadata<string, boolean>(AUDIT_WITHOUT_USER_IDS_KEY, true);
+
+/**
+ * Reads `@AuditWithoutUserIds()` and, if the route has it, marks the
+ * request context so every logger of this request leaves user ids out,
+ * including those that run without the route at hand. Called by the
+ * guards that can log an id, so it works whatever their order.
+ */
+export function applyAuditWithoutUserIds(
+  reflector: Reflector,
+  context: ExecutionContext,
+): void {
+  const marked = reflector.getAllAndOverride<boolean | undefined>(
+    AUDIT_WITHOUT_USER_IDS_KEY,
+    [context.getHandler(), context.getClass()],
+  );
+  if (marked) {
+    omitUserIdsFromLogs();
+  }
+}
 
 /**
  * The id of the user making the request, from the auth context only (never

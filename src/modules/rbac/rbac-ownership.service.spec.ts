@@ -1,6 +1,8 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
+import { ClsServiceManager } from 'nestjs-cls';
 
 import { ErrorCode } from '@/core/http/api-error';
+import { omitUserIdsFromLogs } from '@/core/logging/request-context';
 import { RbacAuditLogger } from './rbac-audit.logger';
 import { RbacAuthorizationService } from './rbac-authorization.service';
 import { RbacOwnershipService } from './rbac-ownership.service';
@@ -145,6 +147,35 @@ describe('RbacOwnershipService', () => {
         RbacPolicyUnavailableError,
       );
       expect(accessDenied).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('in a request marked by @AuditWithoutUserIds() (1.6 §1.5)', () => {
+    const cls = ClsServiceManager.getClsService();
+    const deleteCheck = {
+      ...check,
+      anyAction: 'delete_any',
+      operation: 'UsersController.deleteUser',
+    };
+
+    it('logs the users@delete_any denial without the actor id', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      authorize.mockResolvedValue({ allowed: false, policyVersion: 5 });
+      service = new RbacOwnershipService(
+        { authorize } as unknown as RbacAuthorizationService,
+        new RbacAuditLogger(),
+      );
+
+      await expect(
+        cls.run(() => {
+          omitUserIdsFromLogs();
+          return service.assertOwnerOrAny(deleteCheck);
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(warn).toHaveBeenCalledWith(
+        'rbac.access.denied permission=users action=delete_any operation=UsersController.deleteUser policyVersion=5 category=ownership_denied result=403',
+      );
+      warn.mockRestore();
     });
   });
 });

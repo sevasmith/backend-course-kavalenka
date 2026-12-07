@@ -17,7 +17,15 @@ import { UserStatus } from './user.types';
  *
  * `photo_key` is an opaque storage key, never a URL. The public
  * `photoUrl` is built from config, so it is not stored here.
+ *
+ * A `deleted` user is anonymized (1.6): no password hash, no name, no photo.
+ * `password_hash` is null exactly when `status = deleted`, so only a deleted
+ * user can lack a hash and no deleted user keeps one.
  */
+@Check(
+  'CHK_users_deleted_state',
+  `("status" = 'deleted') = ("password_hash" IS NULL) AND ("status" <> 'deleted' OR ("display_name" IS NULL AND "photo_key" IS NULL))`,
+)
 @Check(
   'CHK_users_display_name',
   `"display_name" IS NULL OR (char_length("display_name") BETWEEN 1 AND 80 AND "display_name" !~ '[\\u0001-\\u001f\\u007f-\\u009f]')`,
@@ -30,8 +38,8 @@ export class User {
   @Column({ type: 'text', unique: true })
   email: string;
 
-  @Column({ name: 'password_hash', type: 'text' })
-  passwordHash: string;
+  @Column({ name: 'password_hash', type: 'text', nullable: true })
+  passwordHash: string | null;
 
   @Column({ name: 'display_name', type: 'text', nullable: true })
   displayName: string | null;

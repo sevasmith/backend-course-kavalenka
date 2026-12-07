@@ -15,11 +15,18 @@ import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { USER_ID_PATTERN } from './user-id';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
+import { DeletionStatusThrottleGuard } from './deletion-status-throttle.guard';
+import { DELETION_RECEIPT_HEADER } from './deletion-status.service';
+import { IDEMPOTENCY_KEY_HEADER } from './idempotency-key';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
 import { UsersWriteThrottleGuard } from './users-write-throttle.guard';
 import { UsersController } from './users.controller';
 import { EmailChangeService } from './email-change.service';
+import { RbacGuard } from '@/modules/rbac/rbac.guard';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import { DeletionStatusService } from './deletion-status.service';
+import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
 
@@ -40,6 +47,10 @@ describe('Users OpenAPI document', () => {
         { provide: STORAGE_ADAPTER, useValue: {} },
         { provide: EmailChangeService, useValue: {} },
         { provide: UserPhotoService, useValue: {} },
+        { provide: SelfDeletionService, useValue: {} },
+        { provide: DeletionAcceptanceService, useValue: {} },
+        { provide: DeletionStatusService, useValue: {} },
+        { provide: RbacGuard, useValue: {} },
         { provide: ConfigService, useValue: { get: () => '' } },
       ],
     })
@@ -47,6 +58,8 @@ describe('Users OpenAPI document', () => {
       .overrideGuard(UsersReadThrottleGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(UsersWriteThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(DeletionStatusThrottleGuard)
       .useValue({ canActivate: () => true })
       .overrideInterceptor(UsersReadAuditInterceptor)
       .useValue({ intercept: () => undefined })
@@ -66,6 +79,10 @@ describe('Users OpenAPI document', () => {
   const EMAIL_CHANGE = '/users/{userId}/email-change';
   const EMAIL_CHANGE_RESEND = '/users/{userId}/email-change/resend';
   const EMAIL_CHANGE_CONFIRM = '/users/{userId}/email-change/confirm';
+  const DELETION_CHALLENGE = '/users/{userId}/deletion-challenge';
+  const DELETION_CHALLENGE_RESEND = '/users/{userId}/deletion-challenge/resend';
+  const DELETION_CONFIRM = '/users/{userId}/deletion-confirm';
+  const DELETION_STATUS = '/users/{userId}/deletion-status';
 
   const get = (path: string): OperationObject => {
     const found = document.paths[path]?.get;
@@ -84,12 +101,17 @@ describe('Users OpenAPI document', () => {
         EMAIL_CHANGE,
         EMAIL_CHANGE_RESEND,
         EMAIL_CHANGE_CONFIRM,
+        DELETION_CHALLENGE,
+        DELETION_CHALLENGE_RESEND,
+        DELETION_CONFIRM,
+        DELETION_STATUS,
       ].sort(),
     );
     expect(Object.keys(document.paths[EMAIL_CHANGE])).toEqual(['post']);
     expect(Object.keys(document.paths[EMAIL_CHANGE_RESEND])).toEqual(['post']);
     expect(Object.keys(document.paths[EMAIL_CHANGE_CONFIRM])).toEqual(['post']);
     expect(Object.keys(document.paths[PROFILE]).sort()).toEqual([
+      'delete',
       'get',
       'patch',
     ]);
@@ -441,6 +463,181 @@ describe('Users OpenAPI document', () => {
       expect(schema.oneOf.every((form) => !form.additionalProperties)).toBe(
         true,
       );
+    });
+  });
+  describe('deletion routes (1.6)', () => {
+    type Method = 'post' | 'delete' | 'get';
+    const op = (method: Method, path: string): OperationObject => {
+      const found = document.paths[path]?.[method];
+      if (!found) throw new Error(`${method} ${path} is not documented`);
+      return found;
+    };
+    const res = (method: Method, path: string, status: string) =>
+      op(method, path).responses[status] as ResponseObject;
+    const text = (method: Method, path: string, status: string) =>
+      res(method, path, status).description;
+    const headers = (method: Method, path: string) =>
+      ((op(method, path).parameters ?? []) as ParameterObject[])
+        .filter((p) => p.in === 'header')
+        .map((p) => p.name)
+        .sort();
+
+    const START: [Method, string] = ['post', DELETION_CHALLENGE];
+    const RESEND: [Method, string] = ['post', DELETION_CHALLENGE_RESEND];
+    const CONFIRM: [Method, string] = ['post', DELETION_CONFIRM];
+    const ADMIN_DELETE: [Method, string] = ['delete', PROFILE];
+    const STATUS: [Method, string] = ['get', DELETION_STATUS];
+    const WRITES = [START, RESEND, CONFIRM, ADMIN_DELETE];
+    const ALL = [...WRITES, STATUS];
+    const ref = (name: string) => ({
+      'application/json': { schema: { $ref: `#/components/schemas/${name}` } },
+    });
+
+    it.each([
+      [...START, ['202', '400', '401', '403', '409', '429', '503']],
+      [...RESEND, ['202', '400', '401', '403', '409', '415', '429', '503']],
+      [...CONFIRM, ['202', '400', '401', '403', '409', '415', '429', '503']],
+      [
+        ...ADMIN_DELETE,
+        ['202', '400', '401', '403', '404', '409', '429', '503'],
+      ],
+      [...STATUS, ['200', '400', '401', '403', '404', '429', '503']],
+    ] as [Method, string, string[]][])(
+      '%s %s documents exactly its statuses',
+      (method, path, statuses) => {
+        expect(Object.keys(op(method, path).responses).sort()).toEqual(
+          [...statuses].sort(),
+        );
+      },
+    );
+
+    it.each(WRITES)(
+      '%s %s needs the cookie and names users@delete and csrf_rejected',
+      (method, path) => {
+        expect(op(method, path).security).toEqual([{ access_token: [] }]);
+        expect(text(method, path, '403')).toContain('permission_denied');
+        expect(text(method, path, '403')).toContain('users@delete');
+        expect(text(method, path, '403')).toContain('ownership_denied');
+        expect(text(method, path, '403')).toContain('csrf_rejected');
+        expect(text(method, path, '403')).not.toContain('users@update');
+      },
+    );
+
+    it.each(ALL)('%s %s replaces the read texts', (method, path) => {
+      expect(text(method, path, '400')).toContain('bad_request');
+      expect(text(method, path, '429')).toContain('rate_limit_exceeded');
+      expect(text(method, path, '429')).not.toContain('120/min');
+      expect(text(method, path, '503')).toContain('service_unavailable');
+      expect(text(method, path, '503')).toContain('authorization_unavailable');
+    });
+
+    it('the challenge routes: headers, bodies, 202 and the 503 after the commit', () => {
+      expect(headers(...START)).toEqual([CSRF_HEADER]);
+      expect(headers(...RESEND)).toEqual([CSRF_HEADER]);
+      expect(op(...START).requestBody).toBeUndefined();
+      expect((op(...RESEND).requestBody as RequestBodyObject).content).toEqual(
+        ref('ResendDeletionChallengeDto'),
+      );
+
+      for (const route of [START, RESEND]) {
+        expect(res(...route, '202').content).toEqual(
+          ref('DeletionChallengeAcceptedDto'),
+        );
+        expect(res(...route, '503').content).toEqual(
+          ref('DeletionChallengeUnavailableErrorDto'),
+        );
+        expect(text(...route, '401')).toContain('invalid_session');
+        expect(text(...route, '409')).toContain('conflict');
+        expect(text(...route, '429')).toContain('60-second pause');
+        expect(text(...route, '429')).toContain('5 deletion emails');
+      }
+      expect(text(...RESEND, '429')).toContain('attempts_exhausted');
+
+      const schema = document.components?.schemas
+        ?.DeletionChallengeUnavailableErrorDto as {
+        properties: Record<string, unknown>;
+        required?: string[];
+      };
+      expect(Object.keys(schema.properties).sort()).toEqual(
+        [
+          'statusCode',
+          'code',
+          'message',
+          'confirmationRequired',
+          'method',
+          'challengeId',
+          'retryAfterSeconds',
+        ].sort(),
+      );
+      expect(schema.required?.sort()).toEqual(
+        ['statusCode', 'code', 'message'].sort(),
+      );
+    });
+
+    it.each([CONFIRM, ADMIN_DELETE])(
+      '%s %s requires Idempotency-Key and returns the receipt',
+      (method, path) => {
+        expect(headers(method, path)).toEqual(
+          [CSRF_HEADER, IDEMPOTENCY_KEY_HEADER].sort(),
+        );
+        const key = (op(method, path).parameters as ParameterObject[]).find(
+          (p) => p.name === IDEMPOTENCY_KEY_HEADER,
+        );
+        expect(key).toMatchObject({
+          in: 'header',
+          required: true,
+          schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+        });
+        expect(text(method, path, '400')).toContain(IDEMPOTENCY_KEY_HEADER);
+        expect(res(method, path, '202').content).toEqual(
+          ref('DeletionAcceptedDto'),
+        );
+        expect(text(method, path, '409')).toContain(IDEMPOTENCY_KEY_HEADER);
+        expect(text(method, path, '409')).toContain('rbac@manage');
+      },
+    );
+
+    it('confirm takes either {challengeId, code} or {token}', () => {
+      const body = op(...CONFIRM).requestBody as RequestBodyObject;
+      const schema = body.content['application/json'].schema as {
+        oneOf: { required: string[]; additionalProperties: boolean }[];
+      };
+      expect(schema.oneOf.map((form) => form.required)).toEqual([
+        ['challengeId', 'code'],
+        ['token'],
+      ]);
+      expect(schema.oneOf.every((form) => !form.additionalProperties)).toBe(
+        true,
+      );
+      expect(text(...CONFIRM, '401')).toContain('user_inactive');
+      expect(text(...CONFIRM, '429')).toContain('attempts_exhausted');
+    });
+
+    it('admin DELETE refuses your own id and has no body', () => {
+      expect(op(...ADMIN_DELETE).requestBody).toBeUndefined();
+      expect(text(...ADMIN_DELETE, '403')).toContain(
+        'self_confirmation_required',
+      );
+      expect(text(...ADMIN_DELETE, '404')).toContain('not_found');
+    });
+
+    it('status: the receipt header needs no cookie, 60 per IP a minute', () => {
+      // Either the cookie (Admin branch) or nothing (Self branch, receipt).
+      expect(op(...STATUS).security).toEqual([{ access_token: [] }, {}]);
+      expect(headers(...STATUS)).toEqual([DELETION_RECEIPT_HEADER]);
+      const receipt = (op(...STATUS).parameters as ParameterObject[]).find(
+        (p) => p.name === DELETION_RECEIPT_HEADER,
+      );
+      expect(receipt).toMatchObject({
+        in: 'header',
+        required: false,
+        schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+      });
+      expect(res(...STATUS, '200').content).toEqual(ref('DeletionStatusDto'));
+      expect(text(...STATUS, '401')).toContain('Admin branch only');
+      expect(text(...STATUS, '403')).toContain('users@delete_any');
+      expect(text(...STATUS, '404')).toContain(DELETION_RECEIPT_HEADER);
+      expect(text(...STATUS, '429')).toContain('60 requests a minute');
     });
   });
 });

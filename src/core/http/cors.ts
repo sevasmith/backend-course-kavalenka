@@ -14,7 +14,9 @@ import { CSRF_HEADER } from './csrf.guard';
  * - `allowedHeaders`: only what the API reads. `X-CSRF-Protection` must be
  *   here, or the preflight blocks it and every cross-origin POST fails the
  *   CSRF check. Without this list the plugin would allow any header the
- *   browser asks for.
+ *   browser asks for. `Idempotency-Key` (deletion confirm and the admin
+ *   DELETE) and `Deletion-Receipt` (the Self deletion status) are written
+ *   out here, not imported, so `core` doesn't depend on the users module.
  *
  * CORS only decides which pages may read responses and send these headers.
  * It doesn't block requests on the server: `CsrfGuard` does that.
@@ -25,7 +27,12 @@ export function setupCors(app: NestFastifyApplication): void {
   app.enableCors({
     origin: configService.get('TRUSTED_ORIGINS'),
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],
-    allowedHeaders: ['Content-Type', CSRF_HEADER],
+    allowedHeaders: [
+      'Content-Type',
+      CSRF_HEADER,
+      'Idempotency-Key',
+      'Deletion-Receipt',
+    ],
     credentials: true,
     preflightContinue: false,
     optionsSuccessStatus: 204,

@@ -238,11 +238,7 @@ export class UsersService {
     if (isBlocking) {
       // A blocked user can't finish a login or an email change. Access and
       // refresh already stop working through the status check.
-      await this.consumeLoginChallenges(user.id);
-      await this.consumeEmailChallenges(
-        user.id,
-        EmailChangeChallengeConsumedReason.USER_INACTIVE,
-      );
+      await this.consumeChallengesOfInactiveUser(user.id);
     }
 
     // `active` <-> `blocked` (theory 1.5 §1.5): the only status change a
@@ -481,6 +477,20 @@ export class UsersService {
   }
 
   /** At most one row: the partial unique index allows one unconsumed. */
+  /**
+   * The user stopped being `active` (blocked, or a deletion was accepted):
+   * consume their open login and email-change challenges as `user_inactive`,
+   * so neither can be finished. Must run in the transaction that changes
+   * the status, with the user row locked.
+   */
+  async consumeChallengesOfInactiveUser(userId: string): Promise<void> {
+    await this.consumeLoginChallenges(userId);
+    await this.consumeEmailChallenges(
+      userId,
+      EmailChangeChallengeConsumedReason.USER_INACTIVE,
+    );
+  }
+
   private async consumeEmailChallenges(
     userId: string,
     reason: EmailChangeChallengeConsumedReason,

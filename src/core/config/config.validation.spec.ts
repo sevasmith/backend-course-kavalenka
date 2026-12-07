@@ -25,6 +25,7 @@ describe('configValidationSchema', () => {
     LOGIN_CHALLENGE_HMAC_KEY: 'l'.repeat(32),
     AUDIT_LOG_HMAC_KEY: 'g'.repeat(32),
     EMAIL_CHANGE_HMAC_KEY: 'e'.repeat(32),
+    DELETION_CHALLENGE_HMAC_KEY: 'd'.repeat(32),
     JWT_ISSUER: 'test-issuer',
     JWT_AUDIENCE: 'test-audience',
     SMTP_HOST: 'localhost',
@@ -84,6 +85,7 @@ describe('configValidationSchema', () => {
       'REGISTRATION_CHALLENGE_HMAC_KEY',
       'AUDIT_LOG_HMAC_KEY',
       'EMAIL_CHANGE_HMAC_KEY',
+      'DELETION_CHALLENGE_HMAC_KEY',
     ] as const;
 
     it.each(keys)('%s is required', (key) => {
@@ -143,6 +145,11 @@ describe('configValidationSchema', () => {
       ['JWT_ACCESS_SECRET', 'EMAIL_CHANGE_HMAC_KEY'],
       ['LOGIN_CHALLENGE_HMAC_KEY', 'EMAIL_CHANGE_HMAC_KEY'],
       ['REGISTRATION_CHALLENGE_HMAC_KEY', 'EMAIL_CHANGE_HMAC_KEY'],
+      ['JWT_ACCESS_SECRET', 'DELETION_CHALLENGE_HMAC_KEY'],
+      ['JWT_REFRESH_SECRET', 'DELETION_CHALLENGE_HMAC_KEY'],
+      ['LOGIN_CHALLENGE_HMAC_KEY', 'DELETION_CHALLENGE_HMAC_KEY'],
+      ['REGISTRATION_CHALLENGE_HMAC_KEY', 'DELETION_CHALLENGE_HMAC_KEY'],
+      ['EMAIL_CHANGE_HMAC_KEY', 'DELETION_CHALLENGE_HMAC_KEY'],
     ])('rejects %s equal to %s', (first, second) => {
       const shared = 's'.repeat(32);
 
@@ -259,6 +266,101 @@ describe('configValidationSchema', () => {
       });
 
       expect(error?.message).toContain('EMAIL_CHANGE_CONFIRM_URL');
+    });
+  });
+
+  describe('user deletion', () => {
+    it('uses the otp method and a 300 s lease by default', () => {
+      const value = parse(validEnv);
+
+      expect(value.DELETION_CONFIRMATION_METHOD).toBe('otp');
+      expect(value.DELETION_WORKER_LEASE_SECONDS).toBe(300);
+    });
+
+    it.each(['sms', 'OTP', ''])('rejects the method %p', (method) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        DELETION_CONFIRMATION_METHOD: method,
+      });
+
+      expect(error?.message).toContain('DELETION_CONFIRMATION_METHOD');
+    });
+
+    it('does not need DELETION_CONFIRM_URL for otp', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        DELETION_CONFIRMATION_METHOD: 'otp',
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it('requires DELETION_CONFIRM_URL for magic_link', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        DELETION_CONFIRMATION_METHOD: 'magic_link',
+      });
+
+      expect(error?.message).toContain('DELETION_CONFIRM_URL');
+    });
+
+    it('accepts magic_link with a URL', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        DELETION_CONFIRMATION_METHOD: 'magic_link',
+        DELETION_CONFIRM_URL: 'http://localhost:3000/delete-account/confirm',
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it('rejects a confirm URL that is not http(s)', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        DELETION_CONFIRMATION_METHOD: 'magic_link',
+        DELETION_CONFIRM_URL: 'javascript:alert(1)',
+      });
+
+      expect(error?.message).toContain('DELETION_CONFIRM_URL');
+    });
+
+    it.each(['0', '-1', '1.5', 'abc'])(
+      'DELETION_WORKER_LEASE_SECONDS rejects %p',
+      (lease) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          DELETION_WORKER_LEASE_SECONDS: lease,
+        });
+
+        expect(error?.message).toContain('DELETION_WORKER_LEASE_SECONDS');
+      },
+    );
+  });
+
+  describe('deletion throttling', () => {
+    it('defaults to the theory limits', () => {
+      const value = parse(validEnv);
+
+      expect(value.THROTTLE_DELETION_CHALLENGE_TTL).toBe(3600000);
+      expect(value.THROTTLE_DELETION_CHALLENGE_LIMIT).toBe(5);
+      expect(value.THROTTLE_DELETION_STATUS_TTL).toBe(60000);
+      expect(value.THROTTLE_DELETION_STATUS_LIMIT).toBe(60);
+    });
+
+    it.each([
+      'THROTTLE_DELETION_CHALLENGE_TTL',
+      'THROTTLE_DELETION_CHALLENGE_LIMIT',
+      'THROTTLE_DELETION_STATUS_TTL',
+      'THROTTLE_DELETION_STATUS_LIMIT',
+    ])('%s rejects zero and fractions', (key) => {
+      for (const value of ['0', '-1', '1.5']) {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          [key]: value,
+        });
+
+        expect(error?.message).toContain(key);
+      }
     });
   });
 

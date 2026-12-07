@@ -5,8 +5,10 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { ClsServiceManager } from 'nestjs-cls';
 
 import {
+  AuditWithoutUserIds,
   Public,
   ReceiptHeader,
   RequirePermission,
@@ -25,6 +27,10 @@ class TestController {
 
   @RequirePermission('users', 'read')
   protected() {}
+
+  @AuditWithoutUserIds()
+  @RequirePermission('users', 'delete')
+  deletion() {}
 
   undeclared() {}
 
@@ -253,5 +259,37 @@ describe('AccessCheckGuard', () => {
     verifyAccess.mockReturnValue({ ok: false, reason: TokenFailure.MISSING });
 
     await expectInvalidSession({ user: { id: userId } });
+  });
+
+  describe('@AuditWithoutUserIds() (1.6 §1.5)', () => {
+    const cls = ClsServiceManager.getClsService();
+    const run = (method: string) =>
+      cls.run(() =>
+        guard
+          .canActivate(contextFor(method, protectedRequest()))
+          .catch((e: unknown) => e),
+      );
+
+    beforeEach(() => {
+      verifyAccess.mockReturnValue({ ok: true, userId });
+      findStatusById.mockResolvedValue({
+        id: userId,
+        status: UserStatus.DELETING,
+      });
+    });
+
+    it('logs the 401 without the user id on a marked route', async () => {
+      expect(await run('deletion')).toBeInstanceOf(UnauthorizedException);
+      expect(warn).toHaveBeenCalledWith(
+        'access.refused status=401 category=user_inactive detail=deleting',
+      );
+    });
+
+    it('keeps the user id on a route without the marker', async () => {
+      expect(await run('protected')).toBeInstanceOf(UnauthorizedException);
+      expect(warn).toHaveBeenCalledWith(
+        `access.refused status=401 category=user_inactive detail=deleting userId=${userId}`,
+      );
+    });
   });
 });

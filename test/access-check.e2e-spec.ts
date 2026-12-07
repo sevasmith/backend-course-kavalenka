@@ -90,10 +90,11 @@ describe('Access check (e2e)', () => {
     'answers 401 at once when the user becomes %s',
     async (status) => {
       const { email, accessCookie } = await loginAsNewUser();
-      await db.query(`UPDATE users SET status = $1 WHERE email = $2`, [
-        status,
-        email,
-      ]);
+      // A deleted user has no hash (CHK_users_deleted_state).
+      await db.query(
+        `UPDATE users SET status = $1::user_status, password_hash = CASE WHEN $1::user_status = 'deleted' THEN NULL ELSE password_hash END WHERE email = $2`,
+        [status, email],
+      );
 
       expectInvalidSession(
         await http().get(protectedUrl).set('Cookie', accessCookie),

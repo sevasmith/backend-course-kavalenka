@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { HealthCheckService } from '@nestjs/terminus';
 import { HealthService } from './health.service';
+import { UserDataErasersHealthIndicator } from '@/core/erasure/user-data-erasers.health';
 import { RbacPolicyHealthIndicator } from '@/modules/rbac/rbac-policy.health';
 
 describe('HealthService', () => {
@@ -13,6 +14,10 @@ describe('HealthService', () => {
         { provide: HealthCheckService, useValue: { check: jest.fn() } },
         {
           provide: RbacPolicyHealthIndicator,
+          useValue: { isHealthy: jest.fn() },
+        },
+        {
+          provide: UserDataErasersHealthIndicator,
           useValue: { isHealthy: jest.fn() },
         },
       ],

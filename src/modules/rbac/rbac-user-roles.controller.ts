@@ -47,7 +47,10 @@ export class RbacUserRolesController {
   @ApiOkResponse({ type: UserRolesResponse })
   @ApiErrorResponse(400)
   @ApiErrorResponse(404, '`not_found`: the user or a role does not exist.')
-  @ApiErrorResponse(409, '`conflict`: no active user would keep `rbac@manage`.')
+  @ApiErrorResponse(
+    409,
+    '`conflict`: the user is `deleting` or `deleted`, or no active user would keep `rbac@manage`.',
+  )
   replace(
     @ActorUserId() actorUserId: string,
     @Param('userId', ParseUUIDPipe) userId: string,

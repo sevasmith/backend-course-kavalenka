@@ -4,12 +4,16 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { In } from 'typeorm';
 
 import { User } from '@/modules/users/user.entity';
+import { UserStatus } from '@/modules/users/user.types';
 import { RbacAuditLogger } from './rbac-audit.logger';
 import {
   RbacManageInvariantError,
   RbacPolicyChangeService,
 } from './rbac-policy-change.service';
-import { RbacUserRolesService } from './rbac-user-roles.service';
+import {
+  RbacUserRolesService,
+  UserRolesNotAssignableError,
+} from './rbac-user-roles.service';
 import { Role } from './role.entity';
 import { UserRole } from './user-role.entity';
 
@@ -23,7 +27,7 @@ describe('RbacUserRolesService', () => {
   let service: RbacUserRolesService;
   let userRoles: { findBy: jest.Mock; delete: jest.Mock; insert: jest.Mock };
   let roles: { countBy: jest.Mock };
-  let users: { existsBy: jest.Mock };
+  let users: { existsBy: jest.Mock; findOne: jest.Mock };
   let policyChange: { apply: jest.Mock };
   let audit: { adminChange: jest.Mock };
 
@@ -34,7 +38,12 @@ describe('RbacUserRolesService', () => {
       insert: jest.fn().mockResolvedValue(undefined),
     };
     roles = { countBy: jest.fn().mockResolvedValue(2) };
-    users = { existsBy: jest.fn().mockResolvedValue(true) };
+    users = {
+      existsBy: jest.fn().mockResolvedValue(true),
+      findOne: jest
+        .fn()
+        .mockResolvedValue({ id: USER_ID, status: UserStatus.ACTIVE }),
+    };
     // The real helper wraps this in a transaction; here it just runs the change.
     policyChange = {
       apply: jest.fn(async (change: () => Promise<unknown>) => ({
@@ -105,8 +114,50 @@ describe('RbacUserRolesService', () => {
       expect(result.roleIds).toEqual([]);
     });
 
+    it('reads the user status with FOR SHARE inside the policy change', async () => {
+      policyChange.apply.mockImplementation(
+        async (change: () => Promise<unknown>) => {
+          expect(users.findOne).not.toHaveBeenCalled();
+          const result = await change();
+          return { result, version: 2 };
+        },
+      );
+
+      await service.replace(ACTOR_ID, USER_ID, { roleIds: [ROLE_A, ROLE_B] });
+
+      expect(users.findOne).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        select: { id: true, status: true },
+        lock: { mode: 'pessimistic_read' },
+      });
+    });
+
+    it.each([UserStatus.DELETING, UserStatus.DELETED])(
+      'throws 409 when the user is %s',
+      async (status) => {
+        users.findOne.mockResolvedValue({ id: USER_ID, status });
+
+        await expect(
+          service.replace(ACTOR_ID, USER_ID, { roleIds: [ROLE_A] }),
+        ).rejects.toThrow(UserRolesNotAssignableError);
+        expect(userRoles.delete).not.toHaveBeenCalled();
+        expect(userRoles.insert).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([UserStatus.PENDING, UserStatus.BLOCKED])(
+      'allows a %s user',
+      async (status) => {
+        users.findOne.mockResolvedValue({ id: USER_ID, status });
+
+        await expect(
+          service.replace(ACTOR_ID, USER_ID, { roleIds: [ROLE_A, ROLE_B] }),
+        ).resolves.toEqual({ userId: USER_ID, roleIds: [ROLE_A, ROLE_B] });
+      },
+    );
+
     it('throws 404 when the user does not exist', async () => {
-      users.existsBy.mockResolvedValue(false);
+      users.findOne.mockResolvedValue(null);
 
       await expect(
         service.replace(ACTOR_ID, USER_ID, { roleIds: [ROLE_A] }),

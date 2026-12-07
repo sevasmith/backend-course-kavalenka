@@ -68,6 +68,32 @@ describe('MailService', () => {
     );
   });
 
+  it('sends the deletion OTP code with a deletion subject', async () => {
+    await service.sendDeletionOtp('user@example.com', '042317');
+
+    expect(transporter.sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'user@example.com',
+        subject: 'Confirm your account deletion',
+        text: expect.stringContaining('042317') as string,
+      }),
+    );
+  });
+
+  it('sends the deletion magic link with a deletion subject', async () => {
+    const url = 'http://localhost:3000/delete-account/confirm#id.secret';
+
+    await service.sendDeletionMagicLink('user@example.com', url);
+
+    expect(transporter.sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'user@example.com',
+        subject: 'Confirm your account deletion',
+        text: expect.stringContaining(url) as string,
+      }),
+    );
+  });
+
   it('sends the login magic link with a login subject', async () => {
     const url = 'http://localhost:3000/login/confirm#attempt-id.secret';
 

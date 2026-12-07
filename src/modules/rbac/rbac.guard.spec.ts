@@ -6,8 +6,14 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { ClsServiceManager } from 'nestjs-cls';
 
-import { Public, ReceiptHeader, RequirePermission } from './rbac.decorators';
+import {
+  AuditWithoutUserIds,
+  Public,
+  ReceiptHeader,
+  RequirePermission,
+} from './rbac.decorators';
 import { AuthenticatedRequest, RbacGuard } from './rbac.guard';
 import { RbacAuditLogger } from './rbac-audit.logger';
 import { RbacAuthorizationService } from './rbac-authorization.service';
@@ -31,6 +37,10 @@ class TestController {
 
   @RequirePermission('users', 'delete')
   remove() {}
+
+  @AuditWithoutUserIds()
+  @RequirePermission('users', 'delete')
+  removeWithoutIds() {}
 
   @ReceiptHeader('Deletion-Receipt')
   byReceipt() {}
@@ -205,6 +215,61 @@ describe('RbacGuard', () => {
       operation: 'TestController.remove',
       requestId: 'req-3',
       policyVersion: 4,
+    });
+  });
+
+  describe('@AuditWithoutUserIds() (1.6 §1.5), with the real audit logger', () => {
+    const cls = ClsServiceManager.getClsService();
+    let log: jest.SpyInstance;
+    let warn: jest.SpyInstance;
+
+    beforeEach(() => {
+      log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      guard = new RbacGuard(
+        new Reflector(),
+        { authorize } as unknown as RbacAuthorizationService,
+        new RbacAuditLogger(),
+      );
+    });
+
+    const run = (method: string) =>
+      cls.run(() =>
+        guard.canActivate(
+          contextFor(TestController, method, {
+            user: { id: 'alice' },
+            id: 'req-5',
+          }),
+        ),
+      );
+
+    it('logs an admission without the actor id on a marked route', async () => {
+      authorize.mockResolvedValue({ allowed: true, policyVersion: 4 });
+
+      await expect(run('removeWithoutIds')).resolves.toBe(true);
+      expect(log).toHaveBeenCalledWith(
+        'rbac.access.granted permission=users action=delete operation=TestController.removeWithoutIds requestId=req-5 policyVersion=4 result=allowed',
+      );
+    });
+
+    it('logs a denial without the actor id on a marked route', async () => {
+      authorize.mockResolvedValue({ allowed: false, policyVersion: 4 });
+
+      await expect(run('removeWithoutIds')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'rbac.access.denied permission=users action=delete operation=TestController.removeWithoutIds requestId=req-5 policyVersion=4 category=permission_denied result=403',
+      );
+    });
+
+    it('keeps the actor id on a route without the marker', async () => {
+      authorize.mockResolvedValue({ allowed: true, policyVersion: 4 });
+
+      await expect(run('remove')).resolves.toBe(true);
+      expect(log).toHaveBeenCalledWith(
+        'rbac.access.granted actorUserId=alice permission=users action=delete operation=TestController.remove requestId=req-5 policyVersion=4 result=allowed',
+      );
     });
   });
 

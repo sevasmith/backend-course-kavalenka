@@ -134,6 +134,19 @@ export class RbacPolicyChangeService {
   }
 
   /**
+   * `version + 1` for a change to `user_roles` made outside `apply`, such as
+   * a deletion removing all roles of the user it accepts (1.6 §1.3.2,
+   * step 11). Every instance then reloads its snapshot without that user.
+   *
+   * Must be called inside the caller's transaction after `lockPolicy()`;
+   * locking the state row again here is a no-op in the same transaction.
+   * Returns the new version.
+   */
+  async bumpVersionLocked(): Promise<number> {
+    return this.bumpVersion(await this.lockState());
+  }
+
+  /**
    * 409 if `userId` holds `rbac@manage` and no **other** `active` user does,
    * so making `userId` inactive would leave nobody to manage RBAC. A user
    * without `rbac@manage` always passes.

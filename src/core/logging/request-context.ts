@@ -36,3 +36,26 @@ export function currentRequestId(): string | undefined {
   const cls = ClsServiceManager.getClsService();
   return cls.isActive() ? cls.getId() : undefined;
 }
+
+const OMIT_USER_IDS_KEY = 'logs:omitUserIds';
+
+/**
+ * Marks the current request as one whose logs must not carry user ids (the
+ * deletion routes, 1.6 §1.5). Set by the guards from the route's
+ * `@AuditWithoutUserIds()` marker, read by the loggers that would write
+ * an id. Kept in the request context because some of those loggers run
+ * without the route at hand (`RbacOwnershipService`, the protected chain
+ * a handler runs itself). Outside a request (startup) it does nothing.
+ */
+export function omitUserIdsFromLogs(): void {
+  const cls = ClsServiceManager.getClsService();
+  if (cls.isActive()) {
+    cls.set(OMIT_USER_IDS_KEY, true);
+  }
+}
+
+/** `true` when the current request's logs must not carry user ids. */
+export function userIdsOmittedFromLogs(): boolean {
+  const cls = ClsServiceManager.getClsService();
+  return cls.isActive() && cls.get<boolean>(OMIT_USER_IDS_KEY) === true;
+}

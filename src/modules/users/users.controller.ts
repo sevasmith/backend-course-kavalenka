@@ -15,8 +15,10 @@ import {
   Req,
   Res,
   StreamableFile,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
+import { ModuleRef } from '@nestjs/core';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -25,8 +27,18 @@ import { ParamFormat } from '@/core/http/param-format.guard';
 import { StrictBody } from '@/core/http/strict-json-body';
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
+import { clearAuthCookies } from '@/modules/auth/auth-cookies';
+import type { AuthCookieSameSite } from '@/core/config/config.types';
+import { AccessCheckGuard } from '@/modules/auth/access-check.guard';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
-import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
+import {
+  ActorUserId,
+  AuditWithoutUserIds,
+  ReceiptHeader,
+  RequirePermission,
+} from '@/modules/rbac/rbac.decorators';
+import type { AuthenticatedRequest } from '@/modules/rbac/rbac.guard';
+import { RbacGuard } from '@/modules/rbac/rbac.guard';
 import {
   hasServablePhoto,
   toUserProfileResponse,
@@ -39,16 +51,42 @@ import {
   ResendEmailChangeDto,
   StartEmailChangeDto,
 } from './dto/email-change.dto';
+import {
+  ConfirmDeletionDto,
+  DeletionAcceptedDto,
+  DeletionChallengeAcceptedDto,
+  DeletionStatusDto,
+  ResendDeletionChallengeDto,
+  toDeletionAccepted,
+  toDeletionStatus,
+} from './dto/deletion-challenge.dto';
+import { DeletionAcceptanceService } from './deletion-acceptance.service';
+import {
+  DELETION_RECEIPT_HEADER,
+  DeletionStatusService,
+} from './deletion-status.service';
+import { DeletionStatusThrottle } from './deletion-status-throttle.guard';
 import { EmailChangeService } from './email-change.service';
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IdempotencyKey,
+  RequireIdempotencyKey,
+} from './idempotency-key';
 import { readPhotoUpload } from './photo-upload';
+import { SelfDeletionService } from './self-deletion.service';
 import { UpdateUserBody } from './update-user-body';
 import { UserPhotoService } from './user-photo.service';
 import { USER_ID_PATTERN } from './user-id';
 import {
+  ApiAdminDeleteUserDocs,
   ApiClearPhotoDocs,
+  ApiConfirmDeletionDocs,
   ApiConfirmEmailChangeDocs,
+  ApiDeletionStatusDocs,
   ApiReplacePhotoDocs,
+  ApiResendDeletionDocs,
   ApiResendEmailChangeDocs,
+  ApiStartDeletionDocs,
   ApiStartEmailChangeDocs,
   ApiUpdateUserDocs,
   ApiUserPhotoResponses,
@@ -81,7 +119,8 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
  * same 403 for an existing id and a made-up one and can't probe who exists.
  *
  * Audit (theory 1.4 §1.5): `@UsersReadAudit()` logs the outcome of steps 5–6
- * as `users.read`; the guards log their own refusals.
+ * as `users.read`; the guards log their own refusals. On the deletion routes
+ * `@AuditWithoutUserIds()` keeps user ids out of those logs (1.6 §1.5).
  */
 @Controller('users')
 @ApiUsersRead()
@@ -89,6 +128,7 @@ const PHOTO_CONTENT_TYPE = 'image/webp';
 export class UsersController {
   private readonly logger = new Logger(UsersController.name);
   private readonly publicApiBaseUrl: string;
+  private readonly cookieSameSite: AuthCookieSameSite;
 
   constructor(
     private readonly usersService: UsersService,
@@ -96,9 +136,15 @@ export class UsersController {
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     private readonly emailChangeService: EmailChangeService,
     private readonly userPhotoService: UserPhotoService,
+    private readonly selfDeletionService: SelfDeletionService,
+    private readonly deletionAcceptance: DeletionAcceptanceService,
+    private readonly deletionStatus: DeletionStatusService,
+    private readonly rbacGuard: RbacGuard,
+    private readonly moduleRef: ModuleRef,
     configService: ConfigService,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
+    this.cookieSameSite = configService.get('AUTH_COOKIE_SAME_SITE');
   }
 
   @Get(':userId')
@@ -420,6 +466,299 @@ export class UsersController {
   }
 
   /**
+   * Starting a Self account deletion (1.6 §1.3.1):
+   * 1. guards: `userId` format (400), access token of an `active` user
+   *    (401), CSRF (403), `users@delete` (403 `permission_denied`);
+   * 2. no body: like the other no-body routes, a sent body is ignored;
+   * 3. Self only (403 `ownership_denied`), before any lookup: an admin
+   *    deletes someone else with `DELETE /users/{userId}`, so
+   *    `users@delete_any` does not open this route;
+   * 4. the service: 401 if no longer `active`, 409 if a deletion job
+   *    already exists, 429 inside the 60-second pause or after 5 emails
+   *    an hour (shared with resend), 503 if nothing was
+   *    committed or the email failed after the commit (then with the safe
+   *    challenge fields and `retryAfterSeconds`).
+   */
+  @Post(':userId/deletion-challenge')
+  @AuditWithoutUserIds()
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Start deleting your own account',
+    description:
+      'Own id only, with `users@delete`. Sends a code or link (the server ' +
+      'picks the method) to your current address. A new request replaces ' +
+      'the previous challenge.',
+  })
+  @ApiStartDeletionDocs()
+  async startDeletionChallenge(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+  ): Promise<DeletionChallengeAcceptedDto> {
+    this.assertSelf(
+      actorUserId,
+      userId,
+      'UsersController.startDeletionChallenge',
+    );
+    return this.selfDeletionService.initiate(userId);
+  }
+
+  /**
+   * Same checks as `startDeletionChallenge`, plus the body (JSON only, 415;
+   * `challengeId` as a UUID, an unknown or repeated field: 400). The
+   * service maps a used-up challenge by its reason: not found, `replaced`,
+   * `confirmed` or `user_inactive` 400, `attempts_exhausted` 429,
+   * `job_exists` 409; 429 inside the pause or after 5 emails an hour;
+   * 503 like on start.
+   */
+  @Post(':userId/deletion-challenge/resend')
+  @AuditWithoutUserIds()
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Send a new account deletion code or link',
+    description:
+      'Own id only, with `users@delete`. Same method, new secret: the old ' +
+      'code or link stops working.',
+  })
+  @ApiResendDeletionDocs()
+  async resendDeletionChallenge(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @StrictBody(ResendDeletionChallengeDto) dto: ResendDeletionChallengeDto,
+  ): Promise<DeletionChallengeAcceptedDto> {
+    this.assertSelf(
+      actorUserId,
+      userId,
+      'UsersController.resendDeletionChallenge',
+    );
+    return this.selfDeletionService.resend(userId, dto.challengeId);
+  }
+
+  /**
+   * Confirming a Self account deletion (1.6 §1.3.2). The order is the
+   * point of this route:
+   * 1. `userId` format, then `Idempotency-Key` (exactly 32 lowercase hex):
+   *    400 from `ParamFormatGuard`, the first guard, so before any session
+   *    check. Then the body: JSON only (415), exactly one of
+   *    `{challengeId, code}` or `{token}` (400). CSRF is a global guard and
+   *    runs before the body.
+   * 2. The idempotent repeat, **before the session**: the key's job is this
+   *    user's → 202 with its current status; another user's → 409. After
+   *    acceptance the user is `deleting` and the session no longer works,
+   *    so a client whose 202 was lost could never get it again otherwise.
+   * 3. Only now the protected chain, run here, not by the guards:
+   *    `@ReceiptHeader('Idempotency-Key')` makes the global access and RBAC
+   *    guards step aside when the header is present (the handler "checks
+   *    the receipt"). Without a valid header step 1 already answered 400.
+   *    Access + `active` (401), `users@delete` (403
+   *    `permission_denied`), Self (403 `ownership_denied`).
+   * 4. The service: challenge checks (400 / 401 / 429), the acceptance
+   *    (409 last `rbac@manage` holder or key race), 503 if not committed.
+   * 5. 202 with `jobId`, `status`, `statusUrl`, and expired access and
+   *    refresh cookies: the session ends with the account.
+   */
+  @Post(':userId/deletion-confirm')
+  @AuditWithoutUserIds()
+  @RequireIdempotencyKey()
+  @ReceiptHeader(IDEMPOTENCY_KEY_HEADER)
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Confirm deleting your own account',
+    description:
+      'Own id only, with `users@delete`. Send `{challengeId, code}` (OTP) ' +
+      'or `{token}` (magic link), never both, and a new random ' +
+      '`Idempotency-Key`: it becomes the `jobId`. Retrying with the same ' +
+      'key returns the same job, even after the session has ended.',
+  })
+  @ApiConfirmDeletionDocs()
+  async confirmDeletion(
+    @Param('userId') userId: string,
+    @IdempotencyKey() jobId: string,
+    @StrictBody(ConfirmDeletionDto) dto: ConfirmDeletionDto,
+    @Req() request: FastifyRequest & AuthenticatedRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<DeletionAcceptedDto> {
+    const operation = 'UsersController.confirmDeletion';
+
+    const repeat = await this.selfDeletionService.findRepeat(userId, jobId);
+    if (repeat) {
+      // The same answer as the first time, cookies included: the session
+      // of a `deleting` user is dead anyway.
+      clearAuthCookies(reply, this.cookieSameSite);
+      return toDeletionAccepted(userId, repeat);
+    }
+
+    const actorUserId = await this.runProtectedChain(
+      request,
+      'users',
+      'delete',
+      operation,
+    );
+    this.assertSelf(actorUserId, userId, operation);
+
+    const job = await this.selfDeletionService.confirm(userId, jobId, dto);
+    clearAuthCookies(reply, this.cookieSameSite);
+    return toDeletionAccepted(userId, job);
+  }
+
+  /**
+   * An admin deleting another user (1.6 §1.3.3). No email challenge: the
+   * admin's session stays valid, so the usual global guards run.
+   * 1. guards: `userId` and `Idempotency-Key` format (400), access token
+   *    of an `active` user (401), CSRF (403), `users@delete` (403
+   *    `permission_denied`);
+   * 2. own id → 403 `self_confirmation_required`: you delete yourself only
+   *    through the challenge and `deletion-confirm`;
+   * 3. `users@delete_any` (403 `ownership_denied`), before any lookup;
+   * 4. the service: the key on another target → 409; missing target → 404;
+   *    an existing job → 202 with it (`failed` is queued again); the last
+   *    active `rbac@manage` holder → 409; `deleting` / `deleted` without a
+   *    job or nothing committed → 503.
+   */
+  @Delete(':userId')
+  @AuditWithoutUserIds()
+  @RequireIdempotencyKey()
+  @RequirePermission('users', 'delete')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Delete another user',
+    description:
+      "Someone else's id, with `users@delete` and `users@delete_any`. " +
+      'Blocks access at once and starts a background job. Send a new ' +
+      'random `Idempotency-Key`: it becomes the `jobId`. Retrying with the ' +
+      'same key returns the same job; a `failed` job is queued again. ' +
+      'Your own account is deleted only by email confirmation.',
+  })
+  @ApiAdminDeleteUserDocs()
+  async deleteUser(
+    @ActorUserId() actorUserId: string,
+    @Param('userId') userId: string,
+    @IdempotencyKey() jobId: string,
+  ): Promise<DeletionAcceptedDto> {
+    const operation = 'UsersController.deleteUser';
+    if (actorUserId === userId) {
+      this.logger.warn(
+        `Admin deletion refused, operation=${operation}, category=self_confirmation_required`,
+      );
+      throw new ForbiddenException(
+        apiError(
+          ErrorCode.SELF_CONFIRMATION_REQUIRED,
+          'Confirm the deletion of your own account by email',
+        ),
+      );
+    }
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'delete_any',
+      operation,
+    });
+
+    const job = await this.deletionAcceptance.acceptByAdmin(userId, jobId);
+    return toDeletionAccepted(userId, job);
+  }
+
+  /**
+   * The state of a deletion job (1.6 §1.3.4). Two branches, chosen only by
+   * whether the `Deletion-Receipt` header is there (the same rule the
+   * guards use, `resolveRequestAccess`):
+   *
+   * - **Self** (header sent): the user is `deleting`, so their session no
+   *   longer works. `@ReceiptHeader()` makes the access and RBAC guards step
+   *   aside, the cookie is not read, and the receipt (the `jobId`) must be
+   *   a job of this `userId`. Unknown, malformed or another user's → 404.
+   * - **Admin** (no header): the guards ran as usual (401, `users@delete`
+   *   403). Own id → 403 (use the receipt); `users@delete_any` before any
+   *   lookup (403 `ownership_denied`); missing user or job → 404.
+   *
+   * 200 with `jobId`, `status`, `createdAt`, `updatedAt`, `finishedAt`.
+   * Only reads: it never starts or retries a job.
+   *
+   * `@DeletionStatusThrottle()`: 60 requests per IP a minute for both
+   * branches, checked before the receipt or job lookup, then 429.
+   */
+  @Get(':userId/deletion-status')
+  @AuditWithoutUserIds()
+  @ReceiptHeader(DELETION_RECEIPT_HEADER)
+  @DeletionStatusThrottle()
+  @RequirePermission('users', 'delete')
+  @ApiOperation({
+    summary: 'Check the state of an account deletion',
+    description:
+      'Your own account: send the `jobId` from the 202 in the ' +
+      "`Deletion-Receipt` header; no session is needed. Someone else's: " +
+      'no header, a session with `users@delete` and `users@delete_any`.',
+  })
+  @ApiDeletionStatusDocs()
+  async findDeletionStatus(
+    @Param('userId') userId: string,
+    @Req() request: FastifyRequest & AuthenticatedRequest,
+  ): Promise<DeletionStatusDto> {
+    const operation = 'UsersController.findDeletionStatus';
+    const receipt = request.headers[DELETION_RECEIPT_HEADER.toLowerCase()];
+    if (receipt !== undefined) {
+      const job = await this.deletionStatus.findBySelfReceipt(userId, receipt);
+      return toDeletionStatus(job);
+    }
+
+    // No header: the guards authenticated the actor.
+    const actorUserId = request.user?.id;
+    if (!actorUserId) {
+      throw new UnauthorizedException();
+    }
+    if (actorUserId === userId) {
+      this.logger.warn(
+        `Deletion status refused, operation=${operation}, category=permission_denied`,
+      );
+      throw new ForbiddenException(
+        apiError(
+          ErrorCode.PERMISSION_DENIED,
+          'Use the Deletion-Receipt header for your own account',
+        ),
+      );
+    }
+    await this.ownership.assertOwnerOrAny({
+      actorUserId,
+      ownerId: userId,
+      permission: 'users',
+      anyAction: 'delete_any',
+      operation,
+    });
+
+    return toDeletionStatus(await this.deletionStatus.findForAdmin(userId));
+  }
+
+  /**
+   * The checks the global `AccessCheckGuard` and `RbacGuard` make, for a
+   * route where they stepped aside because of a receipt header: the same
+   * code, so the same 401 / 403 / 503 and the same logs.
+   *
+   * `AccessCheckGuard` lives in `AuthModule`, which imports this module, so
+   * it can't be injected here without a module cycle; `ModuleRef` finds the
+   * one instance the app already has.
+   */
+  private async runProtectedChain(
+    request: FastifyRequest & AuthenticatedRequest,
+    permission: string,
+    action: string,
+    operation: string,
+  ): Promise<string> {
+    const accessCheck = this.moduleRef.get(AccessCheckGuard, {
+      strict: false,
+    });
+    const actorUserId = await accessCheck.authenticate(request);
+    await this.rbacGuard.assertPermission(
+      request,
+      { permission, action },
+      operation,
+    );
+    return actorUserId;
+  }
+
+  /**
    * Self-only routes: someone else's id is a 403 whatever the actor's
    * rights, before any lookup, so it can't tell whether the id exists.
    *
@@ -436,8 +775,11 @@ export class UsersController {
     if (actorUserId === userId) {
       return;
     }
+    // No actor id: the deletion routes use this check too, and their logs
+    // must not carry user ids (1.6 §1.5). The request id links the line to
+    // the request.
     this.logger.warn(
-      `Self-only route refused, operation=${operation}, actorUserId=${actorUserId}, category=ownership_denied`,
+      `Self-only route refused, operation=${operation}, category=ownership_denied`,
     );
     throw new ForbiddenException(
       apiError(

@@ -34,8 +34,13 @@ describe('Users update (e2e)', () => {
     emailCounter += 1;
     const rows: { id: string }[] = await db.query(
       `INSERT INTO users (email, password_hash, status)
-       VALUES ($1, 'not-a-real-hash', $2) RETURNING id`,
-      [`user-${emailCounter}@${DOMAIN}`, status],
+       VALUES ($1, $2, $3) RETURNING id`,
+      [
+        `user-${emailCounter}@${DOMAIN}`,
+        // A deleted user has no hash (CHK_users_deleted_state).
+        status === 'deleted' ? null : 'not-a-real-hash',
+        status,
+      ],
     );
     return rows[0].id;
   };

@@ -7,6 +7,11 @@ export const ErrorCode = {
   INVALID_CREDENTIALS: 'invalid_credentials',
   PERMISSION_DENIED: 'permission_denied',
   OWNERSHIP_DENIED: 'ownership_denied',
+  /**
+   * Not in `task.md` (theory 1.6 §1.3.3): an admin deleting their own
+   * account through `DELETE /users/{userId}` instead of the email challenge.
+   */
+  SELF_CONFIRMATION_REQUIRED: 'self_confirmation_required',
   CSRF_REJECTED: 'csrf_rejected',
   NOT_FOUND: 'not_found',
   CONFLICT: 'conflict',

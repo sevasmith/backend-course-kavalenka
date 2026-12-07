@@ -388,15 +388,17 @@ export class AuthService {
    * password and any status other than `active` throw the same 401, so the
    * response never tells whether the account exists or what state it is in.
    *
-   * An unknown email still runs a full Argon2 check (against the dummy hash),
-   * so it takes about as long as a wrong password. The status is checked
+   * An unknown email or a user without a hash (`deleted`) still runs a full
+   * Argon2 check (against the dummy hash), so it takes about as long as a
+   * wrong password. The status is checked
    * after the password, so a wrong password for a blocked user and for an
    * active user follow the same path.
    */
   async checkCredentials(dto: LoginDto): Promise<LoginUser> {
     const user = await this.usersService.findByEmail(dto.email);
 
-    const passwordMatches = user
+    // A deleted user has no hash: run the dummy check so timing stays equal.
+    const passwordMatches = user?.passwordHash
       ? await this.passwordService.verify(user.passwordHash, dto.password)
       : await this.passwordService.verifyDummy(dto.password);
 
@@ -405,6 +407,9 @@ export class AuthService {
       this.rejectLogin(
         `reason=unknown_email, emailId=${this.auditIdService.forEmail(dto.email)}`,
       );
+    }
+    if (user.passwordHash === null) {
+      this.rejectLogin(`reason=user_${user.status}, userId=${user.id}`);
     }
     if (!passwordMatches) {
       this.rejectLogin(`reason=wrong_password, userId=${user.id}`);

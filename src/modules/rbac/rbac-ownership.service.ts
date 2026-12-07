@@ -55,6 +55,9 @@ export interface ExtraPermissionCheck {
  * Audit: a denial is logged with `ownership_denied`; an admission through
  * `*_any` is a critical operation and is logged with the target id.
  * Acting on your own data is not an RBAC decision and is not logged.
+ * On a route marked `@AuditWithoutUserIds()` (the deletion routes)
+ * `RbacAuditLogger` leaves both ids out: the guards mark the request
+ * context, so this service needs no flag of its own.
  */
 @Injectable()
 export class RbacOwnershipService {

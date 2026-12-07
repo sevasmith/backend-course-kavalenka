@@ -21,9 +21,10 @@ HEALTH_CHECK_ENABLED=true
 
 ## Checks
 
-| Key    | Down when                                                             |
-| ------ | --------------------------------------------------------------------- |
-| `rbac` | the RBAC policy snapshot can't be loaded or its version can't be read |
+| Key       | Down when                                                             |
+| --------- | --------------------------------------------------------------------- |
+| `rbac`    | the RBAC policy snapshot can't be loaded or its version can't be read |
+| `erasers` | a module that stores user data has no registered eraser (1.6)         |
 
 ## Adding New Health Checks
 
