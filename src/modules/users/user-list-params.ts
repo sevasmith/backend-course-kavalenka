@@ -33,13 +33,16 @@ export const USER_LIST_PARAM_NAMES = [
 
 const ALLOWED_PARAMS: ReadonlySet<string> = new Set(USER_LIST_PARAM_NAMES);
 
-const SEARCH_BY_VALUES: readonly UserListSearchBy[] = [
+export const USER_LIST_SEARCH_BY_VALUES: readonly UserListSearchBy[] = [
   'id',
   'email',
   'displayName',
 ];
-const SORT_VALUES: readonly UserListSort[] = ['createdAt', 'id'];
-const ORDER_VALUES: readonly UserListOrder[] = ['asc', 'desc'];
+export const USER_LIST_SORT_VALUES: readonly UserListSort[] = [
+  'createdAt',
+  'id',
+];
+export const USER_LIST_ORDER_VALUES: readonly UserListOrder[] = ['asc', 'desc'];
 const STATUS_VALUES: readonly UserStatus[] = Object.values(UserStatus);
 
 /**
@@ -50,10 +53,10 @@ const STATUS_VALUES: readonly UserStatus[] = Object.values(UserStatus);
 const LIMIT_PATTERN = /^[1-9]\d{0,2}$/;
 
 /** The shortest email and name prefix: shorter is too broad to search. */
-const SEARCH_PREFIX_MIN_LENGTH = 3;
+export const USER_LIST_SEARCH_MIN_LENGTH = 3;
 
 /** The longest name prefix: the `display_name` column limit. */
-const DISPLAY_NAME_SEARCH_MAX_LENGTH = 80;
+export const USER_LIST_NAME_SEARCH_MAX_LENGTH = 80;
 
 /** Visible ASCII (U+0021–U+007E): no space, control or non-ASCII. */
 const VISIBLE_ASCII = /^[\x21-\x7E]+$/;
@@ -80,7 +83,7 @@ function isValidSearchValue(by: UserListSearchBy, q: string): boolean {
     case 'email': {
       const email = normalizeEmail(q) as string;
       return (
-        email.length >= SEARCH_PREFIX_MIN_LENGTH &&
+        email.length >= USER_LIST_SEARCH_MIN_LENGTH &&
         email.length <= EMAIL_MAX_LENGTH &&
         VISIBLE_ASCII.test(email)
       );
@@ -90,8 +93,8 @@ function isValidSearchValue(by: UserListSearchBy, q: string): boolean {
       // Code points, not UTF-16 units, so an emoji counts as one.
       const length = [...name].length;
       return (
-        length >= SEARCH_PREFIX_MIN_LENGTH &&
-        length <= DISPLAY_NAME_SEARCH_MAX_LENGTH &&
+        length >= USER_LIST_SEARCH_MIN_LENGTH &&
+        length <= USER_LIST_NAME_SEARCH_MAX_LENGTH &&
         !CONTROL_CHARACTER.test(name)
       );
     }
@@ -162,8 +165,10 @@ export function parseUserListParams(raw: unknown): UserListParams {
   if ((searchBy === undefined) !== (q === undefined)) {
     errors.push('searchBy and q must be sent together');
   } else if (searchBy !== undefined && q !== undefined) {
-    if (!isOneOf(SEARCH_BY_VALUES, searchBy)) {
-      errors.push(`searchBy must be one of: ${SEARCH_BY_VALUES.join(', ')}`);
+    if (!isOneOf(USER_LIST_SEARCH_BY_VALUES, searchBy)) {
+      errors.push(
+        `searchBy must be one of: ${USER_LIST_SEARCH_BY_VALUES.join(', ')}`,
+      );
     } else if (!isValidSearchValue(searchBy, q)) {
       errors.push(`q does not match the format for searchBy=${searchBy}`);
     } else {
@@ -183,19 +188,19 @@ export function parseUserListParams(raw: unknown): UserListParams {
 
   const sort = values.get('sort');
   if (sort !== undefined) {
-    if (isOneOf(SORT_VALUES, sort)) {
+    if (isOneOf(USER_LIST_SORT_VALUES, sort)) {
       input.sort = sort;
     } else {
-      errors.push(`sort must be one of: ${SORT_VALUES.join(', ')}`);
+      errors.push(`sort must be one of: ${USER_LIST_SORT_VALUES.join(', ')}`);
     }
   }
 
   const order = values.get('order');
   if (order !== undefined) {
-    if (isOneOf(ORDER_VALUES, order)) {
+    if (isOneOf(USER_LIST_ORDER_VALUES, order)) {
       input.order = order;
     } else {
-      errors.push(`order must be one of: ${ORDER_VALUES.join(', ')}`);
+      errors.push(`order must be one of: ${USER_LIST_ORDER_VALUES.join(', ')}`);
     }
   }
 

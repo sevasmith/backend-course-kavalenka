@@ -274,6 +274,117 @@ describe('UserListCursorCodec', () => {
         );
       });
 
+      it.each<[string, Record<string, unknown>]>([
+        ['a version sent as a string', { v: '1' }],
+        ['a kid that is not a string', { kid: 1 }],
+        [
+          'a calendar-invalid timestamp',
+          { snapshotAt: '2026-13-45T00:00:00Z' },
+        ],
+      ])('%s', (_name, change) => {
+        expectInvalid(() =>
+          codec.decode(forge({ ...valid, ...change }), query, now),
+        );
+      });
+
+      it.each([
+        ['a JSON null', null],
+        ['a JSON array', [valid]],
+        ['a JSON string', 'cursor'],
+      ])('a payload that is %s', (_name, payload) => {
+        const segment = Buffer.from(JSON.stringify(payload)).toString(
+          'base64url',
+        );
+        const signature = createHmac('sha256', k1)
+          .update('users-list-cursor:')
+          .update(segment)
+          .digest('base64url');
+        expectInvalid(() =>
+          codec.decode(`${segment}.${signature}`, query, now),
+        );
+      });
+
+      it('a missing field', () => {
+        const rest = { ...valid };
+        delete rest.expiresAt;
+        expectInvalid(() => codec.decode(forge(rest), query, now));
+      });
+
+      it('a kid switched to another key of the ring', () => {
+        // Signed with k1 but claims k2: the k2 signature can't match.
+        const both = codecWith('k1', { k1, k2 });
+        expectInvalid(() =>
+          both.decode(forge({ ...valid, kid: 'k2' }, k1), query, now),
+        );
+      });
+
+      it('a signature made with the queryTag prefix', () => {
+        // Domain separation: an HMAC for one purpose can't pass for the other.
+        const segment = cursor.split('.')[0];
+        const signature = createHmac('sha256', k1)
+          .update('users-list-query:')
+          .update(segment)
+          .digest('base64url');
+        expectInvalid(() =>
+          codec.decode(`${segment}.${signature}`, query, now),
+        );
+      });
+
+      it('a lifetime shorter than 15 minutes', () => {
+        const shorter = forge({
+          ...valid,
+          expiresAt: later(USER_LIST_CURSOR_TTL_MS - 60_000).toISOString(),
+        });
+        expectInvalid(() => codec.decode(shorter, query, now));
+      });
+
+      it('a queryTag of another query, with the same sort and order', () => {
+        const other = codec.encode(
+          { ...query, status: UserStatus.BLOCKED },
+          traversal,
+          position,
+        );
+        expectInvalid(() =>
+          codec.decode(
+            forge({ ...valid, queryTag: payloadOf(other).queryTag }),
+            query,
+            now,
+          ),
+        );
+      });
+
+      it('the same body for every reason, with no details', () => {
+        const bodyOf = (fn: () => unknown): unknown => {
+          try {
+            fn();
+          } catch (error) {
+            return (error as BadRequestException).getResponse();
+          }
+          return undefined;
+        };
+        const bodies = [
+          bodyOf(() => codec.decode('a+b/.x', query, now)),
+          bodyOf(() => codec.decode(forge({ ...valid, v: 2 }), query, now)),
+          bodyOf(() =>
+            codec.decode(forge({ ...valid, kid: 'k9' }), query, now),
+          ),
+          bodyOf(() => codec.decode(forge(valid, k2), query, now)),
+          bodyOf(() => codec.decode(cursor, query, later(-31_000))),
+          bodyOf(() =>
+            codec.decode(cursor, query, later(USER_LIST_CURSOR_TTL_MS)),
+          ),
+          bodyOf(() =>
+            codec.decode(forge({ ...valid, lastSortValue: 'x' }), query, now),
+          ),
+          bodyOf(() => codec.decode(cursor, { ...query, limit: 50 }, now)),
+        ];
+
+        expect(bodies[0]).toMatchObject({ code: ErrorCode.INVALID_CURSOR });
+        for (const body of bodies) {
+          expect(body).toEqual(bodies[0]);
+        }
+      });
+
       it('an extra field', () => {
         expectInvalid(() =>
           codec.decode(forge({ ...valid, admin: true }), query, now),

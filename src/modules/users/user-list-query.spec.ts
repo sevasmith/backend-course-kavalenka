@@ -87,6 +87,25 @@ describe('userListQueryTag', () => {
     expect(tagOf({ ...base, ...change })).not.toBe(tagOf(base));
   });
 
+  it('is the same for a displayName sent decomposed (NFD) or composed (NFC)', () => {
+    expect(tagOf({ searchBy: 'displayName', q: 'Rene\u0301e' })).toBe(
+      tagOf({ searchBy: 'displayName', q: 'Ren\u00e9e' }),
+    );
+  });
+
+  it.each<[string, UserListQueryInput]>([
+    ['a search', { searchBy: 'email', q: 'ann' }],
+    ['a status filter', { status: UserStatus.ACTIVE }],
+  ])('changes when %s is added to an empty query', (_name, change) => {
+    expect(tagOf(change)).not.toBe(tagOf({}));
+  });
+
+  it('changes when only the searchBy field changes for the same q', () => {
+    expect(tagOf({ searchBy: 'id', q: 'ann' })).not.toBe(
+      tagOf({ searchBy: 'displayName', q: 'ann' }),
+    );
+  });
+
   it('cannot be confused by a q that looks like the next field', () => {
     expect(tagOf({ searchBy: 'email', q: 'ann","active' })).not.toBe(
       tagOf({ searchBy: 'email', q: 'ann', status: UserStatus.ACTIVE }),

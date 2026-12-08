@@ -6,6 +6,7 @@ import type { UserListParams } from './user-list-params';
 import { UsersListAudit } from './users-list-audit.interceptor';
 import { UserListPage, UserListService } from './user-list.service';
 import { UsersListThrottle } from './users-list-throttle.guard';
+import { ApiUsersListDocs } from './users-api-docs';
 
 /**
  * The administrative user list (theory 1.7, `GET /admin/users`).
@@ -37,6 +38,7 @@ export class AdminUsersController {
   @RequirePermission('users', 'list')
   @UsersListThrottle()
   @UsersListAudit()
+  @ApiUsersListDocs()
   list(
     @Query(UserListParamsPipe) params: UserListParams,
   ): Promise<UserListPage> {

@@ -97,6 +97,35 @@ describe('buildUserListSql', () => {
     },
   );
 
+  it.each([
+    ['createdAt', 'desc', 'u.created_at DESC, u.id DESC'],
+    ['createdAt', 'asc', 'u.created_at ASC, u.id ASC'],
+    ['id', 'desc', 'u.id DESC, u.created_at DESC'],
+    ['id', 'asc', 'u.id ASC, u.created_at ASC'],
+  ] as const)(
+    'starts the first page with no tuple comparison for sort=%s order=%s',
+    (sort, order, orderBy) => {
+      const { sql, params } = build({ sort, order });
+
+      expect(sql).not.toMatch(
+        /\(u\.(created_at|id), u\.(id|created_at)\) [<>]/,
+      );
+      expect(sql).toContain(`ORDER BY ${orderBy}`);
+      expect(params).toEqual([SNAPSHOT, 21]);
+    },
+  );
+
+  it.each(Object.values(UserStatus))(
+    'passes status=%s as a parameter',
+    (status) => {
+      const { sql, params } = build({ status });
+
+      expect(sql).toContain('u.status = $2');
+      expect(sql).not.toContain(`'${status}'`);
+      expect(params).toEqual([SNAPSHOT, status, 21]);
+    },
+  );
+
   it('filters by status as a parameter', () => {
     const { sql, params } = build({ status: UserStatus.BLOCKED, limit: 5 });
 
@@ -126,6 +155,23 @@ describe('buildUserListSql', () => {
       `lower(normalize(u.display_name, NFC)) LIKE lower($2) ESCAPE '\\'`,
     );
     expect(params).toEqual([SNAPSHOT, 'Zoë%', 21]);
+  });
+
+  it('searches a displayName prefix literally, escaping %, _ and \\', () => {
+    const { params } = build({ searchBy: 'displayName', q: 'a%b_c\\d' });
+
+    expect(params).toEqual([SNAPSHOT, 'a\\%b\\_c\\\\d%', 21]);
+  });
+
+  it.each([
+    ['id', ID],
+    ['email', "x'); drop table users; --"],
+    ['displayName', "x'); DROP TABLE users; --"],
+  ] as const)('never puts a %s search value into the SQL text', (by, q) => {
+    const { sql } = build({ searchBy: by, q });
+
+    expect(sql).not.toContain(q);
+    expect(sql.toLowerCase()).not.toContain('drop');
   });
 
   it('never puts input into the SQL text', () => {
