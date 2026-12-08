@@ -1,0 +1,165 @@
+import { BadRequestException } from '@nestjs/common';
+import { QueryFailedError, Repository } from 'typeorm';
+
+import { User } from './user.entity';
+import { UserListCursor, UserListCursorCodec } from './user-list-cursor';
+import { normalizeUserListQuery, UserListQueryInput } from './user-list-query';
+import { UserListService, UserListUnavailableError } from './user-list.service';
+import { SNAPSHOT_SQL } from './user-list-sql';
+
+jest.mock('typeorm-transactional', () => ({
+  Transactional: () => () => undefined,
+}));
+
+const SNAPSHOT = '2026-12-08T10:00:00.123456Z';
+const ID = '6f1c2a4e-1111-4222-8333-944455556666';
+const TRAVERSAL = {
+  snapshotAt: SNAPSHOT,
+  issuedAt: '2026-12-08T10:00:00.200Z',
+  expiresAt: '2026-12-08T10:15:00.200Z',
+};
+const ROW = {
+  id: ID,
+  email: 'ann@example.com',
+  displayName: 'Ann',
+  photoKey: null,
+  status: 'active',
+  createdAt: new Date('2026-12-01T09:00:00.000Z'),
+  updatedAt: new Date('2026-12-01T09:00:00.000Z'),
+  createdAtExact: '2026-12-01T09:00:00.000001Z',
+};
+
+function pgError(code: string): QueryFailedError {
+  const error = new QueryFailedError('SELECT ...', [], new Error('boom'));
+  (error.driverError as unknown as { code: string }).code = code;
+  return error;
+}
+
+describe('UserListService', () => {
+  let query: jest.Mock<Promise<unknown[]>, [string, unknown[]?]>;
+  let logError: jest.SpyInstance;
+  let codec: { decode: jest.Mock; startTraversal: jest.Mock };
+  let service: UserListService;
+
+  const params = (
+    input: UserListQueryInput = {},
+    cursor: string | null = null,
+  ) => ({
+    cursor,
+    query: normalizeUserListQuery(input),
+  });
+
+  /** The SQL texts sent to the database, in order. */
+  const sentSql = (): string[] => query.mock.calls.map((call) => call[0]);
+
+  beforeEach(() => {
+    query = jest.fn((sql: string): Promise<unknown[]> => {
+      if (sql.startsWith('SET LOCAL')) return Promise.resolve([]);
+      if (sql === SNAPSHOT_SQL)
+        return Promise.resolve([{ snapshotAt: SNAPSHOT }]);
+      return Promise.resolve([ROW]);
+    });
+    codec = {
+      decode: jest.fn(),
+      startTraversal: jest.fn().mockReturnValue(TRAVERSAL),
+    };
+    service = new UserListService(
+      { query } as unknown as Repository<User>,
+      codec as unknown as UserListCursorCodec,
+    );
+    logError = jest
+      .spyOn(service['logger'], 'error')
+      .mockImplementation(() => undefined);
+  });
+
+  it('first page: sets the timeout, takes the snapshot from the DB, then reads limit + 1', async () => {
+    const result = await service.readRows(params({ limit: 5 }));
+
+    expect(sentSql()[0]).toBe(`SET LOCAL statement_timeout = '2s'`);
+    expect(sentSql()[1]).toBe(SNAPSHOT_SQL);
+    expect(codec.startTraversal).toHaveBeenCalledWith(SNAPSHOT);
+    expect(query.mock.calls[2][1]).toEqual([SNAPSHOT, 6]);
+    expect(result).toEqual({
+      query: normalizeUserListQuery({ limit: 5 }),
+      traversal: TRAVERSAL,
+      rows: [ROW],
+    });
+  });
+
+  it('next page: keeps the cursor traversal and continues after its position', async () => {
+    const cursor: UserListCursor = {
+      ...TRAVERSAL,
+      snapshotAt: '2026-12-08T09:00:00.000001Z',
+      sort: 'createdAt',
+      order: 'desc',
+      lastSortValue: ROW.createdAtExact,
+      lastTieBreaker: ID,
+    };
+    codec.decode.mockReturnValue(cursor);
+
+    const result = await service.readRows(params({}, 'signed.cursor'));
+
+    expect(codec.decode).toHaveBeenCalledWith(
+      'signed.cursor',
+      normalizeUserListQuery({}),
+    );
+    expect(sentSql()).not.toContain(SNAPSHOT_SQL);
+    expect(codec.startTraversal).not.toHaveBeenCalled();
+    expect(query.mock.calls[1][1]).toEqual([
+      cursor.snapshotAt,
+      ROW.createdAtExact,
+      ID,
+      21,
+    ]);
+    expect(result.traversal).toEqual({
+      snapshotAt: cursor.snapshotAt,
+      issuedAt: cursor.issuedAt,
+      expiresAt: cursor.expiresAt,
+    });
+  });
+
+  it('rejects a bad cursor with its 400 before touching the database', async () => {
+    const invalid = new BadRequestException('invalid_cursor');
+    codec.decode.mockImplementation(() => {
+      throw invalid;
+    });
+
+    await expect(service.readRows(params({}, 'bad'))).rejects.toBe(invalid);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('returns no rows for an id search that is not a UUID, without the page query', async () => {
+    const result = await service.readRows(params({ searchBy: 'id', q: 'abc' }));
+
+    expect(result.rows).toEqual([]);
+    expect(sentSql()).toEqual([
+      `SET LOCAL statement_timeout = '2s'`,
+      SNAPSHOT_SQL,
+    ]);
+  });
+
+  it('maps a statement timeout to 503 query_timeout', async () => {
+    query.mockImplementation((sql: string) =>
+      sql.startsWith('SET LOCAL')
+        ? Promise.resolve([])
+        : Promise.reject(pgError('57014')),
+    );
+
+    const error = await service.readRows(params()).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(UserListUnavailableError);
+    expect((error as UserListUnavailableError).reason).toBe('query_timeout');
+    expect((error as UserListUnavailableError).getStatus()).toBe(503);
+  });
+
+  it('maps any other database error to 503 database, logging only its name', async () => {
+    query.mockRejectedValue(new Error('connect ECONNREFUSED ann@example.com'));
+
+    const error = await service.readRows(params()).catch((e: unknown) => e);
+
+    expect((error as UserListUnavailableError).reason).toBe('database');
+    expect(logError).toHaveBeenCalledWith(
+      'User list read failed, reason=database: Error',
+    );
+  });
+});

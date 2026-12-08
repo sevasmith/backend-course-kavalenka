@@ -30,6 +30,9 @@ import { PhotoPipelineService } from './photo-pipeline.service';
 import { ProfilePhotoEraser } from './profile-photo.eraser';
 import { SelfDeletionService } from './self-deletion.service';
 import { User } from './user.entity';
+import { UserListCursorCodec } from './user-list-cursor';
+import { UserListCursorKeysModule } from './user-list-cursor-keys.module';
+import { UserListService } from './user-list.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
@@ -68,6 +71,8 @@ import { UsersService } from './users.service';
     MailModule,
     // The profile-photo eraser registers itself for user deletion (1.6).
     ErasureModule,
+    // The cursor key ring of the user list (1.7).
+    UserListCursorKeysModule,
   ],
   controllers: [UsersController],
   providers: [
@@ -103,6 +108,9 @@ import { UsersService } from './users.service';
     UsersWriteAuditInterceptor,
     EmailChangeAuditLogger,
     DeletionAuditLogger,
+    // The user list (1.7): signed cursors and the keyset page query.
+    UserListCursorCodec,
+    UserListService,
   ],
   exports: [UsersService],
 })
