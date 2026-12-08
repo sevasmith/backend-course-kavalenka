@@ -17,8 +17,11 @@ import {
 } from './user-list-query';
 import { UserStatus } from './user.types';
 
-/** The only query parameters `GET /admin/users` accepts (theory 1.7). */
-const ALLOWED_PARAMS: ReadonlySet<string> = new Set([
+/**
+ * The only query parameters `GET /admin/users` accepts (theory 1.7), in
+ * their canonical order (the audit log lists the names used in this order).
+ */
+export const USER_LIST_PARAM_NAMES = [
   'cursor',
   'limit',
   'searchBy',
@@ -26,7 +29,9 @@ const ALLOWED_PARAMS: ReadonlySet<string> = new Set([
   'status',
   'sort',
   'order',
-]);
+] as const;
+
+const ALLOWED_PARAMS: ReadonlySet<string> = new Set(USER_LIST_PARAM_NAMES);
 
 const SEARCH_BY_VALUES: readonly UserListSearchBy[] = [
   'id',

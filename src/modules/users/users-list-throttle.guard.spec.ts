@@ -10,6 +10,7 @@ import { ThrottlerStorageService } from '@nestjs/throttler';
 import { ConfigService } from '@/core/config/config.service';
 import { ErrorCode } from '@/core/http/api-error';
 import { AdminUsersController } from './admin-users.controller';
+import { UsersListAuditLogger } from './users-list-audit';
 import { UsersListThrottleGuard } from './users-list-throttle.guard';
 
 describe('UsersListThrottleGuard', () => {
@@ -25,11 +26,21 @@ describe('UsersListThrottleGuard', () => {
   // The real in-memory storage: the test checks the actual counting.
   let storage: ThrottlerStorageService;
   let guard: UsersListThrottleGuard;
+  let audit: { record: jest.Mock };
 
-  const contextFor = (userId: string | undefined, ip: string) =>
+  const contextFor = (
+    userId: string | undefined,
+    ip: string,
+    query: Record<string, string> = {},
+  ) =>
     ({
       switchToHttp: () => ({
-        getRequest: () => ({ ip, user: userId ? { id: userId } : undefined }),
+        getRequest: () => ({
+          ip,
+          query,
+          user: userId ? { id: userId } : undefined,
+        }),
+        getResponse: () => ({ elapsedTime: 3.4 }),
       }),
     }) as unknown as ExecutionContext;
 
@@ -55,9 +66,12 @@ describe('UsersListThrottleGuard', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     storage = new ThrottlerStorageService();
-    guard = new UsersListThrottleGuard(storage, {
-      get: (key: string) => settings[key],
-    } as unknown as ConfigService);
+    audit = { record: jest.fn() };
+    guard = new UsersListThrottleGuard(
+      storage,
+      { get: (key: string) => settings[key] } as unknown as ConfigService,
+      audit as unknown as UsersListAuditLogger,
+    );
   });
 
   afterEach(() => {
@@ -109,6 +123,37 @@ describe('UsersListThrottleGuard', () => {
     jest.advanceTimersByTime(2 * settings.THROTTLE_USERS_LIST_TTL + 1);
     await expect(guard.canActivate(contextFor('admin-1', IP_A))).resolves.toBe(
       true,
+    );
+  });
+
+  it('logs each 429 with the limit hit, never the IP or query values', async () => {
+    await send('admin-1', IP_A, 60);
+    expect(audit.record).not.toHaveBeenCalled();
+
+    await guard
+      .canActivate(
+        contextFor('admin-1', IP_A, { searchBy: 'email', q: 'ann@x.test' }),
+      )
+      .catch(() => undefined);
+
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.record).toHaveBeenCalledWith({
+      actorUserId: 'admin-1',
+      result: HttpStatus.TOO_MANY_REQUESTS,
+      reason: 'rate_limit',
+      limit: 'actor',
+      params: 'searchBy,q',
+      durationMs: 3,
+    });
+  });
+
+  it('logs the IP limit when that one is hit first', async () => {
+    await send('admin-1', IP_A, 60);
+    await send('admin-2', IP_A, 60);
+    await guard.canActivate(contextFor('admin-3', IP_A)).catch(() => undefined);
+
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({ actorUserId: 'admin-3', limit: 'ip' }),
     );
   });
 

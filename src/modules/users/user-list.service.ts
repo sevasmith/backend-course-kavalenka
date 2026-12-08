@@ -25,12 +25,21 @@ import type {
 import type { UserListParams } from './user-list-params';
 import type { UserListQuery } from './user-list-query';
 import { buildUserListSql, SNAPSHOT_SQL, UserListRow } from './user-list-sql';
+import { UsersListAuditLogger } from './users-list-audit';
 
 /**
  * How long the page query may run. Fixed, never from input, so it is safe
  * to put into the `SET LOCAL` text (which takes no parameters).
  */
 const QUERY_TIMEOUT = '2s';
+
+/**
+ * The monitoring threshold for the page query (theory 1.7 §1.5): a read
+ * slower than this still answers, but is logged as `users.list.slow_query`.
+ * A quarter of the timeout, so a plan that went bad (an index not used) is
+ * seen well before requests start failing with 503.
+ */
+export const SLOW_QUERY_THRESHOLD_MS = 500;
 
 /**
  * Why the list failed with a 503. Fixed names only, never the error
@@ -100,6 +109,7 @@ export class UserListService {
     private readonly usersRepository: Repository<User>,
     private readonly cursorCodec: UserListCursorCodec,
     configService: ConfigService,
+    private readonly audit: UsersListAuditLogger,
   ) {
     this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
   }
@@ -137,12 +147,19 @@ export class UserListService {
    * 1. A cursor is checked first, without the database: a bad one is a 400
    *    `invalid_cursor` (a missing key ring a 503), never a database error.
    * 2. The page is read; any database error, the timeout included, is 503.
+   *    A read slower than `SLOW_QUERY_THRESHOLD_MS` is logged.
    */
   async readRows({ cursor, query }: UserListParams): Promise<UserListRows> {
     const decoded = cursor ? this.cursorCodec.decode(cursor, query) : null;
 
+    const startedAt = Date.now();
     try {
-      return await this.queryPage(query, decoded);
+      const rows = await this.queryPage(query, decoded);
+      const durationMs = Date.now() - startedAt;
+      if (durationMs > SLOW_QUERY_THRESHOLD_MS) {
+        this.audit.slowQuery(durationMs, SLOW_QUERY_THRESHOLD_MS);
+      }
+      return rows;
     } catch (error) {
       const reason: UserListFailureReason = isQueryCanceled(error)
         ? 'query_timeout'

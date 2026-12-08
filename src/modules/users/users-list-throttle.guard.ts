@@ -2,22 +2,26 @@ import {
   applyDecorators,
   CanActivate,
   ExecutionContext,
+  HttpStatus,
   Inject,
   Injectable,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { SkipThrottle, ThrottlerStorage } from '@nestjs/throttler';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { rateLimitExceeded } from '@/core/throttler/api-throttler.guard';
 import type { AuthenticatedRequest } from '@/modules/rbac/rbac.guard';
+import { UsersListAuditLogger, usedParamNames } from './users-list-audit';
+import { elapsedMs } from './users-read-audit';
 
 /** The throttler name, also the prefix of its keys in the shared storage. */
 export const USERS_LIST_THROTTLER = 'users_list';
 
-type UsersListRequest = AuthenticatedRequest & Pick<FastifyRequest, 'ip'>;
+type UsersListRequest = AuthenticatedRequest &
+  Pick<FastifyRequest, 'ip' | 'query'>;
 
 /** Which of the two limits a counter belongs to. */
 export type UsersListLimit = 'actor' | 'ip';
@@ -52,6 +56,7 @@ export class UsersListThrottleGuard implements CanActivate {
   constructor(
     @Inject(ThrottlerStorage) private readonly storage: ThrottlerStorage,
     config: ConfigService,
+    private readonly audit: UsersListAuditLogger,
   ) {
     this.ttl = Number(config.get('THROTTLE_USERS_LIST_TTL'));
     this.limits = {
@@ -69,13 +74,32 @@ export class UsersListThrottleGuard implements CanActivate {
       throw new UnauthorizedException();
     }
 
-    await this.count('actor', actorUserId);
-    await this.count('ip', request.ip);
+    const audit429 = (limit: UsersListLimit) =>
+      this.audit.record({
+        actorUserId,
+        result: HttpStatus.TOO_MANY_REQUESTS,
+        reason: 'rate_limit',
+        limit,
+        params: usedParamNames(request.query),
+        durationMs: elapsedMs(
+          context.switchToHttp().getResponse<FastifyReply>(),
+        ),
+      });
+
+    await this.count('actor', actorUserId, audit429);
+    await this.count('ip', request.ip, audit429);
     return true;
   }
 
-  /** Adds one request to the counter; throws the 429 when it is over. */
-  private async count(limit: UsersListLimit, key: string): Promise<void> {
+  /**
+   * Adds one request to the counter; when it is over, logs the 429 (the
+   * IP itself is not logged, only which limit was hit) and throws it.
+   */
+  private async count(
+    limit: UsersListLimit,
+    key: string,
+    onBlocked: (limit: UsersListLimit) => void,
+  ): Promise<void> {
     const { isBlocked, timeToBlockExpire } = await this.storage.increment(
       `${USERS_LIST_THROTTLER}:${limit}:${key}`,
       this.ttl,
@@ -86,7 +110,7 @@ export class UsersListThrottleGuard implements CanActivate {
     );
 
     if (isBlocked) {
-      // The 429 audit line comes with the list audit (task 11).
+      onBlocked(limit);
       throw rateLimitExceeded(timeToBlockExpire);
     }
   }

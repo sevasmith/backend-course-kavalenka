@@ -3,6 +3,7 @@ import { Controller, Get, Query } from '@nestjs/common';
 import { RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { UserListParamsPipe } from './user-list-params';
 import type { UserListParams } from './user-list-params';
+import { UsersListAudit } from './users-list-audit.interceptor';
 import { UserListPage, UserListService } from './user-list.service';
 import { UsersListThrottle } from './users-list-throttle.guard';
 
@@ -21,6 +22,9 @@ import { UsersListThrottle } from './users-list-throttle.guard';
  *    `users@list` learns nothing, not even which parameters are valid.
  * 4. `UserListService.readPage`: the cursor, then the database.
  *
+ * `UsersListAuditInterceptor` logs the outcome of steps 3–4; the guards log
+ * their own refusals (theory 1.7 §1.5).
+ *
  * Its own controller, not a route in `UsersController`: the path is under
  * `/admin`, and the list has nothing in common with the `:userId` routes.
  */
@@ -32,6 +36,7 @@ export class AdminUsersController {
   @Get()
   @RequirePermission('users', 'list')
   @UsersListThrottle()
+  @UsersListAudit()
   list(
     @Query(UserListParamsPipe) params: UserListParams,
   ): Promise<UserListPage> {

@@ -101,13 +101,27 @@ function invalidCursor(): BadRequestException {
   );
 }
 
-function keyNotReady(): ServiceUnavailableException {
-  return new ServiceUnavailableException(
-    apiError(
-      ErrorCode.SERVICE_UNAVAILABLE,
-      'User list cursor key is not ready',
-    ),
-  );
+/**
+ * Why the cursor could not be signed or verified (a 503 audit category):
+ * - `cursor_key`: the key ring is not ready;
+ * - `hmac`: the HMAC operation itself failed.
+ */
+export type UserListCursorFailureReason = 'cursor_key' | 'hmac';
+
+/** A 503 that knows its reason; the body is the neutral `service_unavailable`. */
+export class UserListCursorUnavailableError extends ServiceUnavailableException {
+  constructor(readonly reason: UserListCursorFailureReason) {
+    super(
+      apiError(
+        ErrorCode.SERVICE_UNAVAILABLE,
+        'User list cursor key is not ready',
+      ),
+    );
+  }
+}
+
+function keyNotReady(): UserListCursorUnavailableError {
+  return new UserListCursorUnavailableError('cursor_key');
 }
 
 /**
@@ -124,7 +138,7 @@ function withHmac<T>(run: () => T): T {
     if (error instanceof HttpException) {
       throw error;
     }
-    throw keyNotReady();
+    throw new UserListCursorUnavailableError('hmac');
   }
 }
 

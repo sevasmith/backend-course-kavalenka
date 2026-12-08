@@ -8,7 +8,12 @@ import { UserListCursorKeys } from './user-list-cursor-keys';
 import { UserStatus } from './user.types';
 import { UserListCursor, UserListCursorCodec } from './user-list-cursor';
 import { normalizeUserListQuery, UserListQueryInput } from './user-list-query';
-import { UserListService, UserListUnavailableError } from './user-list.service';
+import {
+  SLOW_QUERY_THRESHOLD_MS,
+  UserListService,
+  UserListUnavailableError,
+} from './user-list.service';
+import { UsersListAuditLogger } from './users-list-audit';
 import { SNAPSHOT_SQL } from './user-list-sql';
 
 jest.mock('typeorm-transactional', () => ({
@@ -54,6 +59,7 @@ describe('UserListService', () => {
   let query: jest.Mock<Promise<unknown[]>, [string, unknown[]?]>;
   let logError: jest.SpyInstance;
   let codec: { decode: jest.Mock; startTraversal: jest.Mock };
+  let audit: { slowQuery: jest.Mock };
   let service: UserListService;
 
   const params = (
@@ -78,10 +84,12 @@ describe('UserListService', () => {
       decode: jest.fn(),
       startTraversal: jest.fn().mockReturnValue(TRAVERSAL),
     };
+    audit = { slowQuery: jest.fn() };
     service = new UserListService(
       { query } as unknown as Repository<User>,
       codec as unknown as UserListCursorCodec,
       config,
+      audit as unknown as UsersListAuditLogger,
     );
     logError = jest
       .spyOn(service['logger'], 'error')
@@ -154,6 +162,36 @@ describe('UserListService', () => {
     ]);
   });
 
+  describe('slow query log', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    /** Makes the page query appear to take `ms`. */
+    const queryTakes = (ms: number) =>
+      jest
+        .spyOn(Date, 'now')
+        .mockReturnValueOnce(1_000)
+        .mockReturnValueOnce(1_000 + ms);
+
+    it('logs a read slower than the threshold, with its duration only', async () => {
+      queryTakes(SLOW_QUERY_THRESHOLD_MS + 1);
+
+      await service.readRows(params({ searchBy: 'email', q: 'ann' }));
+
+      expect(audit.slowQuery).toHaveBeenCalledWith(
+        SLOW_QUERY_THRESHOLD_MS + 1,
+        SLOW_QUERY_THRESHOLD_MS,
+      );
+    });
+
+    it('does not log a read at the threshold or faster', async () => {
+      queryTakes(SLOW_QUERY_THRESHOLD_MS);
+
+      await service.readRows(params());
+
+      expect(audit.slowQuery).not.toHaveBeenCalled();
+    });
+  });
+
   it('maps a statement timeout to 503 query_timeout', async () => {
     query.mockImplementation((sql: string) =>
       sql.startsWith('SET LOCAL')
@@ -218,6 +256,7 @@ describe('UserListService.readPage', () => {
       { query } as unknown as Repository<User>,
       codec,
       config,
+      { slowQuery: jest.fn() } as unknown as UsersListAuditLogger,
     );
   });
 
