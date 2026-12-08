@@ -10,6 +10,7 @@ import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RegistrationChallenge } from '@/modules/auth/registration-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { UserRole } from '@/modules/rbac/user-role.entity';
+import { AdminUsersController } from './admin-users.controller';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionFinalizationService } from './deletion-finalization.service';
@@ -74,7 +75,8 @@ import { UsersService } from './users.service';
     // The cursor key ring of the user list (1.7).
     UserListCursorKeysModule,
   ],
-  controllers: [UsersController],
+  // `GET /admin/users`: the user list (1.7).
+  controllers: [UsersController, AdminUsersController],
   providers: [
     UsersService,
     EmailChangeChallengeService,
