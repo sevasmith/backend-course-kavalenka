@@ -33,6 +33,20 @@ const codecWith = (
   return new UserListCursorCodec(new UserListCursorKeys(config));
 };
 
+/**
+ * A ready key ring whose key is not a Buffer, so `createHmac` throws a
+ * plain `TypeError`: stands in for any failure inside `node:crypto`.
+ */
+const brokenHmacCodec = (): UserListCursorCodec => {
+  const notAKey = {} as Buffer;
+  const keys = {
+    isReady: () => true,
+    activeKey: () => ({ kid: 'k1', key: notAKey }),
+    keyFor: () => notAKey,
+  } as unknown as UserListCursorKeys;
+  return new UserListCursorCodec(keys);
+};
+
 const issuedAt = new Date('2026-12-07T10:00:00.000Z');
 const later = (ms: number): Date => new Date(issuedAt.getTime() + ms);
 
@@ -122,6 +136,12 @@ describe('UserListCursorCodec', () => {
         codecWith('k9', { k1 }).encode(query, traversal, position),
       ).toThrow(ServiceUnavailableException);
     });
+
+    it('is 503, not 500, when the HMAC itself fails', () => {
+      expect(() =>
+        brokenHmacCodec().encode(query, traversal, position),
+      ).toThrow(ServiceUnavailableException);
+    });
   });
 
   describe('decode', () => {
@@ -162,6 +182,12 @@ describe('UserListCursorCodec', () => {
     it('is 503 when the key ring is not ready', () => {
       expect(() =>
         codecWith('k9', { k1 }).decode(cursor, query, later(1000)),
+      ).toThrow(ServiceUnavailableException);
+    });
+
+    it('is 503, not 500, when the HMAC itself fails', () => {
+      expect(() =>
+        brokenHmacCodec().decode(cursor, query, later(1000)),
       ).toThrow(ServiceUnavailableException);
     });
 

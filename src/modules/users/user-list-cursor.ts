@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -109,6 +110,24 @@ function keyNotReady(): ServiceUnavailableException {
   );
 }
 
+/**
+ * Runs a step that uses HMAC (theory 1.7 §1.4: "the HMAC operation is
+ * unavailable" is a 503). Our own 400 `invalid_cursor` and 503 pass through
+ * unchanged; anything else (an error thrown by `node:crypto`) is not the
+ * client's fault and not a bug in the request, so it becomes the same
+ * neutral 503 instead of a 500.
+ */
+function withHmac<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof HttpException) {
+      throw error;
+    }
+    throw keyNotReady();
+  }
+}
+
 function isTimestamp(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -201,8 +220,32 @@ export class UserListCursorCodec {
     };
   }
 
-  /** Signs the next-page cursor with the active key. 503 if it's not ready. */
+  /**
+   * Signs the next-page cursor with the active key. 503 if the key is not
+   * ready or the HMAC fails.
+   */
   encode(
+    query: UserListQuery,
+    traversal: UserListTraversal,
+    position: UserListCursorPosition,
+  ): string {
+    return withHmac(() => this.signCursor(query, traversal, position));
+  }
+
+  /**
+   * Verifies a received cursor against the current (normalized) query.
+   * Every failure is the same 400 `invalid_cursor`; only a key ring that
+   * is not ready, or an HMAC that fails, is a 503.
+   */
+  decode(
+    cursor: string,
+    query: UserListQuery,
+    now = new Date(),
+  ): UserListCursor {
+    return withHmac(() => this.verifyCursor(cursor, query, now));
+  }
+
+  private signCursor(
     query: UserListQuery,
     traversal: UserListTraversal,
     position: UserListCursorPosition,
@@ -231,12 +274,7 @@ export class UserListCursorCodec {
     return `${payloadSegment}.${sign(payloadSegment, active.key)}`;
   }
 
-  /**
-   * Verifies a received cursor against the current (normalized) query.
-   * Every failure is the same 400 `invalid_cursor`; only a key ring that
-   * is not ready is a 503.
-   */
-  decode(
+  private verifyCursor(
     cursor: string,
     query: UserListQuery,
     now = new Date(),
