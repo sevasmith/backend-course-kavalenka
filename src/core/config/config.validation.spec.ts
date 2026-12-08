@@ -41,6 +41,7 @@ describe('configValidationSchema', () => {
     PUBLIC_API_BASE_URL: 'https://api.example.test',
     STORAGE_DRIVER: 'local',
     STORAGE_LOCAL_DIR: './storage',
+    TRANSFORMATION_TMP_DIR: './tmp/transformations',
   };
 
   const s3Env = {
@@ -814,6 +815,85 @@ describe('configValidationSchema', () => {
       const { error } = configValidationSchema.validate({
         ...s3Env,
         NODE_ENV: 'production',
+      });
+
+      expect(error).toBeUndefined();
+    });
+  });
+
+  describe('transformation core', () => {
+    it('defaults the timeout to 30 s and the pool to 2 workers', () => {
+      const value = parse(validEnv);
+
+      expect(value.TRANSFORMATION_TIMEOUT_MS).toBe(30000);
+      expect(value.TRANSFORMATION_WORKER_POOL_SIZE).toBe(2);
+    });
+
+    it.each([undefined, '', '   '])('rejects the temp dir %p', (tmpDir) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_TMP_DIR: tmpDir,
+      });
+
+      expect(error?.message).toContain('TRANSFORMATION_TMP_DIR');
+    });
+
+    it('accepts a shorter timeout', () => {
+      const value = parse({ ...validEnv, TRANSFORMATION_TIMEOUT_MS: '5000' });
+
+      expect(value.TRANSFORMATION_TIMEOUT_MS).toBe(5000);
+    });
+
+    it.each(['0', '-1', '1.5', '30001', 'abc'])(
+      'rejects the timeout %p',
+      (timeout) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          TRANSFORMATION_TIMEOUT_MS: timeout,
+        });
+
+        expect(error?.message).toContain('TRANSFORMATION_TIMEOUT_MS');
+      },
+    );
+
+    it.each(['0', '-1', '1.5', 'abc'])('rejects the pool size %p', (size) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_WORKER_POOL_SIZE: size,
+      });
+
+      expect(error?.message).toContain('TRANSFORMATION_WORKER_POOL_SIZE');
+    });
+
+    it.each([
+      ['the same as', './storage'],
+      ['the same (other spelling) as', 'storage/'],
+      ['inside', './storage/tmp'],
+      ['a parent of', '.'],
+    ])('rejects a temp dir %s STORAGE_LOCAL_DIR', (_, tmpDir) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_TMP_DIR: tmpDir,
+      });
+
+      expect(error?.message).toBe(
+        'TRANSFORMATION_TMP_DIR and STORAGE_LOCAL_DIR must not be or contain each other',
+      );
+    });
+
+    it('accepts a sibling folder whose name starts like the storage', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_TMP_DIR: './storage-tmp',
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it('does not compare with the storage for s3', () => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        TRANSFORMATION_TMP_DIR: './storage',
       });
 
       expect(error).toBeUndefined();
