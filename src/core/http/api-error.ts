@@ -3,6 +3,12 @@ import { HttpStatus } from '@nestjs/common';
 /** The error codes from the `task.md` table "Standardization of HTTP Responses and Error Codes". */
 export const ErrorCode = {
   BAD_REQUEST: 'bad_request',
+  /**
+   * Not in `task.md` (theory 1.7 §1.3.2): a user-list cursor that is
+   * corrupted, expired, tampered with or made for another query. One code
+   * for every cause, so the client can't tell which check failed.
+   */
+  INVALID_CURSOR: 'invalid_cursor',
   INVALID_SESSION: 'invalid_session',
   INVALID_CREDENTIALS: 'invalid_credentials',
   PERMISSION_DENIED: 'permission_denied',

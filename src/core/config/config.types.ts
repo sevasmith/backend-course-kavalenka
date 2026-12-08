@@ -52,6 +52,12 @@ export interface Config {
   THROTTLE_DELETION_STATUS_TTL?: number;
   /** Status requests per window (theory 1.6: 60 per minute). */
   THROTTLE_DELETION_STATUS_LIMIT?: number;
+  /** Window of both user-list limits (per actor and per IP), ms. */
+  THROTTLE_USERS_LIST_TTL?: number;
+  /** List requests per actor per window (theory 1.7: 60 per minute). */
+  THROTTLE_USERS_LIST_ACTOR_LIMIT?: number;
+  /** List requests per IP per window (theory 1.7: 120 per minute). */
+  THROTTLE_USERS_LIST_IP_LIMIT?: number;
 
   /**
    * Registration options
@@ -117,6 +123,17 @@ export interface Config {
   DELETION_CONFIRM_URL?: string;
   /** How long a worker owns a claimed deletion job, seconds (theory 1.6: 300). */
   DELETION_WORKER_LEASE_SECONDS: number;
+
+  /**
+   * User list options (1.7)
+   */
+  /** The `kid` that signs new list cursors. Must be in the key ring. */
+  USER_LIST_CURSOR_ACTIVE_KEY_ID: string;
+  /**
+   * The cursor key ring: `kid` → HMAC-SHA256 secret (at least 32 bytes
+   * each). Set as a JSON object in the env, parsed into a `Map`.
+   */
+  USER_LIST_CURSOR_HMAC_KEYS: ReadonlyMap<string, string>;
 
   /**
    * RBAC options

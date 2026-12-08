@@ -109,6 +109,97 @@ const publicApiBaseUrl = () =>
       'string.httpsOnly': '{{#label}} must use https',
     });
 
+/** A cursor key id: short, non-secret, safe to put into the cursor payload. */
+const CURSOR_KID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+/**
+ * The top-level keys of a JSON object, in order and with repeats.
+ * `JSON.parse` silently keeps the last value of a repeated key, so a
+ * duplicate `kid` can't be seen in the parsed object. Call it only on text
+ * already known to be a flat object of strings: then the string tokens
+ * alternate key, value, so every even token is a key.
+ */
+function jsonObjectKeys(text: string): string[] {
+  const tokens = text.match(/"(?:[^"\\]|\\.)*"/g) ?? [];
+  // `JSON.parse` decodes escapes, so `"k\u0031"` and `"k1"` are the same kid.
+  return tokens
+    .filter((_, index) => index % 2 === 0)
+    .map((token) => JSON.parse(token) as string);
+}
+
+/**
+ * The key ring that signs the user-list cursor (1.7), as a JSON object
+ * `{"<kid>":"<secret>", ...}`, e.g. `{"k1":"...","k2":"..."}`. Converted to a
+ * `Map` so a `kid` like `constructor` never hits `Object.prototype`.
+ *
+ * Several keys exist for rotation: new cursors use the active one, older
+ * ones still verify cursors they signed until those expire. Each secret
+ * follows the same rules as `secretKey()`: not blank, at least 32 bytes.
+ *
+ * The theory names a key ring but no format; JSON was chosen here and must
+ * be confirmed with the course mentor (see the 1.7 plan, Notes).
+ */
+const cursorKeyRing = () =>
+  Joi.string()
+    .required()
+    .custom((value: string, helpers) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(value);
+      } catch {
+        return helpers.error('keyRing.format');
+      }
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        return helpers.error('keyRing.format');
+      }
+
+      const entries = Object.entries(parsed as Record<string, unknown>);
+      if (entries.length === 0) {
+        return helpers.error('keyRing.empty');
+      }
+      for (const [kid, secret] of entries) {
+        // Errors name the kid only: the secret must never reach the log.
+        if (!CURSOR_KID_PATTERN.test(kid)) {
+          return helpers.error('keyRing.kid');
+        }
+        if (typeof secret !== 'string') {
+          return helpers.error('keyRing.format');
+        }
+        if (secret.trim() === '') {
+          return helpers.error('keyRing.blank', { kid });
+        }
+        if (Buffer.byteLength(secret, 'utf8') < MIN_SECRET_BYTES) {
+          return helpers.error('keyRing.minBytes', {
+            kid,
+            limit: MIN_SECRET_BYTES,
+          });
+        }
+      }
+
+      const kids = jsonObjectKeys(value);
+      const duplicate = kids.find((kid, index) => kids.indexOf(kid) !== index);
+      if (duplicate !== undefined) {
+        return helpers.error('keyRing.duplicateKid', { kid: duplicate });
+      }
+
+      return new Map(entries as [string, string][]);
+    })
+    .messages({
+      'keyRing.format':
+        '{{#label}} must be a JSON object of key ids to secret strings',
+      'keyRing.empty': '{{#label}} must contain at least one key',
+      'keyRing.kid':
+        '{{#label}} key ids must be 1-32 letters, digits, "_" or "-"',
+      'keyRing.blank': '{{#label}} key {{#kid}} must not be only whitespace',
+      'keyRing.minBytes':
+        '{{#label}} key {{#kid}} must be at least {{#limit}} bytes long',
+      'keyRing.duplicateKid': '{{#label}} has the key id {{#kid}} twice',
+    });
+
 /** A setting required only by the S3 storage driver. */
 const s3Setting = (schema: Joi.StringSchema) =>
   schema.when('STORAGE_DRIVER', {
@@ -136,17 +227,33 @@ const SECRET_KEYS = [
   'DELETION_CHALLENGE_HMAC_KEY',
 ] as const satisfies readonly (keyof Config)[];
 
-/** Names of the first two variables that hold the same secret, or `null`. */
+/**
+ * Names of the first two places that hold the same secret, or `null`. The
+ * user-list cursor keys (1.7) take part too, each named by its `kid`: they
+ * must not match the JWT and challenge keys or each other.
+ */
 function findSharedSecretKeys(
-  config: Pick<Config, (typeof SECRET_KEYS)[number]>,
+  config: Pick<
+    Config,
+    (typeof SECRET_KEYS)[number] | 'USER_LIST_CURSOR_HMAC_KEYS'
+  >,
 ): [string, string] | null {
+  const secrets: [name: string, value: string][] = [
+    ...SECRET_KEYS.map((key): [string, string] => [key, config[key]]),
+    ...[...config.USER_LIST_CURSOR_HMAC_KEYS].map(
+      ([kid, value]): [string, string] => [
+        `USER_LIST_CURSOR_HMAC_KEYS key ${kid}`,
+        value,
+      ],
+    ),
+  ];
   const seen = new Map<string, string>();
-  for (const key of SECRET_KEYS) {
-    const other = seen.get(config[key]);
+  for (const [name, value] of secrets) {
+    const other = seen.get(value);
     if (other) {
-      return [other, key];
+      return [other, name];
     }
-    seen.set(config[key], key);
+    seen.set(value, name);
   }
   return null;
 }
@@ -238,6 +345,22 @@ export const configValidationSchema = Joi.object<Config>({
     .positive()
     .optional()
     .default(60),
+  // 1.7: the user list, per actor and per IP, one shared window.
+  THROTTLE_USERS_LIST_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60000),
+  THROTTLE_USERS_LIST_ACTOR_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60),
+  THROTTLE_USERS_LIST_IP_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(120),
 
   /**
    * Registration options
@@ -324,6 +447,15 @@ export const configValidationSchema = Joi.object<Config>({
     .default(300),
 
   /**
+   * User list options (1.7). Must be present in the key ring (checked on
+   * the whole object below, after the ring is parsed).
+   */
+  USER_LIST_CURSOR_ACTIVE_KEY_ID: Joi.string()
+    .pattern(CURSOR_KID_PATTERN)
+    .required(),
+  USER_LIST_CURSOR_HMAC_KEYS: cursorKeyRing(),
+
+  /**
    * RBAC options
    */
   RBAC_BOOTSTRAP_ADMIN_USER_ID: Joi.string().uuid().optional(),
@@ -396,6 +528,12 @@ export const configValidationSchema = Joi.object<Config>({
       : config;
   })
   .custom((config: Config, helpers) =>
+    // New cursors are signed with the active key, so it must be in the ring.
+    config.USER_LIST_CURSOR_HMAC_KEYS.has(config.USER_LIST_CURSOR_ACTIVE_KEY_ID)
+      ? config
+      : helpers.error('object.activeCursorKeyMissing'),
+  )
+  .custom((config: Config, helpers) =>
     // `SameSite=None` exists only for a frontend on another site. Without a
     // trusted origin it would just weaken the cookies for nothing.
     config.AUTH_COOKIE_SAME_SITE === 'none' &&
@@ -407,6 +545,8 @@ export const configValidationSchema = Joi.object<Config>({
     // Names the variables only: the error goes to the startup log, so it
     // must never contain the key values.
     'object.sharedSecret': '{{#keys}} must be different keys',
+    'object.activeCursorKeyMissing':
+      'USER_LIST_CURSOR_ACTIVE_KEY_ID must be a key id in USER_LIST_CURSOR_HMAC_KEYS',
     'object.sameSiteWithoutOrigin':
       'AUTH_COOKIE_SAME_SITE=none needs at least one TRUSTED_ORIGINS entry',
   });

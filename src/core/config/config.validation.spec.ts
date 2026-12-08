@@ -26,6 +26,8 @@ describe('configValidationSchema', () => {
     AUDIT_LOG_HMAC_KEY: 'g'.repeat(32),
     EMAIL_CHANGE_HMAC_KEY: 'e'.repeat(32),
     DELETION_CHALLENGE_HMAC_KEY: 'd'.repeat(32),
+    USER_LIST_CURSOR_ACTIVE_KEY_ID: 'k1',
+    USER_LIST_CURSOR_HMAC_KEYS: JSON.stringify({ k1: 'c'.repeat(32) }),
     JWT_ISSUER: 'test-issuer',
     JWT_AUDIENCE: 'test-audience',
     SMTP_HOST: 'localhost',
@@ -174,6 +176,183 @@ describe('configValidationSchema', () => {
       });
 
       expect(error?.message).not.toContain(shared);
+    });
+  });
+
+  describe('user list cursor keys', () => {
+    const ring = (keys: Record<string, string>) => JSON.stringify(keys);
+
+    it('parses the key ring into a Map', () => {
+      const config = parse({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({
+          k1: 'c'.repeat(32),
+          k2: 'n'.repeat(32),
+        }),
+      });
+
+      expect(config.USER_LIST_CURSOR_HMAC_KEYS).toEqual(
+        new Map([
+          ['k1', 'c'.repeat(32)],
+          ['k2', 'n'.repeat(32)],
+        ]),
+      );
+    });
+
+    it.each(['USER_LIST_CURSOR_ACTIVE_KEY_ID', 'USER_LIST_CURSOR_HMAC_KEYS'])(
+      '%s is required',
+      (key) => {
+        const env: Record<string, string> = { ...validEnv };
+        delete env[key];
+
+        const { error } = configValidationSchema.validate(env);
+
+        expect(error?.message).toContain(key);
+      },
+    );
+
+    it.each(['not json', '[]', '"k1"', 'null', '{"k1":42}'])(
+      'rejects %p as the key ring',
+      (value) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          USER_LIST_CURSOR_HMAC_KEYS: value,
+        });
+
+        expect(error?.message).toBe(
+          '"USER_LIST_CURSOR_HMAC_KEYS" must be a JSON object of key ids to secret strings',
+        );
+      },
+    );
+
+    it('rejects an empty key ring', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: '{}',
+      });
+
+      expect(error?.message).toContain('at least one key');
+    });
+
+    it('rejects a key of 31 bytes', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ k1: 'k'.repeat(31) }),
+      });
+
+      expect(error?.message).toBe(
+        '"USER_LIST_CURSOR_HMAC_KEYS" key k1 must be at least 32 bytes long',
+      );
+    });
+
+    it('counts bytes, not characters', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ k1: 'й'.repeat(16) }),
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it.each(['', ' '.repeat(32)])('rejects a blank key %p', (secret) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ k1: secret }),
+      });
+
+      expect(error?.message).toBe(
+        '"USER_LIST_CURSOR_HMAC_KEYS" key k1 must not be only whitespace',
+      );
+    });
+
+    it('rejects a key id that is not safe for the cursor', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ 'k 1': 'c'.repeat(32) }),
+      });
+
+      expect(error?.message).toContain('key ids must be');
+    });
+
+    it.each([
+      `{"k1":"${'c'.repeat(32)}","k1":"${'n'.repeat(32)}"}`,
+      // The same kid written with an escape.
+      `{"k1":"${'c'.repeat(32)}","k\\u0031":"${'n'.repeat(32)}"}`,
+    ])('detects a duplicate kid in %s', (value) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: value,
+      });
+
+      expect(error?.message).toBe(
+        '"USER_LIST_CURSOR_HMAC_KEYS" has the key id k1 twice',
+      );
+    });
+
+    it('does not mistake a value that looks like a kid for a key', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: `{"k1":"\\"k2\\":${'c'.repeat(32)}","k2":"${'n'.repeat(32)}"}`,
+      });
+
+      expect(error).toBeUndefined();
+    });
+
+    it('rejects an active key id that is not in the ring', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_ACTIVE_KEY_ID: 'k2',
+      });
+
+      expect(error?.message).toBe(
+        'USER_LIST_CURSOR_ACTIVE_KEY_ID must be a key id in USER_LIST_CURSOR_HMAC_KEYS',
+      );
+    });
+
+    it.each([
+      'JWT_ACCESS_SECRET',
+      'JWT_REFRESH_SECRET',
+      'LOGIN_CHALLENGE_HMAC_KEY',
+      'REGISTRATION_CHALLENGE_HMAC_KEY',
+      'EMAIL_CHANGE_HMAC_KEY',
+      'DELETION_CHALLENGE_HMAC_KEY',
+    ])('rejects a cursor key equal to %s', (key) => {
+      const shared = 's'.repeat(32);
+
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        [key]: shared,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ k1: shared }),
+      });
+
+      expect(error?.message).toBe(
+        `${key} and USER_LIST_CURSOR_HMAC_KEYS key k1 must be different keys`,
+      );
+      expect(error?.message).not.toContain(shared);
+    });
+
+    it('rejects two kids with the same key', () => {
+      const shared = 's'.repeat(32);
+
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ k1: shared, k2: shared }),
+      });
+
+      expect(error?.message).toBe(
+        'USER_LIST_CURSOR_HMAC_KEYS key k1 and USER_LIST_CURSOR_HMAC_KEYS key k2 must be different keys',
+      );
+    });
+
+    it('never puts a cursor key in the error message', () => {
+      const secret = 'super-secret-value-'.padEnd(31, 'x');
+
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ k1: secret }),
+      });
+
+      expect(error?.message).not.toContain(secret);
     });
   });
 
@@ -352,6 +531,31 @@ describe('configValidationSchema', () => {
       'THROTTLE_DELETION_CHALLENGE_LIMIT',
       'THROTTLE_DELETION_STATUS_TTL',
       'THROTTLE_DELETION_STATUS_LIMIT',
+    ])('%s rejects zero and fractions', (key) => {
+      for (const value of ['0', '-1', '1.5']) {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          [key]: value,
+        });
+
+        expect(error?.message).toContain(key);
+      }
+    });
+  });
+
+  describe('user list throttling', () => {
+    it('defaults to the theory limits', () => {
+      const value = parse(validEnv);
+
+      expect(value.THROTTLE_USERS_LIST_TTL).toBe(60000);
+      expect(value.THROTTLE_USERS_LIST_ACTOR_LIMIT).toBe(60);
+      expect(value.THROTTLE_USERS_LIST_IP_LIMIT).toBe(120);
+    });
+
+    it.each([
+      'THROTTLE_USERS_LIST_TTL',
+      'THROTTLE_USERS_LIST_ACTOR_LIMIT',
+      'THROTTLE_USERS_LIST_IP_LIMIT',
     ])('%s rejects zero and fractions', (key) => {
       for (const value of ['0', '-1', '1.5']) {
         const { error } = configValidationSchema.validate({

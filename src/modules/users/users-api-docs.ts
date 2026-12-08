@@ -8,6 +8,7 @@ import {
   ApiNoContentResponse,
   ApiOkResponse,
   ApiParam,
+  ApiQuery,
   ApiResponse,
   ApiSecurity,
   ApiTags,
@@ -36,12 +37,26 @@ import {
   ResendEmailChangeDto,
   StartEmailChangeDto,
 } from './dto/email-change.dto';
+import { EMAIL_MAX_LENGTH } from './dto/user-fields';
+import { UserListPageResponse } from './dto/user-list-page.dto';
 import { UPDATE_USER_FIELDS, UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileResponse } from './dto/user-profile.dto';
 import { DELETION_RECEIPT_HEADER } from './deletion-status.service';
 import { IDEMPOTENCY_KEY_HEADER } from './idempotency-key';
 import { PHOTO_FIELD_NAME } from './photo-upload';
 import { USER_ID_PATTERN } from './user-id';
+import {
+  USER_LIST_NAME_SEARCH_MAX_LENGTH,
+  USER_LIST_ORDER_VALUES,
+  USER_LIST_SEARCH_BY_VALUES,
+  USER_LIST_SEARCH_MIN_LENGTH,
+  USER_LIST_SORT_VALUES,
+} from './user-list-params';
+import {
+  USER_LIST_DEFAULT_LIMIT,
+  USER_LIST_MAX_LIMIT,
+} from './user-list-query';
+import { UserStatus } from './user.types';
 
 const PERMISSION_DENIED_DESCRIPTION =
   '`permission_denied`: the user lacks `users@read`. Returned before any ' +
@@ -744,5 +759,125 @@ export const ApiDeletionStatusDocs = () =>
       503,
       `\`service_unavailable\`: the database could not be read. Or, Admin ` +
         `branch only, ${AUTHORIZATION_UNAVAILABLE_DESCRIPTION}`,
+    ),
+  );
+
+// ---------------------------------------------------------------------------
+// The administrative user list (1.7): `GET /admin/users`.
+// ---------------------------------------------------------------------------
+
+const LIST_PERMISSION_DENIED_DESCRIPTION =
+  '`permission_denied`: the user lacks `users@list`. Returned before the ' +
+  'query is validated and before any user is read.';
+
+const backticked = (values: readonly string[]) =>
+  values.map((value) => `\`${value}\``).join(', ');
+
+/**
+ * `GET /admin/users`: the cookie, the 7 query parameters (the only ones
+ * accepted), the page and every answer. The 400 comes after 401, 403 and
+ * 429: the query pipe runs after every guard.
+ */
+export const ApiUsersListDocs = () =>
+  applyDecorators(
+    ApiTags('Users'),
+    ApiProtected({ permissionDenied: LIST_PERMISSION_DENIED_DESCRIPTION }),
+    ApiQuery({
+      name: 'cursor',
+      required: false,
+      description:
+        'The `nextCursor` of the previous page, as returned. Omit it for the ' +
+        'first page. Must come with the same filters, sort and `limit`.',
+      schema: { type: 'string', minLength: 1 },
+    }),
+    ApiQuery({
+      name: 'limit',
+      required: false,
+      description:
+        'Page size: a plain decimal integer (no sign or leading zero).',
+      schema: {
+        type: 'integer',
+        minimum: 1,
+        maximum: USER_LIST_MAX_LIMIT,
+        default: USER_LIST_DEFAULT_LIMIT,
+      },
+    }),
+    ApiQuery({
+      name: 'searchBy',
+      required: false,
+      description:
+        'The one field to search; requires `q`. `id` is an exact match, ' +
+        '`email` and `displayName` a case-insensitive prefix match.',
+      schema: { type: 'string', enum: [...USER_LIST_SEARCH_BY_VALUES] },
+    }),
+    ApiQuery({
+      name: 'q',
+      required: false,
+      description:
+        'The search value; requires `searchBy`. `id`: 1–128 ASCII letters, ' +
+        'digits, `_` or `-`. `email`: ' +
+        `${USER_LIST_SEARCH_MIN_LENGTH}–${EMAIL_MAX_LENGTH} visible ASCII ` +
+        'characters after trimming and lower-casing. `displayName`: ' +
+        `${USER_LIST_SEARCH_MIN_LENGTH}–${USER_LIST_NAME_SEARCH_MAX_LENGTH} ` +
+        'characters after normalization, no control characters. `%` and `_` ' +
+        'are literal, not wildcards.',
+      schema: { type: 'string', minLength: 1 },
+    }),
+    ApiQuery({
+      name: 'status',
+      required: false,
+      description: 'Only users with this status. All statuses when omitted.',
+      schema: { type: 'string', enum: Object.values(UserStatus) },
+    }),
+    ApiQuery({
+      name: 'sort',
+      required: false,
+      description:
+        'Sort key; ties are broken by the other one (`createdAt` + `id` ' +
+        'or `id` + `createdAt`).',
+      schema: {
+        type: 'string',
+        enum: [...USER_LIST_SORT_VALUES],
+        default: 'createdAt',
+      },
+    }),
+    ApiQuery({
+      name: 'order',
+      required: false,
+      schema: {
+        type: 'string',
+        enum: [...USER_LIST_ORDER_VALUES],
+        default: 'desc',
+      },
+    }),
+    ApiOkResponse({
+      type: UserListPageResponse,
+      description:
+        'One page of safe profiles. Users created after the first page are ' +
+        'not included while paging with its cursor.',
+    }),
+    ApiErrorResponse(
+      400,
+      '`bad_request`: an unknown or repeated parameter, an empty `cursor`, ' +
+        `\`limit\` outside 1–${USER_LIST_MAX_LIMIT}, \`searchBy\` without ` +
+        '`q` (or the reverse), `q` breaking its field rule, or a value ' +
+        `outside the enums (${backticked(USER_LIST_SEARCH_BY_VALUES)}; ` +
+        `${backticked(Object.values(UserStatus))}; ` +
+        `${backticked(USER_LIST_SORT_VALUES)}; ` +
+        `${backticked(USER_LIST_ORDER_VALUES)}). Or \`invalid_cursor\`: the ` +
+        'cursor is malformed, tampered with, expired or made for another ' +
+        'query (one answer for all). Checked after the rights.',
+    ),
+    // Replaces the generic per-IP 429 from `ApiProtected`.
+    ApiRateLimitResponse(
+      'more than 60 requests a minute by this user or 120 from this IP ' +
+        '(instead of the global per-IP limit). 401 and 403 are not counted.',
+    ),
+    ApiErrorResponse(
+      503,
+      `${AUTHORIZATION_UNAVAILABLE_DESCRIPTION} Or \`service_unavailable\`: ` +
+        'the user database could not be read or the query timed out, or ' +
+        'the cursor signing key is not ready. Never a partial page. Retry ' +
+        'later.',
     ),
   );

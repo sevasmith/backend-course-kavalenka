@@ -5,9 +5,15 @@ import { HealthController } from './health.controller';
 import { HealthService } from './health.service';
 import { ErasureModule } from '@/core/erasure/erasure.module';
 import { RbacModule } from '@/modules/rbac/rbac.module';
+import { UserListCursorKeysModule } from '@/modules/users/user-list-cursor-keys.module';
 
 @Module({
-  imports: [TerminusModule, RbacModule, ErasureModule],
+  imports: [
+    TerminusModule,
+    RbacModule,
+    ErasureModule,
+    UserListCursorKeysModule,
+  ],
   controllers: [HealthController],
   providers: [HealthService],
 })

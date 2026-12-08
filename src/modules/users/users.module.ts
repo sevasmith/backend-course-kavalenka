@@ -10,6 +10,7 @@ import { LoginChallenge } from '@/modules/auth/login-challenge.entity';
 import { RegistrationChallenge } from '@/modules/auth/registration-challenge.entity';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { UserRole } from '@/modules/rbac/user-role.entity';
+import { AdminUsersController } from './admin-users.controller';
 import { DeletionAcceptanceService } from './deletion-acceptance.service';
 import { DeletionAuditLogger } from './deletion-audit';
 import { DeletionFinalizationService } from './deletion-finalization.service';
@@ -30,9 +31,15 @@ import { PhotoPipelineService } from './photo-pipeline.service';
 import { ProfilePhotoEraser } from './profile-photo.eraser';
 import { SelfDeletionService } from './self-deletion.service';
 import { User } from './user.entity';
+import { UserListCursorCodec } from './user-list-cursor';
+import { UserListCursorKeysModule } from './user-list-cursor-keys.module';
+import { UserListService } from './user-list.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
+import { UsersListAuditLogger } from './users-list-audit';
+import { UsersListAuditInterceptor } from './users-list-audit.interceptor';
+import { UsersListThrottleGuard } from './users-list-throttle.guard';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersWriteAuditLogger } from './users-write-audit';
 import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
@@ -68,8 +75,11 @@ import { UsersService } from './users.service';
     MailModule,
     // The profile-photo eraser registers itself for user deletion (1.6).
     ErasureModule,
+    // The cursor key ring of the user list (1.7).
+    UserListCursorKeysModule,
   ],
-  controllers: [UsersController],
+  // `GET /admin/users`: the user list (1.7).
+  controllers: [UsersController, AdminUsersController],
   providers: [
     UsersService,
     EmailChangeChallengeService,
@@ -97,12 +107,18 @@ import { UsersService } from './users.service';
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
     DeletionStatusThrottleGuard,
+    UsersListThrottleGuard,
+    UsersListAuditLogger,
+    UsersListAuditInterceptor,
     UsersReadAuditLogger,
     UsersReadAuditInterceptor,
     UsersWriteAuditLogger,
     UsersWriteAuditInterceptor,
     EmailChangeAuditLogger,
     DeletionAuditLogger,
+    // The user list (1.7): signed cursors and the keyset page query.
+    UserListCursorCodec,
+    UserListService,
   ],
   exports: [UsersService],
 })

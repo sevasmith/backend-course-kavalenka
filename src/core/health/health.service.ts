@@ -3,6 +3,7 @@ import { HealthCheckService, HealthCheckResult } from '@nestjs/terminus';
 
 import { UserDataErasersHealthIndicator } from '@/core/erasure/user-data-erasers.health';
 import { RbacPolicyHealthIndicator } from '@/modules/rbac/rbac-policy.health';
+import { UserListCursorKeysHealthIndicator } from '@/modules/users/user-list-cursor-keys.health';
 
 @Injectable()
 export class HealthService {
@@ -10,6 +11,7 @@ export class HealthService {
     private readonly healthCheckService: HealthCheckService,
     private readonly rbacPolicy: RbacPolicyHealthIndicator,
     private readonly erasers: UserDataErasersHealthIndicator,
+    private readonly userListCursorKeys: UserListCursorKeysHealthIndicator,
   ) {}
 
   getEmptyResponse(): HealthCheckResult {
@@ -25,6 +27,8 @@ export class HealthService {
       () => this.rbacPolicy.isHealthy(),
       // Not ready while a module with user data has no eraser (1.6).
       () => this.erasers.isHealthy(),
+      // Not ready while the user-list cursor can't be signed (1.7).
+      () => this.userListCursorKeys.isHealthy(),
     ]);
   }
 }

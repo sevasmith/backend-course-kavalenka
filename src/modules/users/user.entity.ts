@@ -3,6 +3,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
@@ -21,7 +22,19 @@ import { UserStatus } from './user.types';
  * A `deleted` user is anonymized (1.6): no password hash, no name, no photo.
  * `password_hash` is null exactly when `status = deleted`, so only a deleted
  * user can lack a hash and no deleted user keeps one.
+ *
+ * The `users_list_*` indexes serve the user list (1.7): keyset pages over
+ * `(created_at, id)` / `(id, created_at)`, optionally filtered by `status`,
+ * and literal prefix search on `email` and the normalized `display_name`.
+ * The last two use `text_pattern_ops` and an expression, which TypeORM
+ * cannot describe, so they live only in the migration; `synchronize: false`
+ * keeps `migration:generate` from dropping them.
  */
+@Index('users_list_created_id_idx', ['createdAt', 'id'])
+@Index('users_list_status_created_id_idx', ['status', 'createdAt', 'id'])
+@Index('users_list_status_id_created_idx', ['status', 'id', 'createdAt'])
+@Index('users_list_email_prefix_idx', { synchronize: false })
+@Index('users_list_name_prefix_idx', { synchronize: false })
 @Check(
   'CHK_users_deleted_state',
   `("status" = 'deleted') = ("password_hash" IS NULL) AND ("status" <> 'deleted' OR ("display_name" IS NULL AND "photo_key" IS NULL))`,
