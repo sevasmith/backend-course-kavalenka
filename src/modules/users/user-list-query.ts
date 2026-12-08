@@ -6,6 +6,9 @@ import { UserStatus } from './user.types';
 /** Page size when the client sends no `limit` (theory 1.7). */
 export const USER_LIST_DEFAULT_LIMIT = 20;
 
+/** The largest page a client may ask for (theory 1.7). */
+export const USER_LIST_MAX_LIMIT = 100;
+
 /** Domain prefix of the `queryTag` HMAC, so it can't pass for a cursor signature. */
 const QUERY_TAG_DOMAIN = 'users-list-query';
 
