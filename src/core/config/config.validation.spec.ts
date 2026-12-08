@@ -543,6 +543,31 @@ describe('configValidationSchema', () => {
     });
   });
 
+  describe('user list throttling', () => {
+    it('defaults to the theory limits', () => {
+      const value = parse(validEnv);
+
+      expect(value.THROTTLE_USERS_LIST_TTL).toBe(60000);
+      expect(value.THROTTLE_USERS_LIST_ACTOR_LIMIT).toBe(60);
+      expect(value.THROTTLE_USERS_LIST_IP_LIMIT).toBe(120);
+    });
+
+    it.each([
+      'THROTTLE_USERS_LIST_TTL',
+      'THROTTLE_USERS_LIST_ACTOR_LIMIT',
+      'THROTTLE_USERS_LIST_IP_LIMIT',
+    ])('%s rejects zero and fractions', (key) => {
+      for (const value of ['0', '-1', '1.5']) {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          [key]: value,
+        });
+
+        expect(error?.message).toContain(key);
+      }
+    });
+  });
+
   describe('users write and email-change throttling', () => {
     it('defaults to the theory limits', () => {
       const value = parse(validEnv);

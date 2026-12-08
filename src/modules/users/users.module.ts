@@ -37,6 +37,7 @@ import { UserListService } from './user-list.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersReadAuditLogger } from './users-read-audit';
 import { UsersReadAuditInterceptor } from './users-read-audit.interceptor';
+import { UsersListThrottleGuard } from './users-list-throttle.guard';
 import { UsersReadThrottleGuard } from './users-read-throttle.guard';
 import { UsersWriteAuditLogger } from './users-write-audit';
 import { UsersWriteAuditInterceptor } from './users-write-audit.interceptor';
@@ -104,6 +105,7 @@ import { UsersService } from './users.service';
     UsersReadThrottleGuard,
     UsersWriteThrottleGuard,
     DeletionStatusThrottleGuard,
+    UsersListThrottleGuard,
     UsersReadAuditLogger,
     UsersReadAuditInterceptor,
     UsersWriteAuditLogger,

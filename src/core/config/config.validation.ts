@@ -345,6 +345,22 @@ export const configValidationSchema = Joi.object<Config>({
     .positive()
     .optional()
     .default(60),
+  // 1.7: the user list, per actor and per IP, one shared window.
+  THROTTLE_USERS_LIST_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60000),
+  THROTTLE_USERS_LIST_ACTOR_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60),
+  THROTTLE_USERS_LIST_IP_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(120),
 
   /**
    * Registration options
