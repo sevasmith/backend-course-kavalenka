@@ -102,6 +102,23 @@ describe('RbacBootstrapService', () => {
     return saved.find((row) => row.name === name)?.id;
   };
 
+  /** Action name → the id the mocked `save` gave it, for one permission. */
+  const actionIdsByName = async (permissionName: string) => {
+    const permissionId = await savedIdByName(permissions, permissionName);
+    const savedBatches = await Promise.all(
+      permissionActions.save.mock.results.map(
+        (result) =>
+          result.value as Promise<
+            { id: string; name: string; permissionId: string }[]
+          >,
+      ),
+    );
+    const actions = savedBatches
+      .flat()
+      .filter((action) => action.permissionId === permissionId);
+    return new Map(actions.map((action) => [action.name, action.id]));
+  };
+
   it('locks the policy state row before deciding', async () => {
     await service.bootstrapIfEmpty();
 
@@ -193,14 +210,32 @@ describe('RbacBootstrapService', () => {
       const allActionsFlags = grants.create.mock.calls.map(
         ([row]: [{ allActions: boolean }]) => row.allActions,
       );
-      // user: users (explicit); admin: rbac (explicit), users, transformations
-      expect(allActionsFlags).toEqual([false, false, true, true]);
+      // user: users, transformations (explicit);
+      // admin: rbac (explicit), users, transformations
+      expect(allActionsFlags).toEqual([false, false, false, true, true]);
 
-      // Only the explicit grants get grant_actions rows: 3 for user, 1 for admin.
+      // Only the explicit grants get grant_actions rows:
+      // 3 + 3 for user, 1 for admin.
       const explicitCounts = grantActions.insert.mock.calls.map(
         ([rows]: [unknown[]]) => rows.length,
       );
-      expect(explicitCounts).toEqual([3, 1]);
+      expect(explicitCounts).toEqual([3, 3, 1]);
+    });
+
+    it('gives `user` only convert, history and download of transformations', async () => {
+      await service.bootstrapIfEmpty();
+
+      const transformationsActions = await actionIdsByName('transformations');
+      const userTransformationsGrant = grantActions.insert.mock.calls[1] as [
+        { permissionActionId: string }[],
+      ];
+      expect(
+        userTransformationsGrant[0].map((row) => row.permissionActionId),
+      ).toEqual(
+        ['convert', 'history', 'download'].map((name) =>
+          transformationsActions.get(name),
+        ),
+      );
     });
 
     it('assigns `admin` to the configured user and `user` to active users without roles', async () => {
