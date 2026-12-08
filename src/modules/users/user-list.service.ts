@@ -8,11 +8,20 @@ import { isUUID } from 'class-validator';
 import { Repository } from 'typeorm';
 import { Transactional } from 'typeorm-transactional';
 
+import { ConfigService } from '@/core/config/config.service';
 import { isQueryCanceled } from '@/core/database/pg-errors';
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import {
+  toUserProfileResponse,
+  UserProfileResponse,
+} from './dto/user-profile.dto';
 import { User } from './user.entity';
 import { UserListCursorCodec } from './user-list-cursor';
-import type { UserListCursor, UserListTraversal } from './user-list-cursor';
+import type {
+  UserListCursor,
+  UserListCursorPosition,
+  UserListTraversal,
+} from './user-list-cursor';
 import type { UserListParams } from './user-list-params';
 import type { UserListQuery } from './user-list-query';
 import { buildUserListSql, SNAPSHOT_SQL, UserListRow } from './user-list-sql';
@@ -45,12 +54,36 @@ export class UserListUnavailableError extends ServiceUnavailableException {
 
 /**
  * The rows of one page, at most `limit + 1`, and the traversal they belong
- * to. Turning them into `{ items, nextCursor }` is the next step (task 7).
+ * to. `readPage` turns them into `{ items, nextCursor }`.
  */
 export interface UserListRows {
   query: UserListQuery;
   traversal: UserListTraversal;
   rows: UserListRow[];
+}
+
+/**
+ * The answer of `GET /admin/users`: safe profiles and the cursor of the next
+ * page, `null` at the end. No `totalCount`: an exact count is a second, heavy
+ * query that is out of date as soon as someone registers.
+ */
+export interface UserListPage {
+  items: UserProfileResponse[];
+  nextCursor: string | null;
+}
+
+/**
+ * Where a page ended, as the cursor stores it: the sort value of the last
+ * row, then the other immutable column as the tie-breaker. The exact
+ * `created_at` text, so the next page continues at the same microsecond.
+ */
+function positionOf(
+  row: UserListRow,
+  query: UserListQuery,
+): UserListCursorPosition {
+  return query.sort === 'createdAt'
+    ? { lastSortValue: row.createdAtExact, lastTieBreaker: row.id }
+    : { lastSortValue: row.id, lastTieBreaker: row.createdAtExact };
 }
 
 /**
@@ -60,12 +93,45 @@ export interface UserListRows {
 @Injectable()
 export class UserListService {
   private readonly logger = new Logger(UserListService.name);
+  private readonly publicApiBaseUrl: string;
 
   constructor(
     @InjectRepository(User)
     private readonly usersRepository: Repository<User>,
     private readonly cursorCodec: UserListCursorCodec,
-  ) {}
+    configService: ConfigService,
+  ) {
+    this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
+  }
+
+  /**
+   * One page (theory 1.7 §1.3.1, steps 8–9): at most `limit` rows go
+   * through the same safe projector as a single profile, so `photoUrl` is
+   * built from `PUBLIC_API_BASE_URL` (no storage call per row) and is `null`
+   * for `deleting` / `deleted`.
+   *
+   * The extra row (`limit + 1`) is never returned: it only proves there is
+   * a next page. The cursor points at the last *returned* row and keeps the
+   * traversal of the first page, so the 15-minute TTL is never extended.
+   */
+  async readPage(params: UserListParams): Promise<UserListPage> {
+    const { query, traversal, rows } = await this.readRows(params);
+
+    const hasNext = rows.length > query.limit;
+    const pageRows = hasNext ? rows.slice(0, query.limit) : rows;
+    const items = pageRows.map((row) =>
+      toUserProfileResponse(row, this.publicApiBaseUrl),
+    );
+    const nextCursor = hasNext
+      ? this.cursorCodec.encode(
+          query,
+          traversal,
+          positionOf(pageRows[pageRows.length - 1], query),
+        )
+      : null;
+
+    return { items, nextCursor };
+  }
 
   /**
    * 1. A cursor is checked first, without the database: a bad one is a 400

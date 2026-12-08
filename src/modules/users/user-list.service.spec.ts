@@ -1,7 +1,11 @@
 import { BadRequestException } from '@nestjs/common';
 import { QueryFailedError, Repository } from 'typeorm';
 
+import { ConfigService } from '@/core/config/config.service';
+import { Config } from '@/core/config/config.types';
 import { User } from './user.entity';
+import { UserListCursorKeys } from './user-list-cursor-keys';
+import { UserStatus } from './user.types';
 import { UserListCursor, UserListCursorCodec } from './user-list-cursor';
 import { normalizeUserListQuery, UserListQueryInput } from './user-list-query';
 import { UserListService, UserListUnavailableError } from './user-list.service';
@@ -10,6 +14,17 @@ import { SNAPSHOT_SQL } from './user-list-sql';
 jest.mock('typeorm-transactional', () => ({
   Transactional: () => () => undefined,
 }));
+
+const config = {
+  get: (key: keyof Config) =>
+    (
+      ({
+        PUBLIC_API_BASE_URL: 'https://api.example.test',
+        USER_LIST_CURSOR_ACTIVE_KEY_ID: 'k1',
+        USER_LIST_CURSOR_HMAC_KEYS: new Map([['k1', 'k'.repeat(32)]]),
+      }) as Partial<Config>
+    )[key],
+} as unknown as ConfigService;
 
 const SNAPSHOT = '2026-12-08T10:00:00.123456Z';
 const ID = '6f1c2a4e-1111-4222-8333-944455556666';
@@ -66,6 +81,7 @@ describe('UserListService', () => {
     service = new UserListService(
       { query } as unknown as Repository<User>,
       codec as unknown as UserListCursorCodec,
+      config,
     );
     logError = jest
       .spyOn(service['logger'], 'error')
@@ -161,5 +177,134 @@ describe('UserListService', () => {
     expect(logError).toHaveBeenCalledWith(
       'User list read failed, reason=database: Error',
     );
+  });
+});
+
+describe('UserListService.readPage', () => {
+  const codec = new UserListCursorCodec(new UserListCursorKeys(config));
+  let rows: Record<string, unknown>[];
+  let service: UserListService;
+
+  /** `count` rows in page order, the n-th with id `…000n` and its own time. */
+  const makeRows = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `6f1c2a4e-1111-4222-8333-${String(i + 1).padStart(12, '0')}`,
+      email: `user${i + 1}@example.test`,
+      displayName: null,
+      photoKey: `photos/${i + 1}.webp`,
+      status: UserStatus.ACTIVE,
+      createdAt: new Date('2026-12-01T09:00:00.000Z'),
+      updatedAt: new Date('2026-12-01T09:00:00.000Z'),
+      createdAtExact: `2026-12-01T09:00:00.00000${i + 1}Z`,
+    }));
+
+  const params = (
+    input: UserListQueryInput = {},
+    cursor: string | null = null,
+  ) => ({
+    cursor,
+    query: normalizeUserListQuery(input),
+  });
+
+  beforeEach(() => {
+    rows = [];
+    const query = jest.fn((sql: string): Promise<unknown[]> => {
+      if (sql.startsWith('SET LOCAL')) return Promise.resolve([]);
+      if (sql === SNAPSHOT_SQL)
+        return Promise.resolve([{ snapshotAt: SNAPSHOT }]);
+      return Promise.resolve(rows);
+    });
+    service = new UserListService(
+      { query } as unknown as Repository<User>,
+      codec,
+      config,
+    );
+  });
+
+  it('returns an empty page with no cursor', async () => {
+    await expect(service.readPage(params())).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+  });
+
+  it('returns exactly limit rows with no cursor when there is no extra row', async () => {
+    rows = makeRows(3);
+
+    const page = await service.readPage(params({ limit: 3 }));
+
+    expect(page.items.map((item) => item.id)).toEqual(rows.map((r) => r.id));
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('drops the extra row and points the cursor at the last returned one', async () => {
+    rows = makeRows(4);
+
+    const page = await service.readPage(params({ limit: 3 }));
+
+    expect(page.items).toHaveLength(3);
+    expect(page.items.map((item) => item.id)).not.toContain(rows[3].id);
+    const decoded = codec.decode(
+      page.nextCursor!,
+      normalizeUserListQuery({ limit: 3 }),
+    );
+    expect(decoded).toMatchObject({
+      snapshotAt: SNAPSHOT,
+      lastSortValue: rows[2].createdAtExact,
+      lastTieBreaker: rows[2].id,
+    });
+  });
+
+  it('puts (id, createdAt) into the cursor for sort=id', async () => {
+    rows = makeRows(2);
+    const input = { limit: 1, sort: 'id', order: 'asc' } as const;
+
+    const page = await service.readPage(params(input));
+
+    expect(
+      codec.decode(page.nextCursor!, normalizeUserListQuery(input)),
+    ).toMatchObject({
+      lastSortValue: rows[0].id,
+      lastTieBreaker: rows[0].createdAtExact,
+    });
+  });
+
+  it('keeps the first page traversal (snapshot and TTL) on the next pages', async () => {
+    rows = makeRows(2);
+    const query = normalizeUserListQuery({ limit: 1 });
+    const first = await service.readPage(params({ limit: 1 }));
+    const firstCursor = codec.decode(first.nextCursor!, query);
+
+    rows = makeRows(2).slice(1).concat(makeRows(3).slice(2));
+    const second = await service.readPage(
+      params({ limit: 1 }, first.nextCursor),
+    );
+    const secondCursor = codec.decode(second.nextCursor!, query);
+
+    expect(secondCursor.snapshotAt).toBe(firstCursor.snapshotAt);
+    expect(secondCursor.issuedAt).toBe(firstCursor.issuedAt);
+    expect(secondCursor.expiresAt).toBe(firstCursor.expiresAt);
+    expect(secondCursor.lastTieBreaker).toBe(rows[0].id);
+  });
+
+  it('projects safe profiles: seven fields, photoUrl from the base URL, null when deleting', async () => {
+    rows = makeRows(2);
+    rows[1].status = UserStatus.DELETING;
+
+    const { items } = await service.readPage(params());
+
+    expect(Object.keys(items[0]).sort()).toEqual([
+      'createdAt',
+      'displayName',
+      'email',
+      'id',
+      'photoUrl',
+      'status',
+      'updatedAt',
+    ]);
+    expect(items[0].photoUrl).toBe(
+      `https://api.example.test/users/${rows[0].id as string}/photo`,
+    );
+    expect(items[1].photoUrl).toBeNull();
   });
 });

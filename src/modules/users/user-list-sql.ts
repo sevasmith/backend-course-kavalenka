@@ -25,7 +25,7 @@ export interface UserListRow {
   status: UserStatus;
   createdAt: Date;
   updatedAt: Date;
-  /** `created_at` with microseconds, for the cursor position (task 7). */
+  /** `created_at` with microseconds, for the next cursor position. */
   createdAtExact: string;
 }
 
