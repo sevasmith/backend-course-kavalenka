@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { TransformationTempArea } from './transformation-temp-area';
 import { TransformerRegistry } from './transformer.registry';
 
 /**
@@ -8,7 +9,7 @@ import { TransformerRegistry } from './transformer.registry';
  * creates one instance of a module, so all importers share the registry.
  */
 @Module({
-  providers: [TransformerRegistry],
-  exports: [TransformerRegistry],
+  providers: [TransformerRegistry, TransformationTempArea],
+  exports: [TransformerRegistry, TransformationTempArea],
 })
 export class TransformationsModule {}
