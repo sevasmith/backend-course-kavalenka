@@ -76,6 +76,16 @@ export interface Transformer<TParams = Record<string, never>> {
   readonly source: string;
   /** Target format, lower case, e.g. `json`. */
   readonly target: string;
+  /**
+   * The absolute path of the file that exports this transformer: set it to
+   * `__filename`. The transformer runs in a worker thread (task 8), and an
+   * object can't be sent to another thread, so the worker loads this file
+   * and picks the export with the same `source` and `target`.
+   *
+   * So the file must export the transformer as a plain object, built
+   * without Nest DI, and must not import anything with side effects.
+   */
+  readonly modulePath: string;
 
   /**
    * Reads the whole `input`, writes the result to `output`, ends `output`

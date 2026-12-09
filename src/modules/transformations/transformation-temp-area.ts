@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, type WriteStream } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { finished, pipeline } from 'node:stream/promises';
-import { type Readable, Writable } from 'node:stream';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 import {
   Injectable,
@@ -15,10 +14,13 @@ import {
 
 import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import {
+  createPrivateWriteStream,
+  LimitedFileWriteStream,
+} from './limited-file-write-stream';
 
-/** Only the app's own user may open the folders and files. */
+/** Only the app's own user may open the folders. */
 const DIR_MODE = 0o700;
-const FILE_MODE = 0o600;
 
 /**
  * The private temporary area of the transformation core (2.0 §1.3.4).
@@ -137,14 +139,6 @@ export class TempWorkspace {
   }
 }
 
-/** The result went over the operation's limit (→ 413). */
-export class ResultTooLargeError extends Error {
-  constructor(readonly maxBytes: number) {
-    super('The transformation result is over the limit');
-    this.name = 'ResultTooLargeError';
-  }
-}
-
 /** The 413 the client gets for a result over the limit. */
 export function resultTooLarge(maxBytes: number): PayloadTooLargeException {
   return new PayloadTooLargeException(
@@ -153,66 +147,4 @@ export function resultTooLarge(maxBytes: number): PayloadTooLargeException {
       `The result must be at most ${maxBytes} bytes`,
     ),
   );
-}
-
-/**
- * A file write stream with a size limit. Plain Node code with no Nest
- * dependency, so the worker thread (task 8) can open it from a path too.
- *
- * The chunk that would cross the limit is not written: the stream fails
- * with `ResultTooLargeError` and `limitExceeded` turns `true`, so the
- * caller can tell "too large" from any other write error.
- */
-export class LimitedFileWriteStream extends Writable {
-  /** Bytes accepted so far. */
-  bytes = 0;
-  limitExceeded = false;
-
-  private readonly file: WriteStream;
-
-  constructor(
-    filePath: string,
-    private readonly maxBytes: number,
-  ) {
-    super();
-    this.file = createPrivateWriteStream(filePath);
-    // An open or disk error of the file is this stream's error too.
-    this.file.on('error', (error) => this.destroy(error));
-  }
-
-  override _write(
-    chunk: Buffer,
-    _encoding: BufferEncoding,
-    callback: (error?: Error | null) => void,
-  ): void {
-    if (this.bytes + chunk.length > this.maxBytes) {
-      this.limitExceeded = true;
-      callback(new ResultTooLargeError(this.maxBytes));
-      return;
-    }
-    this.bytes += chunk.length;
-    this.file.write(chunk, callback);
-  }
-
-  /** Finishes only once the bytes are really on disk and the file is closed. */
-  override _final(callback: (error?: Error | null) => void): void {
-    this.file.end();
-    finished(this.file).then(() => callback(), callback);
-  }
-
-  override _destroy(
-    error: Error | null,
-    callback: (error?: Error | null) => void,
-  ): void {
-    this.file.destroy();
-    callback(error);
-  }
-}
-
-/**
- * `wx`: fail instead of overwriting, in case a name is ever reused.
- * `0o600`: only the app's user can read the file.
- */
-function createPrivateWriteStream(filePath: string): WriteStream {
-  return createWriteStream(filePath, { flags: 'wx', mode: FILE_MODE });
 }

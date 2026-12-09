@@ -14,6 +14,7 @@ function transformer(
     type,
     source,
     target,
+    modulePath: __filename,
     transform: jest.fn(),
   };
 }

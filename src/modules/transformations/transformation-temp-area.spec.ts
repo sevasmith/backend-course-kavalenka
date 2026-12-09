@@ -10,8 +10,8 @@ import {
 } from '@nestjs/common';
 
 import type { ConfigService } from '@/core/config/config.service';
+import { ResultTooLargeError } from './limited-file-write-stream';
 import {
-  ResultTooLargeError,
   TransformationTempArea,
   type TempWorkspace,
 } from './transformation-temp-area';
