@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { Transformation } from './transformation.entity';
 import { TransformationRunner } from './transformation-runner';
+import { TransformationService } from './transformation.service';
 import { TransformationTempArea } from './transformation-temp-area';
 import { TransformerRegistry } from './transformer.registry';
 
@@ -10,11 +13,13 @@ import { TransformerRegistry } from './transformer.registry';
  * creates one instance of a module, so all importers share the registry.
  */
 @Module({
+  imports: [TypeOrmModule.forFeature([Transformation])],
   providers: [
     TransformerRegistry,
     TransformationTempArea,
     TransformationRunner,
+    TransformationService,
   ],
-  exports: [TransformerRegistry, TransformationTempArea, TransformationRunner],
+  exports: [TransformerRegistry, TransformationService],
 })
 export class TransformationsModule {}
