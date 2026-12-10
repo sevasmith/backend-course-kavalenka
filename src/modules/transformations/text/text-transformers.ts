@@ -5,6 +5,7 @@ import { ResultTooLargeError } from '../limited-file-write-stream';
 import { TransformationType } from '../transformation.types';
 import {
   TransformerErrorCode,
+  type TransformLimits,
   type Transformer,
   type TransformerResult,
 } from '../transformer.types';
@@ -18,6 +19,7 @@ import {
   toXmlDocument,
   xmlToTable,
 } from './text-shapes';
+import { checkTableSize as table, checkTreeSize as tree } from './text-size';
 import { encodeUtf8 } from './utf8-text';
 import { readXml, writeXml } from './xml-format';
 import { readYaml, writeYaml } from './yaml-format';
@@ -26,8 +28,8 @@ import { readYaml, writeYaml } from './yaml-format';
  * The 12 text transformers (2.1, plan task 8), one per direction of
  * task.md's matrix.
  *
- * Every one is the same three steps: the source reader, the shape rule
- * (task 7) and the target writer. The only difference is which functions
+ * Every one is the same steps: the source reader, the shape rule
+ * (task 7), the result size check and the target writer. The only difference is which functions
  * are chained, so each direction below is one line.
  *
  * They are plain objects in one file, built without Nest DI: the worker
@@ -38,8 +40,17 @@ import { readYaml, writeYaml } from './yaml-format';
 
 type TextFormat = 'csv' | 'json' | 'xml' | 'yaml';
 
-/** Reads the source bytes and returns the result text. */
-type Convert = (input: AsyncIterable<Uint8Array>) => Promise<string>;
+/**
+ * Reads the source bytes and returns the result text. `max` is the result
+ * limit in bytes: the shaped data goes through `tree(max, …)` or
+ * `table(max, …)` (a lower-bound size check, `text-size.ts`) right before
+ * the writer, so a result that would expand past the limit is a 413
+ * before it is built.
+ */
+type Convert = (
+  input: AsyncIterable<Uint8Array>,
+  max: number,
+) => Promise<string>;
 
 /**
  * What the client gets per target format. The service sends `contentType`
@@ -56,44 +67,44 @@ const OUTPUT: Record<TextFormat, { contentType: string; extension: string }> = {
   yaml: { contentType: 'application/yaml', extension: 'yaml' },
 };
 
-export const csvToJson = textTransformer('csv', 'json', async (input) =>
-  writeJson(tableToRecords(await readCsv(input))),
+export const csvToJson = textTransformer('csv', 'json', async (input, max) =>
+  writeJson(tree(max, tableToRecords(await readCsv(input)))),
 );
-export const csvToXml = textTransformer('csv', 'xml', async (input) =>
-  writeXml(tableToXml(await readCsv(input))),
+export const csvToXml = textTransformer('csv', 'xml', async (input, max) =>
+  writeXml(tree(max, tableToXml(await readCsv(input)))),
 );
-export const csvToYaml = textTransformer('csv', 'yaml', async (input) =>
-  writeYaml(tableToRecords(await readCsv(input))),
-);
-
-export const jsonToCsv = textTransformer('json', 'csv', async (input) =>
-  writeCsv(recordsToTable(await readJson(input))),
-);
-export const jsonToXml = textTransformer('json', 'xml', async (input) =>
-  writeXml(toXmlDocument(await readJson(input))),
-);
-export const jsonToYaml = textTransformer('json', 'yaml', async (input) =>
-  writeYaml(await readJson(input)),
+export const csvToYaml = textTransformer('csv', 'yaml', async (input, max) =>
+  writeYaml(tree(max, tableToRecords(await readCsv(input)))),
 );
 
-export const xmlToCsv = textTransformer('xml', 'csv', async (input) =>
-  writeCsv(xmlToTable(await readXml(input))),
+export const jsonToCsv = textTransformer('json', 'csv', async (input, max) =>
+  writeCsv(table(max, recordsToTable(await readJson(input)))),
 );
-export const xmlToJson = textTransformer('xml', 'json', async (input) =>
-  writeJson(await readXml(input)),
+export const jsonToXml = textTransformer('json', 'xml', async (input, max) =>
+  writeXml(tree(max, toXmlDocument(await readJson(input)))),
 );
-export const xmlToYaml = textTransformer('xml', 'yaml', async (input) =>
-  writeYaml(await readXml(input)),
+export const jsonToYaml = textTransformer('json', 'yaml', async (input, max) =>
+  writeYaml(tree(max, await readJson(input))),
 );
 
-export const yamlToCsv = textTransformer('yaml', 'csv', async (input) =>
-  writeCsv(recordsToTable(await readYaml(input))),
+export const xmlToCsv = textTransformer('xml', 'csv', async (input, max) =>
+  writeCsv(table(max, xmlToTable(await readXml(input)))),
 );
-export const yamlToJson = textTransformer('yaml', 'json', async (input) =>
-  writeJson(await readYaml(input)),
+export const xmlToJson = textTransformer('xml', 'json', async (input, max) =>
+  writeJson(tree(max, await readXml(input))),
 );
-export const yamlToXml = textTransformer('yaml', 'xml', async (input) =>
-  writeXml(toXmlDocument(await readYaml(input))),
+export const xmlToYaml = textTransformer('xml', 'yaml', async (input, max) =>
+  writeYaml(tree(max, await readXml(input))),
+);
+
+export const yamlToCsv = textTransformer('yaml', 'csv', async (input, max) =>
+  writeCsv(table(max, recordsToTable(await readYaml(input)))),
+);
+export const yamlToJson = textTransformer('yaml', 'json', async (input, max) =>
+  writeJson(tree(max, await readYaml(input))),
+);
+export const yamlToXml = textTransformer('yaml', 'xml', async (input, max) =>
+  writeXml(tree(max, toXmlDocument(await readYaml(input)))),
 );
 
 /**
@@ -125,9 +136,11 @@ export const TEXT_TRANSFORMERS: readonly Transformer<unknown>[] = [
  * Outcomes:
  * - a broken or wrongly shaped file (`TextFormatError`) → `error` with its
  *   safe code, nothing written. Never thrown: a bad file is expected;
- * - a result over the operation's limit → `payload_too_large`. The limit
- *   lives in the output stream (`LimitedFileWriteStream`), so the
- *   transformer needs no config;
+ * - a result over the operation's limit → `payload_too_large`, in two
+ *   places: before writing, when a lower bound of its size is already over
+ *   `maxOutputBytes` (so a small file that expands into gigabytes never
+ *   gets built), and while writing, when the output stream
+ *   (`LimitedFileWriteStream`) refuses the bytes past the exact limit;
  * - anything else (a bug, a disk error) is thrown, and the runner records a
  *   neutral code without the message.
  */
@@ -148,13 +161,14 @@ function textTransformer(
       input: Readable,
       _params: unknown,
       output: Writable,
+      { maxOutputBytes }: TransformLimits,
     ): Promise<TransformerResult> {
       let result: Buffer;
       try {
         // Note 1: the whole result is built in memory first; the input
         // limit keeps it bounded. Encoding before writing means a failed
         // conversion writes no partial file.
-        result = encodeUtf8(await convert(input));
+        result = encodeUtf8(await convert(input, maxOutputBytes));
       } catch (error) {
         if (error instanceof TextFormatError) {
           return { outcome: 'error', code: error.code };

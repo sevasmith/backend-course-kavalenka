@@ -21,6 +21,9 @@ import {
   yamlToJson,
   yamlToXml,
 } from './text-transformers';
+import * as jsonFormat from './json-format';
+import * as xmlFormat from './xml-format';
+import * as yamlFormat from './yaml-format';
 
 const XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>\n';
 
@@ -49,15 +52,20 @@ function sink(): { output: Writable; text: () => string } {
   return { output, text: () => Buffer.concat(chunks).toString('utf8') };
 }
 
+/** The 2.1 result limit (50 MiB). */
+const RESULT_LIMIT = 50 * 1024 * 1024;
+
 async function run(
   transformer: Transformer<unknown>,
   input: string | Buffer,
+  maxOutputBytes = RESULT_LIMIT,
 ): Promise<{ result: TransformerResult; text: string }> {
   const { output, text } = sink();
   const result = await transformer.transform(
     Readable.from([Buffer.from(input)]),
     {},
     output,
+    { maxOutputBytes },
   );
   return { result, text: text() };
 }
@@ -203,8 +211,91 @@ describe('text transformers', () => {
       },
     });
     await expect(
-      csvToJson.transform(Readable.from([Buffer.from(SAMPLE.csv)]), {}, output),
+      csvToJson.transform(
+        Readable.from([Buffer.from(SAMPLE.csv)]),
+        {},
+        output,
+        {
+          maxOutputBytes: RESULT_LIMIT,
+        },
+      ),
     ).rejects.toBe(failure);
+  });
+
+  describe('a small input that expands past the result limit', () => {
+    // 100 column names of 1000 characters and 1000 empty rows: a 200 KB
+    // CSV. JSON, YAML and XML repeat every name in every row: ~100 MB, far
+    // over a 1 MiB limit. (The same shape at 6 MiB made a ~6 GB result:
+    // a 400 after 1.5 GB of memory before the fix.)
+    const header = Array.from({ length: 100 }, (_, i) =>
+      String(i).padEnd(1000, 'x'),
+    ).join(',');
+    const csvBomb = `${header}\n${`${','.repeat(99)}\n`.repeat(1000)}`;
+    const MIB = 1024 * 1024;
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each([
+      [csvToJson, jsonFormat, 'writeJson'],
+      [csvToXml, xmlFormat, 'writeXml'],
+      [csvToYaml, yamlFormat, 'writeYaml'],
+    ] as const)(
+      'CSV → %#: payload_too_large without running the writer',
+      async (transformer, format, writer) => {
+        const write = jest.spyOn(format, writer as never);
+        const { result, text } = await run(transformer, csvBomb, MIB);
+
+        expect(result).toEqual({
+          outcome: 'error',
+          code: 'payload_too_large',
+        });
+        expect(text).toBe('');
+        expect(write).not.toHaveBeenCalled();
+      },
+    );
+
+    it('(control) the writer spy sees a call when the result fits', async () => {
+      const write = jest.spyOn(jsonFormat, 'writeJson');
+      await run(csvToJson, SAMPLE.csv, MIB);
+      expect(write).toHaveBeenCalledTimes(1);
+    });
+
+    it('YAML aliases: one 2 MiB value used 40 times → payload_too_large', async () => {
+      const yaml = `a: &a ${'x'.repeat(2 * 1024 * 1024)}\nb: [${Array(40).fill('*a').join(', ')}]\n`;
+
+      for (const transformer of [yamlToJson, yamlToXml]) {
+        expect((await run(transformer, yaml)).result).toEqual({
+          outcome: 'error',
+          code: 'payload_too_large',
+        });
+      }
+      // The same file is fine under a large enough limit.
+      expect(
+        (await run(yamlToJson, yaml, 100 * 1024 * 1024)).result,
+      ).toMatchObject({ outcome: 'success' });
+    });
+
+    it('YAML aliases → CSV: checks the table too', async () => {
+      const yaml = `- &a {v: ${'x'.repeat(1024 * 1024)}}\n${'- *a\n'.repeat(60)}`;
+
+      expect((await run(yamlToCsv, yaml)).result).toEqual({
+        outcome: 'error',
+        code: 'payload_too_large',
+      });
+    });
+
+    it('counts only what every format writes: a result at the limit passes', async () => {
+      const csv = 'a\r\nxyz\r\n';
+      // Lower bound: "a" + "xyz" = 4 bytes; the CSV itself is 8.
+      expect((await run(jsonToCsv, '[{"a":"xyz"}]', 8)).result).toMatchObject({
+        outcome: 'success',
+        size: Buffer.byteLength(csv),
+      });
+      expect((await run(jsonToCsv, '[{"a":"xyz"}]', 3)).result).toEqual({
+        outcome: 'error',
+        code: 'payload_too_large',
+      });
+    });
   });
 
   describe('in the worker (runJob)', () => {

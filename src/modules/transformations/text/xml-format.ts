@@ -7,6 +7,7 @@ import {
 
 import type { JsonValue } from './json-format';
 import { TextFormatError } from './text-format-error';
+import { rangeErrorToFormatError } from './text-size';
 import { readUtf8Text } from './utf8-text';
 
 /**
@@ -159,9 +160,10 @@ export function writeXml(data: JsonValue): string {
     if (error instanceof TextFormatError) {
       throw error;
     }
-    // Data nested too deep for the recursion (a stack overflow).
+    // Nested too deep (a stack overflow → 400) or a result too long
+    // for one string (→ 413).
     if (error instanceof RangeError) {
-      throw new TextFormatError('The data is nested too deeply');
+      throw rangeErrorToFormatError(error);
     }
     throw error;
   }

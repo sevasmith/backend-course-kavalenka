@@ -59,6 +59,20 @@ export type TransformerResult =
   | { outcome: 'error'; code: TransformerErrorCode };
 
 /**
+ * The operation's limits, passed to every `transform` call.
+ *
+ * The output stream already refuses bytes past `maxOutputBytes`, but only
+ * once they are written. A transformer that builds its result in memory
+ * (the text formats, 2.1) uses the number to stop earlier: a small input
+ * can expand into gigabytes (e.g. CSV column names repeated per row in
+ * JSON), and that must be a 413 before the memory is spent, not after.
+ */
+export interface TransformLimits {
+  /** The result limit, bytes (→ 413 `payload_too_large`). */
+  maxOutputBytes: number;
+}
+
+/**
  * One direction's transformer.
  *
  * `TParams` are the operation's parameters (e.g. JPEG quality in 2.2),
@@ -91,10 +105,12 @@ export interface Transformer<TParams = Record<string, never>> {
    * Reads the whole `input`, writes the result to `output`, ends `output`
    * and resolves once it is finished. The caller opened both streams and
    * owns the temporary files: the transformer never deletes them.
+   * A transformer that streams can ignore `limits`: `output` enforces them.
    */
   transform(
     input: Readable,
     params: TParams,
     output: Writable,
+    limits: TransformLimits,
   ): Promise<TransformerResult>;
 }
