@@ -33,6 +33,11 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  * and the temporary area's root moved away (503). The history 503 renames
  * the `transformations` table for one request.
  *
+ * It also runs every one of the 12 directions over HTTP with exact output,
+ * headers and a history row, plus the cases that only show end to end:
+ * `001` and quoted CSV fields surviving a round trip, a BOM dropped and
+ * Unicode kept, and the formats list (plan task 16).
+ *
  * It also checks the audit log (2.1 §1.5, plan task 14): every Nest log
  * line written during each test is captured, the `transformation.attempt`
  * line must carry the ids, formats, sizes, result, safe code and duration,
@@ -264,6 +269,169 @@ describe('Text transformations error mapping (e2e)', () => {
     });
   });
 
+  // --- 200: every direction and the tricky cases (task 16) -----------------
+
+  describe('200 conversions', () => {
+    /** Reads any response body as raw bytes, whatever its Content-Type. */
+    const rawBody = (res: request.Response): Buffer => res.body as Buffer;
+    const binary = (
+      res: NodeJS.ReadableStream,
+      callback: (err: Error | null, body: Buffer) => void,
+    ) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => callback(null, Buffer.concat(chunks)));
+    };
+
+    const convertRaw = (upload: Upload) =>
+      convert(aliceId, upload).buffer(true).parse(binary);
+
+    const XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>\n';
+
+    /** The same table in each format, as our writers produce it. */
+    const TABLE = {
+      csv: 'code,name\r\n001,"Smith, Anna"\r\n',
+      json: '[\n  {\n    "code": "001",\n    "name": "Smith, Anna"\n  }\n]',
+      yaml: '- code: "001"\n  name: Smith, Anna\n',
+      xml:
+        XML_DECLARATION +
+        '<rows>\n  <row>\n' +
+        '    <field name="code">001</field>\n' +
+        '    <field name="name">Smith, Anna</field>\n' +
+        '  </row>\n</rows>\n',
+    };
+
+    /** A document with an attribute: the `@`/`#text` convention. */
+    const TREE = {
+      xml:
+        XML_DECLARATION +
+        '<book id="7">\n  <title>Ünïcode ✓</title>\n</book>\n',
+      json: '{\n  "book": {\n    "title": "Ünïcode ✓",\n    "@id": "7"\n  }\n}',
+      yaml: 'book:\n  title: Ünïcode ✓\n  "@id": "7"\n',
+    };
+
+    const CONTENT_TYPE = {
+      csv: 'text/csv; charset=utf-8',
+      json: 'application/json',
+      xml: 'application/xml; charset=utf-8',
+      yaml: 'application/yaml',
+    };
+
+    type Format = keyof typeof CONTENT_TYPE;
+
+    // All 12 directions of §1.3.3. The table goes through CSV, JSON and
+    // YAML; XML ↔ JSON/YAML use the document, XML ↔ CSV `rows/row/field`.
+    it.each<[Format, Format, string, string]>([
+      ['csv', 'json', TABLE.csv, TABLE.json],
+      ['csv', 'xml', TABLE.csv, TABLE.xml],
+      ['csv', 'yaml', TABLE.csv, TABLE.yaml],
+      ['json', 'csv', TABLE.json, TABLE.csv],
+      ['json', 'xml', TREE.json, TREE.xml],
+      ['json', 'yaml', TABLE.json, TABLE.yaml],
+      ['xml', 'csv', TABLE.xml, TABLE.csv],
+      ['xml', 'json', TREE.xml, TREE.json],
+      ['xml', 'yaml', TREE.xml, TREE.yaml],
+      ['yaml', 'csv', TABLE.yaml, TABLE.csv],
+      ['yaml', 'json', TABLE.yaml, TABLE.json],
+      ['yaml', 'xml', TREE.yaml, TREE.xml],
+    ])('%s → %s', async (source, target, input, expected) => {
+      const res = await convertRaw({
+        content: input,
+        filename: `data.${source}`,
+        fields: { targetFormat: target },
+      });
+
+      expect(res.status).toBe(200);
+      expect(rawBody(res).toString('utf8')).toBe(expected);
+      expect(res.headers['content-type']).toBe(CONTENT_TYPE[target]);
+      expect(res.headers['content-disposition']).toBe(
+        `attachment; filename="converted.${target}"`,
+      );
+      expect(res.headers['content-length']).toBe(
+        String(Buffer.byteLength(expected)),
+      );
+      expect(await latestHistory()).toEqual({
+        status: 'success',
+        error_code: null,
+      });
+    });
+
+    it('accepts .yml as YAML', async () => {
+      const res = await convertRaw({
+        content: TABLE.yaml,
+        filename: 'data.yml',
+        fields: { targetFormat: 'csv' },
+      });
+
+      expect(res.status).toBe(200);
+      expect(rawBody(res).toString('utf8')).toBe(TABLE.csv);
+    });
+
+    it('keeps 001, quotes, commas and line breaks in CSV fields (CSV → JSON → CSV)', async () => {
+      const csv =
+        'id,quote,note\r\n' +
+        '001,"He said ""hi""","a, b\r\nsecond line"\r\n' +
+        '007,,true\r\n';
+
+      const toJson = await convertRaw({
+        content: csv,
+        filename: 'data.csv',
+        fields: { targetFormat: 'json' },
+      });
+      expect(toJson.status).toBe(200);
+      const records = JSON.parse(rawBody(toJson).toString('utf8')) as unknown;
+      // No type casting: `001`, `007`, '' and `true` stay strings.
+      expect(records).toEqual([
+        { id: '001', quote: 'He said "hi"', note: 'a, b\r\nsecond line' },
+        { id: '007', quote: '', note: 'true' },
+      ]);
+
+      const back = await convertRaw({
+        content: rawBody(toJson),
+        filename: 'data.json',
+        fields: { targetFormat: 'csv' },
+      });
+      expect(back.status).toBe(200);
+      expect(rawBody(back).toString('utf8')).toBe(csv);
+    });
+
+    it('reads Unicode, drops a leading BOM and writes UTF-8 without one', async () => {
+      const content = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from('name,city\nЗоя 😀,Zürich\n'),
+      ]);
+
+      const res = await convertRaw({
+        content,
+        filename: 'data.csv',
+        fields: { targetFormat: 'yaml' },
+      });
+
+      expect(res.status).toBe(200);
+      const body = rawBody(res);
+      expect(body.subarray(0, 3)).not.toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+      expect(body.toString('utf8')).toBe('- name: Зоя 😀\n  city: Zürich\n');
+    });
+
+    it('lists the directions of §1.3.3 at GET /convert/formats', async () => {
+      const res = await http()
+        .get('/convert/formats')
+        .set('Cookie', `access_token=${tokenOf(aliceId)}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual([
+        { source: 'csv', target: ['json', 'xml', 'yaml'] },
+        { source: 'json', target: ['csv', 'xml', 'yaml'] },
+        { source: 'xml', target: ['csv', 'json', 'yaml'] },
+        { source: 'yaml', target: ['csv', 'json', 'xml'] },
+      ]);
+    });
+
+    it('401 on the formats list without a session', async () => {
+      expectError(await http().get('/convert/formats'), 401, 'invalid_session');
+    });
+  });
+
   // --- 400 ------------------------------------------------------------------
 
   describe('400 bad_request', () => {
@@ -284,6 +452,12 @@ describe('Text transformations error mapping (e2e)', () => {
 
     it.each([
       ['broken JSON syntax', 'data.json', `{"note":"${MARKER}", `, 'yaml'],
+      [
+        'a duplicate JSON key',
+        'data.json',
+        `{"a":"${MARKER}","a":"x"}`,
+        'yaml',
+      ],
       [
         'XML with an external entity (XXE)',
         'data.xml',
@@ -412,6 +586,20 @@ describe('Text transformations error mapping (e2e)', () => {
           content: `{"broken": "${MARKER}"`,
           filename: 'data.json',
           fields: { targetFormat: 'yaml' },
+        }),
+        403,
+        'permission_denied',
+        noRoleId,
+      );
+      expect(await historyOf(noRoleId)).toHaveLength(0);
+    });
+
+    it('403 permission_denied, not 413, for a file over every limit (the body is never read)', async () => {
+      expectError(
+        await convert(noRoleId, {
+          content: `a\n${`${MARKER}\n`.repeat(200)}`, // > 2 KiB
+          filename: 'data.csv',
+          fields: { targetFormat: 'json' },
         }),
         403,
         'permission_denied',
