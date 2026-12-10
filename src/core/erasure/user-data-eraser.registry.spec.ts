@@ -2,6 +2,7 @@ import { UserDataEraserRegistry } from './user-data-eraser.registry';
 import {
   PROFILE_PHOTO_ERASER,
   REQUIRED_USER_DATA_ERASERS,
+  TRANSFORMATIONS_ERASER,
 } from './user-data-eraser.types';
 import type { UserDataEraser } from './user-data-eraser.types';
 
@@ -48,8 +49,11 @@ describe('UserDataEraserRegistry', () => {
     expect(registry.list()).toHaveLength(1);
   });
 
-  it('requires the profile-photo eraser', () => {
-    expect(REQUIRED_USER_DATA_ERASERS).toContain(PROFILE_PHOTO_ERASER);
+  it('requires the profile-photo and transformations erasers', () => {
+    expect(REQUIRED_USER_DATA_ERASERS).toEqual([
+      PROFILE_PHOTO_ERASER,
+      TRANSFORMATIONS_ERASER,
+    ]);
   });
 
   describe('missingRequired', () => {
@@ -61,19 +65,29 @@ describe('UserDataEraserRegistry', () => {
       ).toEqual(['transformations']);
     });
 
-    it('reports the profile-photo eraser as missing in an empty registry', () => {
+    it('reports every required eraser as missing in an empty registry', () => {
       expect(registry.list()).toEqual([]);
+      expect(registry.missingRequired()).toEqual([
+        PROFILE_PHOTO_ERASER,
+        TRANSFORMATIONS_ERASER,
+      ]);
+    });
+
+    it('reports only the erasers that are still missing', () => {
+      registry.register(eraser(TRANSFORMATIONS_ERASER));
+
       expect(registry.missingRequired()).toEqual([PROFILE_PHOTO_ERASER]);
     });
 
-    it('does not count other erasers as the required one', () => {
-      registry.register(eraser('transformations'));
+    it('does not count unknown erasers as required ones', () => {
+      registry.register(eraser('other_module'));
 
-      expect(registry.missingRequired()).toEqual([PROFILE_PHOTO_ERASER]);
+      expect(registry.missingRequired()).toHaveLength(2);
     });
 
     it('is empty when every required eraser is registered', () => {
       registry.register(eraser(PROFILE_PHOTO_ERASER));
+      registry.register(eraser(TRANSFORMATIONS_ERASER));
 
       expect(registry.missingRequired()).toEqual([]);
     });

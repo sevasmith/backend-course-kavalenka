@@ -1,10 +1,13 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { ErasureModule } from '@/core/erasure/erasure.module';
+
 import { Transformation } from './transformation.entity';
 import { TransformationRunner } from './transformation-runner';
 import { TransformationService } from './transformation.service';
 import { TransformationTempArea } from './transformation-temp-area';
+import { TransformationsEraser } from './transformations.eraser';
 import { TransformerRegistry } from './transformer.registry';
 
 /**
@@ -13,12 +16,13 @@ import { TransformerRegistry } from './transformer.registry';
  * creates one instance of a module, so all importers share the registry.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([Transformation])],
+  imports: [TypeOrmModule.forFeature([Transformation]), ErasureModule],
   providers: [
     TransformerRegistry,
     TransformationTempArea,
     TransformationRunner,
     TransformationService,
+    TransformationsEraser,
   ],
   exports: [TransformerRegistry, TransformationService],
 })
