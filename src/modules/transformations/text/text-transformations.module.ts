@@ -10,8 +10,8 @@ import { TextTransformersRegistrar } from './text-transformers.registrar';
  *
  * Imports the transformation core (2.0) for its shared `TransformerRegistry`
  * and registers the 12 text directions in it. `TextTransformationOperation`
- * is the text part of `POST /api/convert`, served by
- * `TextTransformationsController` (the formats list comes in task 12).
+ * is the text part of `POST /api/convert`; `TextTransformationsController`
+ * serves it and `GET /api/convert/formats`.
  */
 @Module({
   imports: [TransformationsModule],

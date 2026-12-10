@@ -9,8 +9,15 @@ import type {
   TransformationService,
   TransformedFile,
 } from '../transformation.service';
+import { TransformationType } from '../transformation.types';
+import { TransformerRegistry } from '../transformer.registry';
+import type { Transformer } from '../transformer.types';
 import type { TextTransformationOperation } from './text-transformation.operation';
-import { TextTransformationsController } from './text-transformations.controller';
+import {
+  TextTransformationsController,
+  toFormatsList,
+} from './text-transformations.controller';
+import { TEXT_TRANSFORMERS } from './text-transformers';
 
 describe('TextTransformationsController', () => {
   const transform = jest.fn<Promise<TransformedFile>, unknown[]>();
@@ -18,7 +25,21 @@ describe('TextTransformationsController', () => {
   const operation = {
     type: 'file',
   } as unknown as TextTransformationOperation;
-  const controller = new TextTransformationsController(service, operation);
+  const registry = new TransformerRegistry();
+  for (const transformer of TEXT_TRANSFORMERS) {
+    registry.register(transformer);
+  }
+  // An image direction (2.2) in the same registry must not be listed.
+  registry.register({
+    type: TransformationType.IMAGE,
+    source: 'png',
+    target: 'jpeg',
+  } as Transformer<unknown>);
+  const controller = new TextTransformationsController(
+    service,
+    operation,
+    registry,
+  );
 
   const request = {} as FastifyRequest;
   const header = jest.fn();
@@ -87,6 +108,46 @@ describe('TextTransformationsController', () => {
         error,
       );
       expect(header).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GET /convert/formats', () => {
+    it('requires transformations@convert', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSION_KEY,
+          TextTransformationsController.prototype['formats'],
+        ),
+      ).toEqual({ permission: 'transformations', action: 'convert' });
+    });
+
+    it('lists exactly the directions of §1.3.3', () => {
+      expect(controller.formats()).toEqual([
+        { source: 'csv', target: ['json', 'xml', 'yaml'] },
+        { source: 'json', target: ['csv', 'xml', 'yaml'] },
+        { source: 'xml', target: ['csv', 'json', 'yaml'] },
+        { source: 'yaml', target: ['csv', 'json', 'xml'] },
+      ]);
+    });
+  });
+
+  describe('toFormatsList', () => {
+    it('sorts sources and targets whatever the registration order', () => {
+      const file = TransformationType.FILE;
+      expect(
+        toFormatsList([
+          { type: file, source: 'yaml', target: 'json' },
+          { type: file, source: 'csv', target: 'xml' },
+          { type: file, source: 'csv', target: 'json' },
+        ]),
+      ).toEqual([
+        { source: 'csv', target: ['json', 'xml'] },
+        { source: 'yaml', target: ['json'] },
+      ]);
+    });
+
+    it('is empty when nothing is registered', () => {
+      expect(toFormatsList([])).toEqual([]);
     });
   });
 });

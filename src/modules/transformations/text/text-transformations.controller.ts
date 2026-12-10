@@ -1,5 +1,6 @@
 import {
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
@@ -12,6 +13,11 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { TransformationService } from '../transformation.service';
+import { TransformationType } from '../transformation.types';
+import {
+  type TransformationDirection,
+  TransformerRegistry,
+} from '../transformer.registry';
 import { TextTransformationOperation } from './text-transformation.operation';
 
 /**
@@ -25,13 +31,32 @@ import { TextTransformationOperation } from './text-transformation.operation';
  * They all run before the handler, and the multipart body is read only
  * inside it (by the common service), so a refused request is never parsed
  * (§1.3.1 step 2: 403 before parsing the file).
+ *
+ * `GET /convert/formats` has the same chain; as a `GET` it changes nothing,
+ * so `CsrfGuard` lets it through.
  */
 @Controller('convert')
 export class TextTransformationsController {
   constructor(
     private readonly transformations: TransformationService,
     private readonly operation: TextTransformationOperation,
+    private readonly registry: TransformerRegistry,
   ) {}
+
+  /**
+   * The supported text directions (§1.3.3), one entry per source format
+   * with its targets.
+   *
+   * Built from the registry on every call, not written by hand, so the list
+   * always shows exactly what `POST /convert` can run: a direction added or
+   * removed in `text-transformers.ts` shows up here without another change.
+   */
+  @Get('formats')
+  @RequirePermission('transformations', 'convert')
+  @ApiOperation({ summary: 'List the supported text conversion directions' })
+  formats(): TextFormatsEntry[] {
+    return toFormatsList(this.registry.list(TransformationType.FILE));
+  }
 
   /**
    * Converts one CSV, JSON, XML or YAML file into another of the four
@@ -73,4 +98,30 @@ export class TextTransformationsController {
       length: result.size,
     });
   }
+}
+
+/** One source format and the formats it converts to (§1.3.3). */
+export interface TextFormatsEntry {
+  source: string;
+  target: string[];
+}
+
+/**
+ * Groups the directions by source. Sources and targets are sorted, so the
+ * answer doesn't depend on registration order and matches §1.3.3:
+ * `[{ source: 'csv', target: ['json', 'xml', 'yaml'] }, …]`.
+ */
+export function toFormatsList(
+  directions: readonly TransformationDirection[],
+): TextFormatsEntry[] {
+  const targetsBySource = new Map<string, string[]>();
+  for (const { source, target } of directions) {
+    const targets = targetsBySource.get(source) ?? [];
+    targets.push(target);
+    targetsBySource.set(source, targets);
+  }
+  return [...targetsBySource.keys()].sort().map((source) => ({
+    source,
+    target: (targetsBySource.get(source) ?? []).sort(),
+  }));
 }
