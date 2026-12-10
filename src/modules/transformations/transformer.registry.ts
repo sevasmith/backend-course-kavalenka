@@ -1,6 +1,6 @@
-import { Injectable, UnsupportedMediaTypeException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 
-import { apiError, ErrorCode } from '@/core/http/api-error';
+import { TransformationErrors } from './transformation-errors';
 import type { TransformationType } from './transformation.types';
 import type { Transformer } from './transformer.types';
 
@@ -46,12 +46,7 @@ export class TransformerRegistry {
   get(source: string, target: string): Transformer<unknown> {
     const transformer = this.transformers.get(directionKey(source, target));
     if (!transformer) {
-      throw new UnsupportedMediaTypeException(
-        apiError(
-          ErrorCode.UNSUPPORTED_MEDIA_TYPE,
-          'This transformation direction is not supported',
-        ),
-      );
+      throw TransformationErrors.unsupportedDirection();
     }
     return transformer;
   }

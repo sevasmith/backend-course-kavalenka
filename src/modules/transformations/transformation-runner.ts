@@ -1,20 +1,15 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
-import {
-  GatewayTimeoutException,
-  Injectable,
-  OnModuleDestroy,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 
 import { ConfigService } from '@/core/config/config.service';
-import { apiError, ErrorCode } from '@/core/http/api-error';
 import type {
   ThreadData,
   ThreadReply,
   TransformationJob,
 } from './transformation-thread';
+import { TransformationErrors } from './transformation-errors';
 import type { TransformerResult } from './transformer.types';
 
 /**
@@ -118,13 +113,13 @@ export class TransformationRunner implements OnModuleDestroy {
         settled = true;
         this.removeWaiting(start);
         const stopped = worker ? worker.terminate() : Promise.resolve(0);
-        void stopped.finally(() => reject(gatewayTimeout()));
+        void stopped.finally(() => reject(TransformationErrors.timeout()));
       }, this.timeoutMs);
 
       const start: Start = () => {
         if (this.closing) {
           this.releaseThread();
-          settle(() => reject(shuttingDown()));
+          settle(() => reject(TransformationErrors.unavailable()));
           return;
         }
 
@@ -203,22 +198,4 @@ export class TransformationRunner implements OnModuleDestroy {
       this.waiting.splice(index, 1);
     }
   }
-}
-
-function gatewayTimeout(): GatewayTimeoutException {
-  return new GatewayTimeoutException(
-    apiError(
-      ErrorCode.GATEWAY_TIMEOUT,
-      'The transformation did not finish in time',
-    ),
-  );
-}
-
-function shuttingDown(): ServiceUnavailableException {
-  return new ServiceUnavailableException(
-    apiError(
-      ErrorCode.SERVICE_UNAVAILABLE,
-      'The transformation service is temporarily unavailable',
-    ),
-  );
 }

@@ -1,15 +1,10 @@
 import { Transform, type Readable, type TransformCallback } from 'node:stream';
 
 import type { MultipartFile } from '@fastify/multipart';
-import {
-  BadRequestException,
-  HttpException,
-  PayloadTooLargeException,
-  UnsupportedMediaTypeException,
-} from '@nestjs/common';
+import { HttpException } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 
-import { apiError, ErrorCode } from '@/core/http/api-error';
+import { TransformationErrors } from './transformation-errors';
 
 /** The multipart part that carries the file on every transformation route. */
 export const TRANSFORMATION_FILE_FIELD = 'file';
@@ -100,11 +95,8 @@ export async function readTransformationUpload<F extends string, T>(
   sink: TransformationUploadSink<T>,
 ): Promise<TransformationUpload<F, T>> {
   if (!request.isMultipart()) {
-    throw new UnsupportedMediaTypeException(
-      apiError(
-        ErrorCode.UNSUPPORTED_MEDIA_TYPE,
-        'Content-Type must be multipart/form-data',
-      ),
+    throw TransformationErrors.unsupportedMediaType(
+      'Content-Type must be multipart/form-data',
     );
   }
 
@@ -212,7 +204,7 @@ async function receiveFile<F extends string, T>(
     throw clientError;
   }
   if (counter.bytes === 0) {
-    throw new BadRequestException('The file must not be empty');
+    throw TransformationErrors.badRequest('The file must not be empty');
   }
 
   return {
@@ -270,21 +262,18 @@ function toUploadError(error: unknown, maxFileBytes: number): unknown {
   return malformed();
 }
 
-function tooLarge(maxFileBytes: number): PayloadTooLargeException {
-  return new PayloadTooLargeException(
-    apiError(
-      ErrorCode.PAYLOAD_TOO_LARGE,
-      `The file must be at most ${maxFileBytes} bytes`,
-    ),
+function tooLarge(maxFileBytes: number): HttpException {
+  return TransformationErrors.payloadTooLarge(
+    `The file must be at most ${maxFileBytes} bytes`,
   );
 }
 
-function malformed(): BadRequestException {
-  return new BadRequestException('Malformed multipart body');
+function malformed(): HttpException {
+  return TransformationErrors.badRequest('Malformed multipart body');
 }
 
-function wrongParts(): BadRequestException {
-  return new BadRequestException(
+function wrongParts(): HttpException {
+  return TransformationErrors.badRequest(
     `Send exactly one file in the "${TRANSFORMATION_FILE_FIELD}" field and only the allowed fields`,
   );
 }

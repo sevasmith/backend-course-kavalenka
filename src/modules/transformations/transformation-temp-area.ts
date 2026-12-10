@@ -4,20 +4,14 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-import {
-  Injectable,
-  Logger,
-  OnModuleInit,
-  PayloadTooLargeException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
 import { ConfigService } from '@/core/config/config.service';
-import { apiError, ErrorCode } from '@/core/http/api-error';
 import {
   createPrivateWriteStream,
   LimitedFileWriteStream,
 } from './limited-file-write-stream';
+import { TransformationErrors } from './transformation-errors';
 
 /** Only the app's own user may open the folders. */
 const DIR_MODE = 0o700;
@@ -59,12 +53,7 @@ export class TransformationTempArea implements OnModuleInit {
     try {
       await mkdir(dir, { mode: DIR_MODE });
     } catch {
-      throw new ServiceUnavailableException(
-        apiError(
-          ErrorCode.SERVICE_UNAVAILABLE,
-          'The transformation service is temporarily unavailable',
-        ),
-      );
+      throw TransformationErrors.unavailable();
     }
     return new TempWorkspace(dir, this.logger);
   }
@@ -119,7 +108,7 @@ export class TempWorkspace {
   async checkResult(maxBytes: number): Promise<{ size: number }> {
     const { size } = await stat(this.outputPath);
     if (size > maxBytes) {
-      throw resultTooLarge(maxBytes);
+      throw TransformationErrors.resultTooLarge(maxBytes);
     }
     return { size };
   }
@@ -137,14 +126,4 @@ export class TempWorkspace {
       this.logger.warn(`Temporary transformation cleanup failed, code=${code}`);
     }
   }
-}
-
-/** The 413 the client gets for a result over the limit. */
-export function resultTooLarge(maxBytes: number): PayloadTooLargeException {
-  return new PayloadTooLargeException(
-    apiError(
-      ErrorCode.PAYLOAD_TOO_LARGE,
-      `The result must be at most ${maxBytes} bytes`,
-    ),
-  );
 }

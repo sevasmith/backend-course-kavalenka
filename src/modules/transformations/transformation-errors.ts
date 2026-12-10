@@ -1,0 +1,127 @@
+import {
+  BadRequestException,
+  GatewayTimeoutException,
+  HttpException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+  UnsupportedMediaTypeException,
+} from '@nestjs/common';
+
+import {
+  apiError,
+  defaultErrorCode,
+  ErrorCode,
+  isErrorCode,
+} from '@/core/http/api-error';
+import { TransformerErrorCode } from './transformer.types';
+
+/**
+ * Every error a transformation route answers with (2.0 §1.4, task 10), in
+ * one place, so the whole table can be read and tested at once.
+ *
+ * | Status | `code`                   | Thrown by                                      |
+ * | ------ | ------------------------ | ---------------------------------------------- |
+ * | 400    | `bad_request`            | upload reader, the operation's checks, a transformer's `bad_request` |
+ * | 401    | `invalid_session`        | `AccessCheckGuard`, before the body is read    |
+ * | 403    | `csrf_rejected`          | `CsrfGuard`, before the body is read           |
+ * | 403    | `permission_denied`      | `RbacGuard`, before the body is read           |
+ * | 413    | `payload_too_large`      | upload reader (input), runner/temp area (result) |
+ * | 415    | `unsupported_media_type` | upload reader, registry, a transformer's `unsupported_media_type` |
+ * | 503    | `service_unavailable`    | temp area, history write, app shutting down    |
+ * | 504    | `gateway_timeout`        | runner                                         |
+ * | 500    | `internal_error`         | a crashed transformer or a bug (Note 5)        |
+ *
+ * The 401 and 403 rows come from the global guards in `AppModule`; they run
+ * before the handler, and the multipart body is read only in the handler,
+ * so a refused request is never parsed.
+ *
+ * The messages are fixed texts written here. A library message, a stack or
+ * a temporary path never goes into one, and `AllExceptionsFilter` replaces
+ * the message of every 5xx with a neutral text anyway.
+ */
+export const TransformationErrors = {
+  badRequest(message: string): BadRequestException {
+    return new BadRequestException(apiError(ErrorCode.BAD_REQUEST, message));
+  },
+
+  payloadTooLarge(message: string): PayloadTooLargeException {
+    return new PayloadTooLargeException(
+      apiError(ErrorCode.PAYLOAD_TOO_LARGE, message),
+    );
+  },
+
+  /** The result is over the operation's limit. */
+  resultTooLarge(maxBytes: number): PayloadTooLargeException {
+    return TransformationErrors.payloadTooLarge(
+      `The result must be at most ${maxBytes} bytes`,
+    );
+  },
+
+  unsupportedMediaType(message: string): UnsupportedMediaTypeException {
+    return new UnsupportedMediaTypeException(
+      apiError(ErrorCode.UNSUPPORTED_MEDIA_TYPE, message),
+    );
+  },
+
+  /** No transformer for the pair, or the pair is of the other type. */
+  unsupportedDirection(): UnsupportedMediaTypeException {
+    return TransformationErrors.unsupportedMediaType(
+      'This transformation direction is not supported',
+    );
+  },
+
+  /** The temporary area, the history or the runner can't serve now. */
+  unavailable(): ServiceUnavailableException {
+    return new ServiceUnavailableException(
+      apiError(
+        ErrorCode.SERVICE_UNAVAILABLE,
+        'The transformation service is temporarily unavailable',
+      ),
+    );
+  },
+
+  timeout(): GatewayTimeoutException {
+    return new GatewayTimeoutException(
+      apiError(
+        ErrorCode.GATEWAY_TIMEOUT,
+        'The transformation did not finish in time',
+      ),
+    );
+  },
+} as const;
+
+/** A transformer's expected failure (its safe code) as the client's error. */
+export function transformerFailure(
+  code: TransformerErrorCode,
+  maxOutputBytes: number,
+): HttpException {
+  switch (code) {
+    case TransformerErrorCode.BAD_REQUEST:
+      return TransformationErrors.badRequest(
+        'The file is corrupted or invalid',
+      );
+    case TransformerErrorCode.PAYLOAD_TOO_LARGE:
+      return TransformationErrors.resultTooLarge(maxOutputBytes);
+    case TransformerErrorCode.UNSUPPORTED_MEDIA_TYPE:
+      return TransformationErrors.unsupportedMediaType(
+        'The file content does not match its format',
+      );
+  }
+}
+
+/**
+ * The code saved in `transformations.error_code` for a failed attempt: the
+ * same `task.md` code the client gets, never a message. Anything that is
+ * not an `HttpException` is a crash or a bug → `internal_error` (500).
+ */
+export function errorCodeOf(error: unknown): ErrorCode {
+  if (!(error instanceof HttpException)) {
+    return ErrorCode.INTERNAL_ERROR;
+  }
+  const response = error.getResponse();
+  const code =
+    typeof response === 'object' && response !== null
+      ? (response as { code?: unknown }).code
+      : undefined;
+  return isErrorCode(code) ? code : defaultErrorCode(error.getStatus());
+}

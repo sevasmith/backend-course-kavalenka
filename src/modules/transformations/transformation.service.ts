@@ -2,28 +2,20 @@ import { open, type FileHandle } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { performance } from 'node:perf_hooks';
 
-import {
-  BadRequestException,
-  HttpException,
-  Injectable,
-  Logger,
-  ServiceUnavailableException,
-  UnsupportedMediaTypeException,
-} from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { FastifyRequest } from 'fastify';
 import { Repository } from 'typeorm';
 
-import {
-  apiError,
-  defaultErrorCode,
-  ErrorCode,
-  isErrorCode,
-} from '@/core/http/api-error';
+import type { ErrorCode } from '@/core/http/api-error';
 import { Transformation } from './transformation.entity';
+import {
+  errorCodeOf,
+  TransformationErrors,
+  transformerFailure,
+} from './transformation-errors';
 import { TransformationRunner } from './transformation-runner';
 import {
-  resultTooLarge,
   TransformationTempArea,
   type TempWorkspace,
 } from './transformation-temp-area';
@@ -37,7 +29,6 @@ import {
   type TransformationUploadRules,
 } from './transformation-upload';
 import { TransformerRegistry } from './transformer.registry';
-import { TransformerErrorCode } from './transformer.types';
 
 /** What an operation sees after the upload was read (§1.3.2 step 4). */
 export interface ReceivedUpload<F extends string> {
@@ -161,7 +152,7 @@ export class TransformationService {
       });
       const transformer = this.registry.get(prepared.source, prepared.target);
       if (transformer.type !== operation.type) {
-        throw unsupportedDirection();
+        throw TransformationErrors.unsupportedDirection();
       }
 
       const createdAt = new Date();
@@ -208,7 +199,7 @@ export class TransformationService {
         this.logger.error(
           `Transformation history write failed, name=${errorName(error)}`,
         );
-        throw unavailable();
+        throw TransformationErrors.unavailable();
       }
 
       if (outcome.status === TransformationStatus.ERROR) {
@@ -261,7 +252,7 @@ export class TransformationService {
         maxOutputBytes,
       });
       if (result.outcome === 'error') {
-        return failed(transformerError(result.code, maxOutputBytes));
+        return failed(transformerFailure(result.code, maxOutputBytes));
       }
 
       const { size } = await workspace.checkResult(maxOutputBytes);
@@ -269,7 +260,7 @@ export class TransformationService {
       try {
         handle = await open(workspace.outputPath);
       } catch {
-        return failed(unavailable());
+        return failed(TransformationErrors.unavailable());
       }
       return {
         status: TransformationStatus.SUCCESS,
@@ -294,67 +285,16 @@ async function writeInput(
   try {
     await workspace.writeInput(file);
   } catch {
-    throw unavailable();
+    throw TransformationErrors.unavailable();
   }
 }
 
 function failed(error: unknown): Outcome {
   return {
     status: TransformationStatus.ERROR,
-    errorCode: safeCode(error),
+    errorCode: errorCodeOf(error),
     error,
   };
-}
-
-/**
- * The code saved in `error_code`: the `task.md` code the client gets, never
- * a message. Anything that is not an `HttpException` is a bug or a crash.
- */
-function safeCode(error: unknown): ErrorCode {
-  if (!(error instanceof HttpException)) {
-    return ErrorCode.INTERNAL_ERROR;
-  }
-  const response = error.getResponse();
-  const code =
-    typeof response === 'object' ? (response as { code?: unknown }).code : null;
-  return isErrorCode(code) ? code : defaultErrorCode(error.getStatus());
-}
-
-/** A transformer's expected failure as the client's error. */
-function transformerError(
-  code: TransformerErrorCode,
-  maxOutputBytes: number,
-): HttpException {
-  switch (code) {
-    case TransformerErrorCode.PAYLOAD_TOO_LARGE:
-      return resultTooLarge(maxOutputBytes);
-    case TransformerErrorCode.UNSUPPORTED_MEDIA_TYPE:
-      return new UnsupportedMediaTypeException(
-        apiError(code, 'The file content does not match its format'),
-      );
-    case TransformerErrorCode.BAD_REQUEST:
-      return new BadRequestException(
-        apiError(code, 'The file is corrupted or invalid'),
-      );
-  }
-}
-
-function unsupportedDirection(): UnsupportedMediaTypeException {
-  return new UnsupportedMediaTypeException(
-    apiError(
-      ErrorCode.UNSUPPORTED_MEDIA_TYPE,
-      'This transformation direction is not supported',
-    ),
-  );
-}
-
-function unavailable(): ServiceUnavailableException {
-  return new ServiceUnavailableException(
-    apiError(
-      ErrorCode.SERVICE_UNAVAILABLE,
-      'The transformation service is temporarily unavailable',
-    ),
-  );
 }
 
 function errorName(error: unknown): string {
