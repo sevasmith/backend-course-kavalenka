@@ -11,10 +11,10 @@ const MAX_TRANSFORMATION_TIMEOUT_MS = 30_000;
 const MIB = 1024 * 1024;
 
 /** Theory 2.1: the input limit of each text format defaults to 10 MiB. */
-const DEFAULT_TEXT_INPUT_MAX_BYTES = 10 * MIB;
+export const DEFAULT_TEXT_INPUT_MAX_BYTES = 10 * MIB;
 
 /** Theory 2.1: a text transformation result does not exceed 50 MiB. */
-const MAX_TEXT_RESULT_BYTES = 50 * MIB;
+export const MAX_TEXT_RESULT_BYTES = 50 * MIB;
 
 /** A size limit in bytes: a whole number above zero. */
 const byteLimit = (defaultBytes: number) =>

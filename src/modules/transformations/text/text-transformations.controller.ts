@@ -8,7 +8,6 @@ import {
   Res,
   StreamableFile,
 } from '@nestjs/common';
-import { ApiOperation } from '@nestjs/swagger';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
@@ -19,6 +18,10 @@ import {
   TransformerRegistry,
 } from '../transformer.registry';
 import { TextTransformationOperation } from './text-transformation.operation';
+import {
+  ApiConvertTextDocs,
+  ApiTextFormatsDocs,
+} from './text-transformations-api-docs';
 
 /**
  * Text format transformation endpoints (2.1 §1.3).
@@ -53,7 +56,7 @@ export class TextTransformationsController {
    */
   @Get('formats')
   @RequirePermission('transformations', 'convert')
-  @ApiOperation({ summary: 'List the supported text conversion directions' })
+  @ApiTextFormatsDocs()
   formats(): TransformationFormats[] {
     return this.registry.formats(TransformationType.FILE);
   }
@@ -70,9 +73,7 @@ export class TextTransformationsController {
   @Post()
   @HttpCode(HttpStatus.OK)
   @RequirePermission('transformations', 'convert')
-  @ApiOperation({
-    summary: 'Convert a text file between CSV, JSON, XML and YAML',
-  })
+  @ApiConvertTextDocs()
   async convert(
     @ActorUserId() userId: string,
     @Req() request: FastifyRequest,

@@ -59,8 +59,14 @@ type Convert = (
  * `charset` only where the media type defines it: `application/json`
  * (RFC 8259) and `application/yaml` (RFC 9512) are always UTF-8 and have
  * no `charset` parameter.
+ *
+ * Exported for the OpenAPI docs (`text-transformations-api-docs.ts`). It
+ * has no `source`/`target`, so the worker's lookup skips it.
  */
-const OUTPUT: Record<TextFormat, { contentType: string; extension: string }> = {
+export const TEXT_OUTPUT: Record<
+  TextFormat,
+  { contentType: string; extension: string }
+> = {
   csv: { contentType: 'text/csv; charset=utf-8', extension: 'csv' },
   json: { contentType: 'application/json', extension: 'json' },
   xml: { contentType: 'application/xml; charset=utf-8', extension: 'xml' },
@@ -149,7 +155,7 @@ function textTransformer(
   target: TextFormat,
   convert: Convert,
 ): Transformer<unknown> {
-  const { contentType, extension } = OUTPUT[target];
+  const { contentType, extension } = TEXT_OUTPUT[target];
 
   return {
     type: TransformationType.FILE,
