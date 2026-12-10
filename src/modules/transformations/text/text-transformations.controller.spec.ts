@@ -13,10 +13,7 @@ import { TransformationType } from '../transformation.types';
 import { TransformerRegistry } from '../transformer.registry';
 import type { Transformer } from '../transformer.types';
 import type { TextTransformationOperation } from './text-transformation.operation';
-import {
-  TextTransformationsController,
-  toFormatsList,
-} from './text-transformations.controller';
+import { TextTransformationsController } from './text-transformations.controller';
 import { TEXT_TRANSFORMERS } from './text-transformers';
 
 describe('TextTransformationsController', () => {
@@ -128,26 +125,6 @@ describe('TextTransformationsController', () => {
         { source: 'xml', target: ['csv', 'json', 'yaml'] },
         { source: 'yaml', target: ['csv', 'json', 'xml'] },
       ]);
-    });
-  });
-
-  describe('toFormatsList', () => {
-    it('sorts sources and targets whatever the registration order', () => {
-      const file = TransformationType.FILE;
-      expect(
-        toFormatsList([
-          { type: file, source: 'yaml', target: 'json' },
-          { type: file, source: 'csv', target: 'xml' },
-          { type: file, source: 'csv', target: 'json' },
-        ]),
-      ).toEqual([
-        { source: 'csv', target: ['json', 'xml'] },
-        { source: 'yaml', target: ['json'] },
-      ]);
-    });
-
-    it('is empty when nothing is registered', () => {
-      expect(toFormatsList([])).toEqual([]);
     });
   });
 });

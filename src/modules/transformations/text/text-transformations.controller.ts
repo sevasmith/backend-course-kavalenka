@@ -15,7 +15,7 @@ import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { TransformationService } from '../transformation.service';
 import { TransformationType } from '../transformation.types';
 import {
-  type TransformationDirection,
+  type TransformationFormats,
   TransformerRegistry,
 } from '../transformer.registry';
 import { TextTransformationOperation } from './text-transformation.operation';
@@ -54,8 +54,8 @@ export class TextTransformationsController {
   @Get('formats')
   @RequirePermission('transformations', 'convert')
   @ApiOperation({ summary: 'List the supported text conversion directions' })
-  formats(): TextFormatsEntry[] {
-    return toFormatsList(this.registry.list(TransformationType.FILE));
+  formats(): TransformationFormats[] {
+    return this.registry.formats(TransformationType.FILE);
   }
 
   /**
@@ -98,30 +98,4 @@ export class TextTransformationsController {
       length: result.size,
     });
   }
-}
-
-/** One source format and the formats it converts to (§1.3.3). */
-export interface TextFormatsEntry {
-  source: string;
-  target: string[];
-}
-
-/**
- * Groups the directions by source. Sources and targets are sorted, so the
- * answer doesn't depend on registration order and matches §1.3.3:
- * `[{ source: 'csv', target: ['json', 'xml', 'yaml'] }, …]`.
- */
-export function toFormatsList(
-  directions: readonly TransformationDirection[],
-): TextFormatsEntry[] {
-  const targetsBySource = new Map<string, string[]>();
-  for (const { source, target } of directions) {
-    const targets = targetsBySource.get(source) ?? [];
-    targets.push(target);
-    targetsBySource.set(source, targets);
-  }
-  return [...targetsBySource.keys()].sort().map((source) => ({
-    source,
-    target: (targetsBySource.get(source) ?? []).sort(),
-  }));
 }

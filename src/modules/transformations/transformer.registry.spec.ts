@@ -107,4 +107,30 @@ describe('TransformerRegistry', () => {
       expect(registry.list()).toHaveLength(3);
     });
   });
+
+  describe('formats', () => {
+    it('groups by source and sorts, whatever the registration order', () => {
+      registry.register(transformer('yaml', 'json'));
+      registry.register(transformer('csv', 'xml'));
+      registry.register(transformer('csv', 'json'));
+
+      expect(registry.formats(TransformationType.FILE)).toEqual([
+        { source: 'csv', target: ['json', 'xml'] },
+        { source: 'yaml', target: ['json'] },
+      ]);
+    });
+
+    it('lists only the directions of the given type', () => {
+      registry.register(transformer('csv', 'json'));
+      registry.register(transformer('png', 'jpeg', TransformationType.IMAGE));
+
+      expect(registry.formats(TransformationType.IMAGE)).toEqual([
+        { source: 'png', target: ['jpeg'] },
+      ]);
+    });
+
+    it('is empty when nothing of the type is registered', () => {
+      expect(registry.formats(TransformationType.FILE)).toEqual([]);
+    });
+  });
 });
