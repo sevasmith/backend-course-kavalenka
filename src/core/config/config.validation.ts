@@ -8,6 +8,18 @@ const MIN_SECRET_BYTES = 32;
 /** task.md: a transformation running longer than 30 s ends with 504. */
 const MAX_TRANSFORMATION_TIMEOUT_MS = 30_000;
 
+const MIB = 1024 * 1024;
+
+/** Theory 2.1: the input limit of each text format defaults to 10 MiB. */
+const DEFAULT_TEXT_INPUT_MAX_BYTES = 10 * MIB;
+
+/** Theory 2.1: a text transformation result does not exceed 50 MiB. */
+const MAX_TEXT_RESULT_BYTES = 50 * MIB;
+
+/** A size limit in bytes: a whole number above zero. */
+const byteLimit = (defaultBytes: number) =>
+  Joi.number().integer().positive().optional().default(defaultBytes);
+
 /** True when `child` is `parent` itself or a folder inside it. */
 function isSameOrInside(child: string, parent: string): boolean {
   const relative = path.relative(path.resolve(parent), path.resolve(child));
@@ -541,6 +553,20 @@ export const configValidationSchema = Joi.object<Config>({
     .positive()
     .optional()
     .default(2),
+
+  /**
+   * Text format transformation (2.1). One input limit per source format,
+   * so e.g. YAML (costlier to parse) can get a lower limit than CSV. The
+   * result limit, like the timeout, can be lowered but not raised above
+   * the theory's 50 MiB.
+   */
+  TRANSFORMATION_TEXT_CSV_MAX_BYTES: byteLimit(DEFAULT_TEXT_INPUT_MAX_BYTES),
+  TRANSFORMATION_TEXT_JSON_MAX_BYTES: byteLimit(DEFAULT_TEXT_INPUT_MAX_BYTES),
+  TRANSFORMATION_TEXT_XML_MAX_BYTES: byteLimit(DEFAULT_TEXT_INPUT_MAX_BYTES),
+  TRANSFORMATION_TEXT_YAML_MAX_BYTES: byteLimit(DEFAULT_TEXT_INPUT_MAX_BYTES),
+  TRANSFORMATION_TEXT_RESULT_MAX_BYTES: byteLimit(MAX_TEXT_RESULT_BYTES).max(
+    MAX_TEXT_RESULT_BYTES,
+  ),
 
   /**
    * SMTP options

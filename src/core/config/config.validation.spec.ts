@@ -899,4 +899,65 @@ describe('configValidationSchema', () => {
       expect(error).toBeUndefined();
     });
   });
+
+  describe('text format transformation', () => {
+    const MIB = 1024 * 1024;
+    const inputLimits = [
+      'TRANSFORMATION_TEXT_CSV_MAX_BYTES',
+      'TRANSFORMATION_TEXT_JSON_MAX_BYTES',
+      'TRANSFORMATION_TEXT_XML_MAX_BYTES',
+      'TRANSFORMATION_TEXT_YAML_MAX_BYTES',
+    ] as const;
+
+    it('defaults every input limit to 10 MiB and the result to 50 MiB', () => {
+      const value = parse(validEnv);
+
+      for (const key of inputLimits) {
+        expect(value[key]).toBe(10 * MIB);
+      }
+      expect(value.TRANSFORMATION_TEXT_RESULT_MAX_BYTES).toBe(50 * MIB);
+    });
+
+    it.each(inputLimits)('accepts its own value for %s', (key) => {
+      const value = parse({ ...validEnv, [key]: '1024' });
+
+      expect(value[key]).toBe(1024);
+    });
+
+    it.each(
+      inputLimits.flatMap((key) =>
+        ['0', '-1', '1.5', 'abc'].map((limit) => [key, limit]),
+      ),
+    )('rejects %s = %p', (key, limit) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        [key]: limit,
+      });
+
+      expect(error?.message).toContain(key);
+    });
+
+    it('accepts a smaller result limit', () => {
+      const value = parse({
+        ...validEnv,
+        TRANSFORMATION_TEXT_RESULT_MAX_BYTES: '1048576',
+      });
+
+      expect(value.TRANSFORMATION_TEXT_RESULT_MAX_BYTES).toBe(MIB);
+    });
+
+    it.each(['0', '-1', '1.5', String(50 * MIB + 1), 'abc'])(
+      'rejects the result limit %p',
+      (limit) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          TRANSFORMATION_TEXT_RESULT_MAX_BYTES: limit,
+        });
+
+        expect(error?.message).toContain(
+          'TRANSFORMATION_TEXT_RESULT_MAX_BYTES',
+        );
+      },
+    );
+  });
 });
