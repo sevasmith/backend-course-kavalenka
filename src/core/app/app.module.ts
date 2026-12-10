@@ -20,6 +20,7 @@ import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { UsersModule } from '@/modules/users/users.module';
 import { AuthModule } from '@/modules/auth/auth.module';
 import { RbacModule } from '@/modules/rbac/rbac.module';
+import { TransformationsModule } from '@/modules/transformations/transformations.module';
 import { AccessCheckGuard } from '@/modules/auth/access-check.guard';
 import { RbacGuard } from '@/modules/rbac/rbac.guard';
 
@@ -37,6 +38,7 @@ import { RbacGuard } from '@/modules/rbac/rbac.guard';
     AuthModule,
     UsersModule,
     RbacModule,
+    TransformationsModule,
   ],
   providers: [
     // Registered here, not in `main.ts`, so e2e tests built from `AppModule`

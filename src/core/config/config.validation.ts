@@ -1,8 +1,37 @@
 import Joi from 'joi';
+import path from 'node:path';
 
 import { Config } from './config.types';
 
 const MIN_SECRET_BYTES = 32;
+
+/** task.md: a transformation running longer than 30 s ends with 504. */
+const MAX_TRANSFORMATION_TIMEOUT_MS = 30_000;
+
+/** True when `child` is `parent` itself or a folder inside it. */
+function isSameOrInside(child: string, parent: string): boolean {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
+/**
+ * The temporary area and the local storage must not overlap. Otherwise
+ * temp cleanup could delete saved files, or a temp result could be reached
+ * as a stored object. Checked both ways.
+ */
+function tmpDirOverlapsStorage(config: Config): boolean {
+  const tmp = config.TRANSFORMATION_TMP_DIR;
+  const storage = config.STORAGE_LOCAL_DIR;
+  return (
+    storage !== undefined &&
+    (isSameOrInside(tmp, storage) || isSameOrInside(storage, tmp))
+  );
+}
 
 /**
  * A required secret key of at least 32 bytes (`task.md`). Joi's `.min()`
@@ -496,6 +525,24 @@ export const configValidationSchema = Joi.object<Config>({
   STORAGE_S3_SECRET_ACCESS_KEY: s3Setting(Joi.string()),
 
   /**
+   * File transformation core (2.0). The temp folder has no default, like
+   * `STORAGE_LOCAL_DIR`: where private files go is an explicit choice.
+   * The timeout can be lowered but not raised above the task.md limit.
+   */
+  TRANSFORMATION_TMP_DIR: Joi.string().trim().required(),
+  TRANSFORMATION_TIMEOUT_MS: Joi.number()
+    .integer()
+    .positive()
+    .max(MAX_TRANSFORMATION_TIMEOUT_MS)
+    .optional()
+    .default(MAX_TRANSFORMATION_TIMEOUT_MS),
+  TRANSFORMATION_WORKER_POOL_SIZE: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(2),
+
+  /**
    * SMTP options
    */
   SMTP_HOST: Joi.string().hostname().required(),
@@ -541,6 +588,11 @@ export const configValidationSchema = Joi.object<Config>({
       ? helpers.error('object.sameSiteWithoutOrigin')
       : config,
   )
+  .custom((config: Config, helpers) =>
+    tmpDirOverlapsStorage(config)
+      ? helpers.error('object.tmpDirOverlapsStorage')
+      : config,
+  )
   .messages({
     // Names the variables only: the error goes to the startup log, so it
     // must never contain the key values.
@@ -549,4 +601,6 @@ export const configValidationSchema = Joi.object<Config>({
       'USER_LIST_CURSOR_ACTIVE_KEY_ID must be a key id in USER_LIST_CURSOR_HMAC_KEYS',
     'object.sameSiteWithoutOrigin':
       'AUTH_COOKIE_SAME_SITE=none needs at least one TRUSTED_ORIGINS entry',
+    'object.tmpDirOverlapsStorage':
+      'TRANSFORMATION_TMP_DIR and STORAGE_LOCAL_DIR must not be or contain each other',
   });

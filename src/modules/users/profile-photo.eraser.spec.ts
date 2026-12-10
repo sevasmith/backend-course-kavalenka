@@ -39,7 +39,7 @@ describe('ProfilePhotoEraser', () => {
 
     expect(eraser.name).toBe(PROFILE_PHOTO_ERASER);
     expect(registry.list()).toEqual([eraser]);
-    expect(registry.missingRequired()).toEqual([]);
+    expect(registry.missingRequired()).not.toContain(PROFILE_PHOTO_ERASER);
   });
 
   it('reads only the photo key of the user', async () => {

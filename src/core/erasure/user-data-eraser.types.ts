@@ -60,6 +60,9 @@ export interface UserDataEraser {
 /** The eraser of the profile photo (`users.photo_key`, 1.5). */
 export const PROFILE_PHOTO_ERASER = 'profile_photo';
 
+/** The eraser of transformation history and saved results (2.0, 2.4). */
+export const TRANSFORMATIONS_ERASER = 'transformations';
+
 /**
  * Erasers that must be registered for readiness to pass: one per module
  * that stores user data (1.6: "Readiness does not pass if a module stores
@@ -67,9 +70,8 @@ export const PROFILE_PHOTO_ERASER = 'profile_photo';
  *
  * The rest of the `users` row (email, name, password hash) and the
  * challenges are cleared by the final anonymization, not by an eraser.
- * Part 2 (file transformations) adds its eraser name here before it
- * accepts the first file.
  */
 export const REQUIRED_USER_DATA_ERASERS: readonly string[] = [
   PROFILE_PHOTO_ERASER,
+  TRANSFORMATIONS_ERASER,
 ];

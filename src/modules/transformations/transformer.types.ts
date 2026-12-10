@@ -1,0 +1,100 @@
+import type { Readable, Writable } from 'node:stream';
+
+import { ErrorCode } from '../../core/http/api-error';
+import type { TransformationType } from './transformation.types';
+
+/**
+ * The transformer contract (2.0, "The Transformer Interface", §1.3.1).
+ *
+ * One implementation per `source → target` direction, e.g. `csv → json`
+ * (2.1) or `png → jpeg` (2.2). Every direction has the same shape, so the
+ * common service and the registry never change when a pair is added
+ * (2.0 scenario 3).
+ *
+ * A transformer only moves bytes from `input` to `output` with a library.
+ * It knows nothing about JWT, HTTP, history, temporary paths or timeouts:
+ * the common service does those steps for every pair (§1.3.2).
+ */
+
+/**
+ * Safe codes a transformer may fail with. They go to
+ * `transformations.error_code`, logs and the HTTP response, so they are
+ * `task.md` codes, never a library message (Note 5 of the 2.0 plan).
+ *
+ * Timeouts (504) and an unavailable dependency (503) are not here: the
+ * runner and the common service detect them, not the transformer.
+ */
+export const TransformerErrorCode = {
+  /** The file is corrupted or its structure is invalid (400). */
+  BAD_REQUEST: ErrorCode.BAD_REQUEST,
+  /** The result would exceed the operation's limit (413). */
+  PAYLOAD_TOO_LARGE: ErrorCode.PAYLOAD_TOO_LARGE,
+  /** The contents are not the declared source format (415). */
+  UNSUPPORTED_MEDIA_TYPE: ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+} as const;
+
+export type TransformerErrorCode =
+  (typeof TransformerErrorCode)[keyof typeof TransformerErrorCode];
+
+/**
+ * What one `transform` call ended with. The outcome names match
+ * `TransformationStatus`, so the service can record it as is.
+ *
+ * - `success`: the full result was written to `output`. `contentType`,
+ *   `extension` and `size` describe what was actually written; the service
+ *   sends them to the client and saves `size` as `output_size`.
+ * - `error`: an expected failure with a safe code. Whatever was written to
+ *   `output` is a partial result and is never returned (§1.4).
+ */
+export type TransformerResult =
+  | {
+      outcome: 'success';
+      /** MIME type of the result, e.g. `application/json`. */
+      contentType: string;
+      /** File extension without the dot, e.g. `json`. */
+      extension: string;
+      /** Bytes written to `output`. */
+      size: number;
+    }
+  | { outcome: 'error'; code: TransformerErrorCode };
+
+/**
+ * One direction's transformer.
+ *
+ * `TParams` are the operation's parameters (e.g. JPEG quality in 2.2),
+ * already validated by the HTTP layer before `transform` is called.
+ *
+ * Expected problems (a corrupted file, a result over the limit) are
+ * returned as `{ outcome: 'error' }`, not thrown. A thrown error is treated
+ * as unexpected: the service records a neutral code and never shows its
+ * message to the client.
+ */
+export interface Transformer<TParams = Record<string, never>> {
+  /** Text formats (2.1) or images (2.2); saved as `transformations.type`. */
+  readonly type: TransformationType;
+  /** Source format, lower case, e.g. `csv`. The registry key with `target`. */
+  readonly source: string;
+  /** Target format, lower case, e.g. `json`. */
+  readonly target: string;
+  /**
+   * The absolute path of the file that exports this transformer: set it to
+   * `__filename`. The transformer runs in a worker thread (task 8), and an
+   * object can't be sent to another thread, so the worker loads this file
+   * and picks the export with the same `source` and `target`.
+   *
+   * So the file must export the transformer as a plain object, built
+   * without Nest DI, and must not import anything with side effects.
+   */
+  readonly modulePath: string;
+
+  /**
+   * Reads the whole `input`, writes the result to `output`, ends `output`
+   * and resolves once it is finished. The caller opened both streams and
+   * owns the temporary files: the transformer never deletes them.
+   */
+  transform(
+    input: Readable,
+    params: TParams,
+    output: Writable,
+  ): Promise<TransformerResult>;
+}

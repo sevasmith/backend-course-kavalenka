@@ -1,0 +1,112 @@
+import { Controller, INestApplication, Post } from '@nestjs/common';
+import type {
+  OpenAPIObject,
+  OperationObject,
+  ResponseObject,
+  SchemaObject,
+} from '@nestjs/swagger';
+import { Test } from '@nestjs/testing';
+
+import { CSRF_HEADER } from '@/core/http/csrf.guard';
+import { ACCESS_TOKEN_COOKIE, buildOpenApiDocument } from '@/core/http/openapi';
+import {
+  ApiTransformationErrors,
+  ApiTransformationFileBody,
+} from './transformations-api-docs';
+
+/** A test-only route shaped like the 2.1 and 2.2 endpoints. */
+@Controller('docs-test')
+class TransformationDocsTestController {
+  @Post('convert')
+  @ApiTransformationFileBody({
+    description: 'A CSV file.',
+    fields: {
+      targetFormat: { type: 'string', enum: ['json', 'xml'] },
+      save: { type: 'boolean' },
+    },
+    requiredFields: ['targetFormat'],
+  })
+  @ApiTransformationErrors({
+    maxFileBytes: 10 * 1024 * 1024,
+    badRequest: 'an invalid `targetFormat`',
+    supported: 'CSV → JSON, CSV → XML',
+  })
+  convert() {}
+}
+
+describe('Transformation OpenAPI decorators', () => {
+  let app: INestApplication;
+  let document: OpenAPIObject;
+  let op: OperationObject;
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      controllers: [TransformationDocsTestController],
+    }).compile();
+    app = module.createNestApplication();
+    await app.init();
+    document = buildOpenApiDocument(app);
+    const found = document.paths['/docs-test/convert']?.post;
+    if (!found) throw new Error('POST /docs-test/convert is not documented');
+    op = found;
+  });
+
+  afterAll(() => app.close());
+
+  const description = (status: string) =>
+    (op.responses[status] as ResponseObject | undefined)?.description;
+
+  it('documents a multipart body with one binary `file` and the fields', () => {
+    const body = op.requestBody as {
+      content: Record<string, { schema: SchemaObject }>;
+    };
+    const schema = body.content['multipart/form-data']?.schema;
+
+    expect(Object.keys(body.content)).toEqual(['multipart/form-data']);
+    expect(schema?.required).toEqual(['file', 'targetFormat']);
+    expect(schema?.properties).toEqual({
+      file: { type: 'string', format: 'binary' },
+      targetFormat: { type: 'string', enum: ['json', 'xml'] },
+      save: { type: 'boolean' },
+    });
+  });
+
+  it('documents every shared error status and no 500', () => {
+    expect(Object.keys(op.responses).sort()).toEqual(
+      expect.arrayContaining([
+        '400',
+        '401',
+        '403',
+        '413',
+        '415',
+        '429',
+        '503',
+        '504',
+      ]),
+    );
+    expect(op.responses['500']).toBeUndefined();
+  });
+
+  it('requires the access cookie and documents the CSRF header', () => {
+    expect(op.security).toEqual([{ [ACCESS_TOKEN_COOKIE]: [] }]);
+    expect(op.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: CSRF_HEADER, in: 'header' }),
+      ]),
+    );
+  });
+
+  it('puts both 403 codes and both 503 causes into one description each', () => {
+    expect(description('403')).toContain('transformations@convert');
+    expect(description('403')).toContain('csrf_rejected');
+    expect(description('503')).toContain('service_unavailable');
+    expect(description('503')).toContain('authorization_unavailable');
+  });
+
+  it('adds the operation details to 400, 413 and 415', () => {
+    expect(description('400')).toContain('`targetFormat`');
+    expect(description('413')).toContain('10 MiB');
+    expect(description('415')).toContain('CSV → JSON');
+    expect(description('504')).toContain('gateway_timeout');
+  });
+});

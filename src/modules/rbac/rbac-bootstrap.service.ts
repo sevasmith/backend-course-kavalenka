@@ -51,8 +51,21 @@ type BootstrapGrant =
 const USER_ROLE = 'user';
 const ADMIN_ROLE = 'admin';
 
+/**
+ * `user` also gets its own transformations (theory 2.0: `convert`,
+ * `history`, `download`); `task.md` (Bootstrap) lists only the `users`
+ * actions. This runs once, on an empty RBAC, so a grant an admin removes
+ * later is never restored. Databases bootstrapped before 2.0 don't get it:
+ * see Notes 1 in `docs/plans/2.0_general_requirements_for_file_transformation.md`.
+ */
 const BOOTSTRAP_ROLES: Record<string, readonly BootstrapGrant[]> = {
-  [USER_ROLE]: [{ permission: 'users', actions: ['read', 'update', 'delete'] }],
+  [USER_ROLE]: [
+    { permission: 'users', actions: ['read', 'update', 'delete'] },
+    {
+      permission: 'transformations',
+      actions: ['convert', 'history', 'download'],
+    },
+  ],
   [ADMIN_ROLE]: [
     { permission: 'rbac', actions: ['manage'] },
     { permission: 'users', allActions: true },

@@ -171,6 +171,19 @@ export interface Config {
   STORAGE_S3_SECRET_ACCESS_KEY?: string;
 
   /**
+   * File transformation core (2.0)
+   */
+  /**
+   * Private folder for temporary results. Never served publicly; must not
+   * be, contain or sit inside `STORAGE_LOCAL_DIR`.
+   */
+  TRANSFORMATION_TMP_DIR: string;
+  /** Hard limit of one transformation, ms (task.md: 30 s → 504). */
+  TRANSFORMATION_TIMEOUT_MS: number;
+  /** Number of worker threads that run transformers off the main thread. */
+  TRANSFORMATION_WORKER_POOL_SIZE: number;
+
+  /**
    * SMTP options
    */
   SMTP_HOST: string;

@@ -1,18 +1,19 @@
 # ER diagram: first version
 
-The tables known so far: users, the two email-confirmation challenge tables, and the 7 RBAC tables.
+The tables known so far: users, the two email-confirmation challenge tables, the 7 RBAC tables and the `transformations` history.
 
-Sources: `task.md` (sections 2 and 3), theory `1.0`, `1.2`, `1.4`, `1.5`.
+Sources: `task.md` (sections 2, 3 and 5), theory `1.0`, `1.2`, `1.4`, `1.5`, `2.0`.
 
-Later stages add more tables; they are not drawn yet:
-`email_change_challenges`, `storage_cleanup_jobs` (stage 8), `deletion_challenges`, `deletion_jobs` (stage 9),
-and the transformation history (stages 14 and 15).
+Other tables exist but are not drawn yet:
+`email_change_challenges`, `storage_cleanup_jobs` (stage 8), `deletion_challenges`, `deletion_jobs` (stage 9).
+The storage fields of `transformations` are added with `2.4`.
 
 ```mermaid
 erDiagram
   users ||--o{ registration_challenges : "confirms registration"
   users ||--o{ login_challenges : "confirms login"
   users ||--o{ user_roles : "has"
+  users ||--o{ transformations : "runs"
   roles ||--o{ user_roles : "assigned to"
   roles ||--o{ grants : "receives"
   permissions ||--o{ grants : "granted by"
@@ -100,6 +101,21 @@ erDiagram
     int id PK "always 1, single row"
     bigint version "monotonically increasing"
     timestamptz updated_at
+  }
+
+  transformations {
+    uuid id PK
+    uuid user_id FK "users.id, ON DELETE RESTRICT"
+    transformation_type type "file | image"
+    text source_format "detected, e.g. csv, png"
+    text target_format
+    transformation_status status "success | error"
+    int input_size "bytes"
+    int output_size "nullable; set only on success"
+    int duration_ms
+    text error_code "nullable; set only on error"
+    timestamptz created_at "start of the attempt"
+    timestamptz completed_at "set for every attempt"
   }
 ```
 

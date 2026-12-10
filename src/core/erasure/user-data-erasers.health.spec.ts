@@ -2,7 +2,10 @@ import { HealthIndicatorService } from '@nestjs/terminus';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { UserDataEraserRegistry } from './user-data-eraser.registry';
-import { PROFILE_PHOTO_ERASER } from './user-data-eraser.types';
+import {
+  PROFILE_PHOTO_ERASER,
+  TRANSFORMATIONS_ERASER,
+} from './user-data-eraser.types';
 import { UserDataErasersHealthIndicator } from './user-data-erasers.health';
 
 describe('UserDataErasersHealthIndicator', () => {
@@ -27,6 +30,10 @@ describe('UserDataErasersHealthIndicator', () => {
       name: PROFILE_PHOTO_ERASER,
       eraseUserData: jest.fn(),
     });
+    registry.register({
+      name: TRANSFORMATIONS_ERASER,
+      eraseUserData: jest.fn(),
+    });
 
     expect(indicator.isHealthy()).toEqual({ erasers: { status: 'up' } });
   });
@@ -37,8 +44,11 @@ describe('UserDataErasersHealthIndicator', () => {
     });
   });
 
-  it('is still down when only other erasers are registered', () => {
-    registry.register({ name: 'transformations', eraseUserData: jest.fn() });
+  it('is still down when only some required erasers are registered', () => {
+    registry.register({
+      name: TRANSFORMATIONS_ERASER,
+      eraseUserData: jest.fn(),
+    });
 
     expect(indicator.isHealthy()).toMatchObject({
       erasers: { status: 'down' },

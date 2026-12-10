@@ -57,3 +57,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # Local file storage (STORAGE_DRIVER=local)
 /storage
+
+# Transformation temp area (TRANSFORMATION_TMP_DIR)
+/tmp
