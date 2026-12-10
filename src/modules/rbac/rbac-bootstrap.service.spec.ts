@@ -271,7 +271,23 @@ describe('RbacBootstrapService', () => {
     });
   });
 
+  it('does not restore a removed `transformations` grant on a repeated run', async () => {
+    // A second start: the policy exists, an admin may have removed grants.
+    permissions.exists.mockResolvedValue(true);
+    roles.exists.mockResolvedValue(true);
+
+    await expect(service.bootstrapIfEmpty()).resolves.toEqual({
+      status: 'already_initialized',
+    });
+    expect(permissionActions.save).not.toHaveBeenCalled();
+    expect(roles.save).not.toHaveBeenCalled();
+    expect(grants.save).not.toHaveBeenCalled();
+    expect(grantActions.insert).not.toHaveBeenCalled();
+  });
+
   describe('onModuleInit', () => {
+    afterEach(() => jest.restoreAllMocks());
+
     it('logs a warning when the bootstrap is skipped', async () => {
       config.get.mockReturnValue(undefined);
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
@@ -281,6 +297,25 @@ describe('RbacBootstrapService', () => {
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining('reason=admin_not_configured'),
       );
+    });
+
+    it('logs the outcome of a done bootstrap', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+
+      await service.onModuleInit();
+
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('RBAC bootstrap done'),
+      );
+    });
+
+    it('logs that nothing was needed when the policy already exists', async () => {
+      permissions.exists.mockResolvedValue(true);
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+
+      await service.onModuleInit();
+
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('not needed'));
     });
   });
 });

@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { ErasureModule } from '@/core/erasure/erasure.module';
 
+import { TransformationAuditLogger } from './transformation-audit.logger';
 import { Transformation } from './transformation.entity';
 import { TransformationRunner } from './transformation-runner';
 import { TransformationService } from './transformation.service';
@@ -21,6 +22,7 @@ import { TransformerRegistry } from './transformer.registry';
     TransformerRegistry,
     TransformationTempArea,
     TransformationRunner,
+    TransformationAuditLogger,
     TransformationService,
     TransformationsEraser,
   ],

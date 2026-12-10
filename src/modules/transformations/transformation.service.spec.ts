@@ -18,6 +18,10 @@ import type { Repository } from 'typeorm';
 
 import type { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import {
+  TransformationAuditLogger,
+  type TransformationAttempt,
+} from './transformation-audit.logger';
 import type { Transformation } from './transformation.entity';
 import {
   TransformationRunner,
@@ -73,6 +77,7 @@ describe('TransformationService', () => {
     >;
   };
   let service: TransformationService;
+  let audit: jest.Mock<void, [TransformationAttempt]>;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'transformation-service-'));
@@ -109,11 +114,13 @@ describe('TransformationService', () => {
       ),
     };
 
+    audit = jest.fn<void, [TransformationAttempt]>();
     service = new TransformationService(
       registry,
       tempArea,
       { run } as unknown as TransformationRunner,
       history as unknown as Repository<Transformation>,
+      { attempt: audit } as unknown as TransformationAuditLogger,
     );
 
     jest
@@ -143,6 +150,12 @@ describe('TransformationService', () => {
   }
 
   const savedRow = () => history.save.mock.calls[0][0];
+
+  /** The single audit line of the attempt. */
+  function auditLine(): TransformationAttempt {
+    expect(audit).toHaveBeenCalledTimes(1);
+    return audit.mock.calls[0][0];
+  }
 
   it('returns the complete file and records success', async () => {
     const result = await transform();
@@ -246,6 +259,29 @@ describe('TransformationService', () => {
     await expectNoTempFiles();
   });
 
+  it('records service_unavailable and answers 503 when the result cannot be opened', async () => {
+    run.mockImplementation(async (job) => {
+      // A complete result that the app can no longer read.
+      await writeFile(job.outputPath, OUTPUT, { mode: 0o000 });
+      return {
+        outcome: 'success',
+        contentType: 'application/json',
+        extension: 'json',
+        size: OUTPUT.length,
+      };
+    });
+
+    await expect(transform()).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(savedRow()).toMatchObject({
+      status: 'error',
+      errorCode: 'service_unavailable',
+      outputSize: null,
+    });
+    await expectNoTempFiles();
+  });
+
   it('returns no file and answers 503 when the history write fails', async () => {
     history.save.mockRejectedValue(new Error('connection lost'));
 
@@ -334,5 +370,79 @@ describe('TransformationService', () => {
       ServiceUnavailableException,
     );
     await expectNoTempFiles();
+  });
+
+  describe('audit log', () => {
+    it('logs a success with the history id, formats, sizes and duration', async () => {
+      const result = await transform();
+      result.file.destroy();
+
+      expect(auditLine()).toEqual({
+        transformationId: 'transformation-1',
+        userId: 'user-1',
+        type: 'file',
+        sourceFormat: 'csv',
+        targetFormat: 'json',
+        inputSize: INPUT.length,
+        outputSize: OUTPUT.length,
+        result: 'success',
+        durationMs: savedRow().durationMs,
+      });
+      await expectNoTempFiles();
+    });
+
+    it('logs a recorded error with its safe code and no output size', async () => {
+      run.mockRejectedValue(new TransformerCrashedError());
+
+      await expect(transform()).rejects.toBeInstanceOf(TransformerCrashedError);
+      expect(auditLine()).toMatchObject({
+        transformationId: 'transformation-1',
+        result: 'error',
+        errorCode: 'internal_error',
+        durationMs: savedRow().durationMs,
+      });
+      expect(auditLine().outputSize).toBeUndefined();
+    });
+
+    it('logs a failed history write as 503 without a transformation id', async () => {
+      history.save.mockRejectedValue(new Error('connection lost'));
+
+      await expect(transform()).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(auditLine()).toMatchObject({
+        sourceFormat: 'csv',
+        result: 'error',
+        errorCode: 'service_unavailable',
+      });
+      expect(auditLine().transformationId).toBeUndefined();
+    });
+
+    it('logs a refusal before the library without the client formats', async () => {
+      jest
+        .mocked(readTransformationUpload)
+        .mockImplementationOnce(async (_request, _rules, sink) => ({
+          file: await sink(Readable.from([Buffer.from(INPUT)])),
+          size: INPUT.length,
+          mimetype: 'text/csv',
+          extension: 'csv',
+          fields: { targetFormat: 'xml\nfake=line' },
+        }));
+
+      await expect(transform()).rejects.toBeInstanceOf(
+        UnsupportedMediaTypeException,
+      );
+      const line = auditLine();
+      expect(line).toMatchObject({
+        userId: 'user-1',
+        type: 'file',
+        inputSize: INPUT.length,
+        result: 'error',
+        errorCode: 'unsupported_media_type',
+      });
+      expect(line.sourceFormat).toBeUndefined();
+      expect(line.targetFormat).toBeUndefined();
+      expect(line.durationMs).toBeGreaterThanOrEqual(0);
+    });
   });
 });

@@ -8,6 +8,10 @@ import type { FastifyRequest } from 'fastify';
 import { Repository } from 'typeorm';
 
 import type { ErrorCode } from '@/core/http/api-error';
+import {
+  TransformationAuditLogger,
+  type TransformationAttempt,
+} from './transformation-audit.logger';
 import { Transformation } from './transformation.entity';
 import {
   errorCodeOf,
@@ -117,6 +121,7 @@ type Outcome =
  * 5. Record `success` or `error` in `transformations`.
  * 6. Only then return the file; if the record failed → 503, no file.
  * 7. Delete the temporary data in every outcome.
+ * 8. Write one audit line per attempt, whatever the outcome (§1.5).
  */
 @Injectable()
 export class TransformationService {
@@ -128,12 +133,44 @@ export class TransformationService {
     private readonly runner: TransformationRunner,
     @InjectRepository(Transformation)
     private readonly history: Repository<Transformation>,
+    private readonly audit: TransformationAuditLogger,
   ) {}
 
   async transform<F extends string, P>(
     request: FastifyRequest,
     userId: string,
     operation: TransformationOperation<F, P>,
+  ): Promise<TransformedFile> {
+    // Filled in as the attempt goes, so a failure at any step is logged
+    // with what was known by then.
+    const attempt: AttemptSoFar = { userId, type: operation.type };
+    const startedAt = performance.now();
+    try {
+      const file = await this.run(request, operation, attempt);
+      this.audit.attempt({
+        ...attempt,
+        transformationId: file.transformationId,
+        outputSize: file.size,
+        result: TransformationStatus.SUCCESS,
+        durationMs: attempt.durationMs ?? elapsedMs(startedAt),
+      });
+      return file;
+    } catch (error) {
+      this.audit.attempt({
+        ...attempt,
+        result: TransformationStatus.ERROR,
+        // The code the client gets: never the library's message or stack.
+        errorCode: errorCodeOf(error),
+        durationMs: attempt.durationMs ?? elapsedMs(startedAt),
+      });
+      throw error;
+    }
+  }
+
+  private async run<F extends string, P>(
+    request: FastifyRequest,
+    operation: TransformationOperation<F, P>,
+    attempt: AttemptSoFar,
   ): Promise<TransformedFile> {
     const workspace = await this.tempArea.createWorkspace();
     // Becomes true once the result stream owns the workspace; until then
@@ -146,6 +183,7 @@ export class TransformationService {
         operation.upload,
         (file) => writeInput(workspace, file),
       );
+      attempt.inputSize = upload.size;
       const prepared = await operation.prepare({
         upload,
         inputPath: workspace.inputPath,
@@ -154,6 +192,9 @@ export class TransformationService {
       if (transformer.type !== operation.type) {
         throw TransformationErrors.unsupportedDirection();
       }
+      // The registered names, not the client's text.
+      attempt.sourceFormat = transformer.source;
+      attempt.targetFormat = transformer.target;
 
       const createdAt = new Date();
       const startedAt = performance.now();
@@ -163,7 +204,9 @@ export class TransformationService {
         target: transformer.target,
         params: prepared.params,
       });
-      const durationMs = Math.round(performance.now() - startedAt);
+      const durationMs = elapsedMs(startedAt);
+      // For a run attempt the log has the same duration as the history.
+      attempt.durationMs = durationMs;
       // Not before `createdAt`, even if the wall clock moved back.
       const completedAt = new Date(Math.max(Date.now(), createdAt.getTime()));
 
@@ -171,7 +214,7 @@ export class TransformationService {
       try {
         record = await this.history.save(
           this.history.create({
-            userId,
+            userId: attempt.userId,
             type: transformer.type,
             sourceFormat: transformer.source,
             targetFormat: transformer.target,
@@ -201,6 +244,8 @@ export class TransformationService {
         );
         throw TransformationErrors.unavailable();
       }
+
+      attempt.transformationId = record.id;
 
       if (outcome.status === TransformationStatus.ERROR) {
         throw outcome.error;
@@ -275,6 +320,16 @@ export class TransformationService {
       return failed(error);
     }
   }
+}
+
+/** What the audit line knows before the attempt has ended. */
+type AttemptSoFar = Omit<
+  TransformationAttempt,
+  'result' | 'errorCode' | 'durationMs'
+> & { durationMs?: number };
+
+function elapsedMs(startedAt: number): number {
+  return Math.round(performance.now() - startedAt);
 }
 
 /** Disk problems while saving the upload are the server's, not the client's. */
