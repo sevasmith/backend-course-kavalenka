@@ -12,6 +12,15 @@ export interface TransformationDirection {
 }
 
 /**
+ * One source format and the formats it converts to, as the `formats`
+ * endpoints return it (2.1 §1.3.3), e.g. `{ source: 'csv', target: ['json'] }`.
+ */
+export interface TransformationFormats {
+  source: string;
+  target: string[];
+}
+
+/**
  * All transformers of the app, one per `source → target` direction (2.0,
  * "Registry").
  *
@@ -64,6 +73,26 @@ export class TransformerRegistry {
         source,
         target,
       }));
+  }
+
+  /**
+   * The directions of one type grouped by source, for
+   * `GET /api/convert/formats` (2.1) and `GET /api/images/convert/formats`
+   * (2.2). Sources and targets are sorted, so the answer doesn't depend on
+   * registration order: for the text formats it is exactly §1.3.3,
+   * `[{ source: 'csv', target: ['json', 'xml', 'yaml'] }, …]`.
+   */
+  formats(type: TransformationType): TransformationFormats[] {
+    const targetsBySource = new Map<string, string[]>();
+    for (const { source, target } of this.list(type)) {
+      const targets = targetsBySource.get(source) ?? [];
+      targets.push(target);
+      targetsBySource.set(source, targets);
+    }
+    return [...targetsBySource.keys()].sort().map((source) => ({
+      source,
+      target: (targetsBySource.get(source) ?? []).sort(),
+    }));
   }
 }
 

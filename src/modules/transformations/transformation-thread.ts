@@ -53,7 +53,9 @@ export async function runJob(job: TransformationJob): Promise<ThreadReply> {
   try {
     const transformer = loadTransformer(job);
     const input = createReadStream(job.inputPath);
-    const result = await transformer.transform(input, job.params, output);
+    const result = await transformer.transform(input, job.params, output, {
+      maxOutputBytes: job.maxOutputBytes,
+    });
 
     // A result over the limit is the operation's 413, whatever the
     // transformer made of the failed write.

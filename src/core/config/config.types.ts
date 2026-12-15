@@ -184,6 +184,20 @@ export interface Config {
   TRANSFORMATION_WORKER_POOL_SIZE: number;
 
   /**
+   * Text format transformation options (2.1)
+   */
+  /** Largest CSV input, bytes (theory 2.1: 10 MiB by default → 413). */
+  TRANSFORMATION_TEXT_CSV_MAX_BYTES: number;
+  /** Largest JSON input, bytes (theory 2.1: 10 MiB by default → 413). */
+  TRANSFORMATION_TEXT_JSON_MAX_BYTES: number;
+  /** Largest XML input, bytes (theory 2.1: 10 MiB by default → 413). */
+  TRANSFORMATION_TEXT_XML_MAX_BYTES: number;
+  /** Largest YAML input, bytes (theory 2.1: 10 MiB by default → 413). */
+  TRANSFORMATION_TEXT_YAML_MAX_BYTES: number;
+  /** Largest converted result, bytes; at most 50 MiB (theory 2.1 → 413). */
+  TRANSFORMATION_TEXT_RESULT_MAX_BYTES: number;
+
+  /**
    * SMTP options
    */
   SMTP_HOST: string;
