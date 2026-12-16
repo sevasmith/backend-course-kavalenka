@@ -15,7 +15,7 @@ import { DataSource } from 'typeorm';
 
 import type { ConfigService } from '../src/core/config/config.service';
 import { TokenService } from '../src/modules/auth/token.service';
-import type { TransformationJob } from '../src/modules/transformations/transformation-thread';
+import type { TransformationJob } from '../src/modules/transformations/transformation-process';
 import { TransformationRunner } from '../src/modules/transformations/transformation-runner';
 import type { TransformerResult } from '../src/modules/transformations/transformer.types';
 import { createTestApp } from './create-test-app';
@@ -28,8 +28,8 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  *
  * The real app, with small input and result limits so the 413 cases need
  * only a few KiB. Two switches stand in for failures a test can't cause
- * from outside: a runner with a 1 ms limit (the real thread is started and
- * terminated, so the 504 path is the real one, only without waiting 30 s),
+ * from outside: a runner with a 1 ms limit (the real process is started and
+ * killed, so the 504 path is the real one, only without waiting 30 s),
  * and the temporary area's root moved away (503). The history 503 renames
  * the `transformations` table for one request.
  *

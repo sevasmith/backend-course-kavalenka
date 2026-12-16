@@ -18,7 +18,7 @@ import { decodeUtf8 } from './utf8-text';
  * handled by `csv-parse` / `csv-stringify`, never by hand (`split(',')`
  * breaks on `"a, b"`).
  *
- * Imports stay side-effect free: this runs in a worker thread.
+ * Imports stay side-effect free: this runs in a worker process.
  */
 
 /** A parsed CSV file: the header and the records keyed by it. */

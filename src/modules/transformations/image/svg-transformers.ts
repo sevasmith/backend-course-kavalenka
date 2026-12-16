@@ -14,7 +14,7 @@ import { layoutSvg } from './svg-size';
 /**
  * SVG → PNG and SVG → JPEG (2.2, plan task 7).
  *
- * Plain objects for the worker thread, like `raster-transformers.ts`: no
+ * Plain objects for the worker process, like `raster-transformers.ts`: no
  * Nest DI, no side effects, no `@/` alias imports.
  */
 

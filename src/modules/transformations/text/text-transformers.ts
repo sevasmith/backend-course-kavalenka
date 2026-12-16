@@ -33,7 +33,7 @@ import { readYaml, writeYaml } from './yaml-format';
  * are chained, so each direction below is one line.
  *
  * They are plain objects in one file, built without Nest DI: the worker
- * thread `require`s `modulePath` (this file) and picks the export whose
+ * process `require`s `modulePath` (this file) and picks the export whose
  * `source` and `target` match the job. So this file must stay free of
  * side effects and of `@/` alias imports.
  */

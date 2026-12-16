@@ -23,7 +23,7 @@ import { readUtf8Text } from './utf8-text';
  * The result is the same `JsonValue` as the JSON reader returns, so
  * JSON ↔ YAML keeps types. Comments, anchors and formatting are not kept.
  *
- * Imports stay side-effect free: this runs in a worker thread.
+ * Imports stay side-effect free: this runs in a worker process.
  */
 
 const INVALID_YAML = 'The YAML file is invalid';

@@ -32,7 +32,7 @@ import {
   type TransformationOperation,
 } from './transformation.service';
 import { TransformationTempArea } from './transformation-temp-area';
-import type { TransformationJob } from './transformation-thread';
+import type { TransformationJob } from './transformation-process';
 import { TransformationType } from './transformation.types';
 import { readTransformationUpload } from './transformation-upload';
 import { TransformerRegistry } from './transformer.registry';

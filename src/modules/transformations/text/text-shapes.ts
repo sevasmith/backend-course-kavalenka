@@ -24,7 +24,7 @@ import { TextFormatError } from './text-format-error';
  * Every problem is a `TextFormatError` (`bad_request`): the file is valid
  * in its own format, but its shape doesn't fit the target.
  *
- * Imports stay side-effect free: this runs in a worker thread.
+ * Imports stay side-effect free: this runs in a worker process.
  */
 
 /** XML names of the CSV ↔ XML shape (theory: `rows`, `row`, `field name`). */

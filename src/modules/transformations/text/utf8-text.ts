@@ -9,7 +9,7 @@ import { TextFormatError } from './text-format-error';
  * text (`readUtf8Text`, Note 1). Both go through the same strict decoder,
  * so the rules are checked in one place.
  *
- * Imports stay relative and side-effect free: this runs in a worker thread.
+ * Imports stay relative and side-effect free: this runs in a worker process.
  */
 
 /** U+FEFF: a byte order mark at the start, nothing valid elsewhere. */

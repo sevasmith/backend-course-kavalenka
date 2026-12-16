@@ -18,7 +18,7 @@ import type { ImageTargetFormat, JpegParams } from './image-options';
  * from PNG/JPEG here, drawn from SVG in task 7), so it is passed in.
  *
  * Imports stay relative and free of side effects (`image-options` is a
- * type-only import): this runs in a worker thread.
+ * type-only import): this runs in a worker process.
  */
 
 /**

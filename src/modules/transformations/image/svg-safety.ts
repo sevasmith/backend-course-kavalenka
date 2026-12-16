@@ -35,7 +35,7 @@ import { ImageFormatError } from './image-format-error';
  * The renderer (sharp) is the second barrier: it gets the SVG as bytes and
  * loads no files or URLs (Note 2).
  *
- * Imports stay relative and side-effect free: this runs in a worker thread.
+ * Imports stay relative and side-effect free: this runs in a worker process.
  */
 
 const TEXT_KEY = '#text';
@@ -61,6 +61,9 @@ const FORBIDDEN_ELEMENTS: readonly string[] = [
 /** Attributes that hold a link: `href`, `xlink:href`, `src`. */
 const LINK_ATTRIBUTES: readonly string[] = ['href', 'src'];
 
+/** A comment; CSS closes an unfinished one at the end of the text. */
+const CSS_COMMENT = /\/\*[^]*?(?:\*\/|$)/g;
+
 /**
  * CSS `url(…)`, with or without quotes. The group is `#` for a reference
  * inside this file (`url(#gradient)`). CSS closes an unfinished `url(` at
@@ -70,7 +73,7 @@ const CSS_URL = /url\(\s*["']?(#?)[^)]*(?:\)|$)/gi;
 
 const CSS_IMPORT = /@import\s*(?:"[^"]*"|'[^']*')?[^;]*(?:;|$)/gi;
 
-/** Anything external left in CSS; see `cleanCss`. */
+/** Anything external in CSS; see `isSafeCss`. */
 const CSS_EXTERNAL = /url\((?!\s*["']?#)|@import/i;
 
 /** `\75 ` or `\u`: CSS lets any character be written this way. */
@@ -214,18 +217,32 @@ function isAllowedAttribute(name: string, value: string): boolean {
 }
 
 /**
- * Removes external references from CSS and keeps the rest.
+ * Removes external references from CSS and keeps the rest. CSS without any
+ * is returned as it is.
+ *
+ * Comments go first: `@import` is removed up to the next `;`, so one that
+ * is only mentioned in a comment would take the real rules after it. A
+ * space is left behind, because a comment separates words in CSS.
  *
  * Simple patterns can be tricked: `u\72l(…)` is also `url(…)`, and a quote
  * in the wrong place can hide a second `url(`. So the result is checked
- * once more with the escapes decoded, and if anything external is still
- * there, the whole value is dropped. Ordinary files never get that far.
+ * once more, and if anything external is still there, the whole value is
+ * dropped. Ordinary files never get that far.
  */
 function cleanCss(css: string): string {
+  if (isSafeCss(css)) {
+    return css;
+  }
   const cleaned = css
+    .replace(CSS_COMMENT, ' ')
     .replace(CSS_URL, (match, hash: string) => (hash ? match : 'none'))
     .replace(CSS_IMPORT, '');
-  return CSS_EXTERNAL.test(decodeCssEscapes(cleaned)) ? '' : cleaned;
+  return isSafeCss(cleaned) ? cleaned : '';
+}
+
+/** Looks at the CSS with the escapes decoded, as the renderer does. */
+function isSafeCss(css: string): boolean {
+  return !CSS_EXTERNAL.test(decodeCssEscapes(css));
 }
 
 function decodeCssEscapes(css: string): string {

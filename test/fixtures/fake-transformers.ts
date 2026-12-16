@@ -8,7 +8,7 @@ import type {
 
 /**
  * Fake transformers for the runner tests. They run inside real worker
- * threads, which load this file by its path, the way a real transformer
+ * processes, which load this file by its path, the way a real transformer
  * file of 2.1 or 2.2 will be loaded. Lives outside `src`, so it is never
  * built into `dist`.
  */
@@ -49,7 +49,7 @@ export const upperCase: Transformer = {
   },
 };
 
-/** Echoes the params, to prove they reach the thread. */
+/** Echoes the params, to prove they reach the process. */
 export const echoParams: Transformer<{ greeting: string }> = {
   ...base,
   source: 'params',
@@ -87,7 +87,7 @@ export const throwsError: Transformer = {
   },
 };
 
-/** Spins forever without yielding: only terminating the thread stops it. */
+/** Spins forever without yielding: only killing the process stops it. */
 export const busyLoop: Transformer = {
   ...base,
   source: 'busy',
@@ -134,7 +134,7 @@ export const forgetsToEnd: Transformer = {
   },
 };
 
-/** Answers, but leaves a timer that would keep its thread alive. */
+/** Answers, but leaves a timer that would keep its process alive. */
 export const leavesTimer: Transformer = {
   ...base,
   source: 'leaky',
@@ -149,5 +149,34 @@ export const leavesTimer: Transformer = {
       extension: 'txt',
       size: 2,
     };
+  },
+};
+
+/** Writes the names of the environment variables its process can see. */
+export const listsEnv: Transformer = {
+  ...base,
+  source: 'env',
+  target: 'names',
+  async transform(input, _params, output): Promise<TransformerResult> {
+    await read(input);
+    const names = JSON.stringify(Object.keys(process.env));
+    await end(output, names);
+    return {
+      outcome: 'success',
+      contentType: 'text/plain',
+      extension: 'txt',
+      size: Buffer.byteLength(names),
+    };
+  },
+};
+
+/** Takes its whole process down, like a crash in native code. */
+export const killsItself: Transformer = {
+  ...base,
+  source: 'segfault',
+  target: 'json',
+  transform(): Promise<TransformerResult> {
+    process.kill(process.pid, 'SIGSEGV');
+    return new Promise(() => undefined);
   },
 };

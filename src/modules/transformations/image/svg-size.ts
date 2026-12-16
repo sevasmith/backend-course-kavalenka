@@ -58,8 +58,8 @@ const LENGTH = /^\+?((?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)([a-z]*)$/i;
 export function layoutSvg(root: Attributes, wanted: SvgSizeParams): SvgLayout {
   const viewBox = parseViewBox(root.viewBox);
   const own = intrinsicSize(
-    parseLength(root.width),
-    parseLength(root.height),
+    ownSide(root, 'width'),
+    ownSide(root, 'height'),
     viewBox,
   );
   const { width, height } = finalSize(own, wanted);
@@ -82,7 +82,7 @@ export function layoutSvg(root: Attributes, wanted: SvgSizeParams): SvgLayout {
 /**
  * The size the SVG itself asks for, px, not rounded:
  *
- * 1. its `width` and `height`;
+ * 1. its `width` and `height` (see `ownSide`);
  * 2. a missing side comes from the `viewBox` aspect ratio;
  * 3. neither side: the size of the `viewBox` (Note 4 of the plan);
  * 4. no `viewBox` either: 1024 for each missing side.
@@ -126,6 +126,37 @@ function finalSize(own: Size, { width, height }: SvgSizeParams): Size {
 /** Whole px, at least 1: a very flat SVG still gives a picture. */
 function toPixels(side: number): number {
   return Math.max(1, Math.round(side));
+}
+
+/**
+ * One side the root `<svg>` asks for, px. `style="width:60px"` wins over
+ * the attribute, as in CSS. A style with no fixed size (`width:100%`, usual
+ * for pictures on a web page) leaves the attribute.
+ *
+ * Only the root's own `style` is read. A rule in a style sheet
+ * (`<style>svg{width:60px}</style>`) is not: that needs a real CSS parser.
+ */
+function ownSide(
+  root: Attributes,
+  side: 'width' | 'height',
+): number | undefined {
+  return parseLength(styleValue(root.style, side)) ?? parseLength(root[side]);
+}
+
+/** The value of a property in a `style` attribute; the last one wins. */
+function styleValue(
+  style: string | undefined,
+  property: string,
+): string | undefined {
+  let found: string | undefined;
+  for (const declaration of (style ?? '').split(';')) {
+    const [name, value] = declaration.split(':');
+    if (name.trim().toLowerCase() === property) {
+      // `60px !important` → `60px `
+      found = value?.split('!')[0];
+    }
+  }
+  return found;
 }
 
 /** A length in px, or `undefined` when it gives no fixed size. */

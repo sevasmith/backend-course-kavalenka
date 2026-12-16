@@ -153,6 +153,32 @@ describe('sanitizeSvg', () => {
         ' .a{x:y}',
       ],
       ['an unfinished url(', '.a{fill:url(//evil.test', '.a{fill:none'],
+      [
+        '@import only mentioned in a comment',
+        '/* no @import here */ .a{fill:red} .b{fill:blue}',
+        '  .a{fill:red} .b{fill:blue}',
+      ],
+      [
+        'a link only mentioned in a comment',
+        '/* url(//evil.test */ .a{fill:red}',
+        '  .a{fill:red}',
+      ],
+      ['an unfinished comment', '.a{x:y} /* @import "a.css"', '.a{x:y}  '],
+      [
+        'an @import between two comments',
+        '/* a */@import "a.css";/* b */.a{x:y}',
+        '  .a{x:y}',
+      ],
+      [
+        'a comment does not glue two words into url(',
+        '.a{fill:u/**/rl(//evil.test)} .b{fill:url(//evil.test)}',
+        '.a{fill:u rl(//evil.test)} .b{fill:none}',
+      ],
+      [
+        'a harmless comment',
+        '/* red */ .a{fill:red}',
+        '/* red */ .a{fill:red}',
+      ],
       // Tricks: the whole style is dropped.
       ['an escaped url', '.a{fill:u\\72l(//evil.test)}', ''],
       ['an escaped @import', '@\\69 mport "a.css";', ''],
@@ -167,6 +193,11 @@ describe('sanitizeSvg', () => {
       ['an impossible character code', '.a{x:\\ffffff}', '.a{x:\\ffffff}'],
     ])('%s', async (_, css, expected) => {
       expect(await style(css)).toBe(expected);
+    });
+
+    it('does not touch an attribute that has no link', async () => {
+      const source = svg('<g id="a/*b" aria-label="1 /* 2"/>');
+      expect(await clean(source)).toBe(source);
     });
 
     it('in attributes too', async () => {

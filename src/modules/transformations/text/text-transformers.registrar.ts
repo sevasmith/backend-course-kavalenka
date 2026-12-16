@@ -9,7 +9,7 @@ import { TEXT_TRANSFORMERS } from './text-transformers';
  * the registry knows no formats, and each part registers its own pieces in
  * `onModuleInit`.
  *
- * The transformers stay plain objects (the worker thread loads them from a
+ * The transformers stay plain objects (the worker process loads them from a
  * file path); only this small class is a Nest provider.
  *
  * A duplicate direction makes `register` throw, and an error in

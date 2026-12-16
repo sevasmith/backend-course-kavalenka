@@ -7,7 +7,7 @@ import sharp, { type Color } from 'sharp';
 
 import type { ConfigService } from '@/core/config/config.service';
 import { TransformationRunner } from '../transformation-runner';
-import { runJob } from '../transformation-thread';
+import { runJob } from '../transformation-process';
 import { TransformationType } from '../transformation.types';
 import type { Transformer, TransformerResult } from '../transformer.types';
 import type { JpegParams } from './image-options';
@@ -354,7 +354,7 @@ describe('raster transformers', () => {
       });
     });
 
-    it('runs in a real worker thread', async () => {
+    it('runs in a real worker process', async () => {
       const settings: Record<string, number> = {
         TRANSFORMATION_TIMEOUT_MS: 30_000,
         TRANSFORMATION_WORKER_POOL_SIZE: 1,

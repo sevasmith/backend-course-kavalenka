@@ -18,7 +18,7 @@ import { readUtf8Text } from './utf8-text';
  * Both functions are shape-agnostic: any JSON value goes. Which shapes a
  * target accepts (e.g. only an array of flat objects for CSV) is task 7.
  *
- * Imports stay relative and side-effect free: this runs in a worker thread.
+ * Imports stay relative and side-effect free: this runs in a worker process.
  */
 
 /** Any value JSON can hold. */

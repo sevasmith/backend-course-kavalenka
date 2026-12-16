@@ -13,7 +13,7 @@ import { convertImage, toJpeg, toPng } from './image-output';
 /**
  * PNG → JPEG and JPEG → PNG (2.2, plan task 5).
  *
- * Plain objects, built without Nest DI: the worker thread `require`s
+ * Plain objects, built without Nest DI: the worker process `require`s
  * `modulePath` (this file) and picks the export whose `source` and `target`
  * match the job. So this file must stay free of side effects and of `@/`
  * alias imports.

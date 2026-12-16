@@ -122,6 +122,13 @@ describe('SVG transformers', () => {
       ['one side', 'width="20" height="10"', { width: 100 }, [100, 50]],
       ['its own size', 'width="1in" height="20"', {}, [96, 20]],
       ['only a viewBox', 'viewBox="0 0 30 20"', {}, [30, 20]],
+      ['a size in CSS', 'style="width:60px;height:30px"', {}, [60, 30]],
+      [
+        'half of a CSS size',
+        'style="width:60px;height:30px"',
+        { width: 20 },
+        [20, 10],
+      ],
       ['none at all', '', {}, [1024, 1024]],
     ])('%s', async (_, attributes, params, expected) => {
       const { data } = await run(svgToPng, svg(attributes), params);
@@ -165,12 +172,31 @@ describe('SVG transformers', () => {
         'style="fill:red"',
         '<style>svg{width:300px !important;height:9000px !important}</style>',
       ],
-    ])('is not changed by %s', async (_, attribute, style) => {
+    ])('the client’s size wins over %s', async (_, attribute, style) => {
+      const { data } = await run(svgToPng, svg(attribute, style + QUARTER), {
+        width: 20,
+        height: 20,
+      });
+      expect(await sizeOf(data)).toEqual([20, 20]);
+    });
+
+    it('a style sheet can not get past the checked size', async () => {
       const { data } = await run(
         svgToPng,
-        svg(`width="20" height="20" ${attribute}`, style + QUARTER),
+        svg(
+          'width="20" height="20"',
+          '<style>svg{width:9000px !important}</style>',
+        ),
       );
       expect(await sizeOf(data)).toEqual([20, 20]);
+    });
+
+    it('refuses a CSS size over the limit', async () => {
+      const { result } = await run(
+        svgToPng,
+        svg('width="20" height="20" style="width:9000px"'),
+      );
+      expect(result).toEqual({ outcome: 'error', code: 'bad_request' });
     });
   });
 
@@ -214,7 +240,7 @@ describe('SVG transformers', () => {
     });
   });
 
-  it('runs in a real worker thread', async () => {
+  it('runs in a real worker process', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'svg-transformers-'));
     const settings: Record<string, number> = {
       TRANSFORMATION_TIMEOUT_MS: 30_000,

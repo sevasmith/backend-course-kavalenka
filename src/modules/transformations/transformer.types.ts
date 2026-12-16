@@ -92,8 +92,8 @@ export interface Transformer<TParams = Record<string, never>> {
   readonly target: string;
   /**
    * The absolute path of the file that exports this transformer: set it to
-   * `__filename`. The transformer runs in a worker thread (task 8), and an
-   * object can't be sent to another thread, so the worker loads this file
+   * `__filename`. The transformer runs in a worker process (task 8), and an
+   * object with methods can't be sent to it, so the process loads this file
    * and picks the export with the same `source` and `target`.
    *
    * So the file must export the transformer as a plain object, built

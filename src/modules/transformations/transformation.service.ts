@@ -117,7 +117,7 @@ type Outcome =
  * 1. Read the upload into a fresh temporary workspace.
  * 2. Let the operation validate it and detect the source format.
  * 3. Pick the transformer of the pair (unknown → 415).
- * 4. Run it off the main thread with the time limit, measure the duration.
+ * 4. Run it in its own process with the time limit, measure the duration.
  * 5. Record `success` or `error` in `transformations`.
  * 6. Only then return the file; if the record failed → 503, no file.
  * 7. Delete the temporary data in every outcome.

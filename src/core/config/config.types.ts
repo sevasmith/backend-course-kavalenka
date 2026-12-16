@@ -180,7 +180,7 @@ export interface Config {
   TRANSFORMATION_TMP_DIR: string;
   /** Hard limit of one transformation, ms (task.md: 30 s → 504). */
   TRANSFORMATION_TIMEOUT_MS: number;
-  /** Number of worker threads that run transformers off the main thread. */
+  /** Number of worker processes that run transformers outside the app. */
   TRANSFORMATION_WORKER_POOL_SIZE: number;
 
   /**

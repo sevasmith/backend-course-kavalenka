@@ -37,7 +37,7 @@ import { readUtf8Text } from './utf8-text';
  * - comments, processing instructions and the order of mixed content are
  *   not kept.
  *
- * Imports stay side-effect free: this runs in a worker thread.
+ * Imports stay side-effect free: this runs in a worker process.
  */
 
 const ATTRIBUTE_PREFIX = '@';

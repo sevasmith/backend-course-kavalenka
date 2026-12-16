@@ -60,6 +60,27 @@ describe('layoutSvg', () => {
         [24, 12],
       ],
       ['a fraction', { width: '20.5', height: '.6' }, [21, 1]],
+      ['a style', { style: 'width:60px;height:30px' }, [60, 30]],
+      [
+        'a style wins over the attributes, as in CSS',
+        { width: '9', height: '9', style: ' fill:red; WIDTH : 60px ' },
+        [60, 9],
+      ],
+      [
+        'the last of two declarations',
+        { style: 'width:5px;width:1in !important;height:30px' },
+        [96, 30],
+      ],
+      [
+        'a style without a fixed size leaves the attributes',
+        { width: '9', height: '8', style: 'width:100%;height:auto' },
+        [9, 8],
+      ],
+      [
+        'other properties with a similar name',
+        { width: '9', height: '8', style: 'stroke-width:5px;max-height:5px' },
+        [9, 8],
+      ],
     ])('%s', (_, root, expected) => {
       expect(size(root)).toEqual(expected);
     });
