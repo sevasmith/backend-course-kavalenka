@@ -204,8 +204,13 @@ function createBuilder(): XMLBuilder {
 /**
  * The parser calls this instead of its built-in entity handling. Fresh
  * per parse: the parser keeps it for its whole life.
+ *
+ * Shared with the SVG safety step (2.2, `svg-safety.ts`): SVG is XML, so
+ * the same "no DTD" rule applies.
  */
-function createEntityDecoder(): NonNullable<X2jOptions['entityDecoder']> {
+export function createEntityDecoder(): NonNullable<
+  X2jOptions['entityDecoder']
+> {
   return {
     reset: () => undefined,
     setXmlVersion: () => undefined,
