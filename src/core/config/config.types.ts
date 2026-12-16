@@ -198,6 +198,18 @@ export interface Config {
   TRANSFORMATION_TEXT_RESULT_MAX_BYTES: number;
 
   /**
+   * Image transformation options (2.2)
+   */
+  /** Largest PNG input, bytes (theory 2.2: 10 MiB by default → 413). */
+  TRANSFORMATION_IMAGE_PNG_MAX_BYTES: number;
+  /** Largest JPEG input, bytes (theory 2.2: 10 MiB by default → 413). */
+  TRANSFORMATION_IMAGE_JPEG_MAX_BYTES: number;
+  /** Largest SVG input, bytes (theory 2.2: 10 MiB by default → 413). */
+  TRANSFORMATION_IMAGE_SVG_MAX_BYTES: number;
+  /** Largest converted image, bytes (50 MiB by default, our choice → 413). */
+  TRANSFORMATION_IMAGE_RESULT_MAX_BYTES: number;
+
+  /**
    * SMTP options
    */
   SMTP_HOST: string;
