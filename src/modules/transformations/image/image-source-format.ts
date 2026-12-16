@@ -40,8 +40,15 @@ const MIME_TYPES: Record<ImageSourceFormat, readonly string[]> = {
 /**
  * MIME types that say "I don't know". They are accepted, as in 2.1: the
  * extension and the content still have to agree.
+ *
+ * `text/plain` is here because the multipart parser reports it for a file
+ * part that has no `Content-Type` of its own (the default in RFC 7578 §4.4).
  */
-const NEUTRAL_MIME_TYPES: readonly string[] = ['', 'application/octet-stream'];
+const NEUTRAL_MIME_TYPES: readonly string[] = [
+  '',
+  'application/octet-stream',
+  'text/plain',
+];
 
 /**
  * How much of an SVG is read to find its root element. The XML declaration

@@ -80,6 +80,9 @@ describe('detectImageSourceFormat', () => {
       ['svg', 'IMAGE/SVG+XML; charset=utf-8', 'svg'],
       ['png', 'application/octet-stream', 'png'],
       ['svg', '', 'svg'],
+      // What the multipart parser reports for a part without a Content-Type.
+      ['png', 'text/plain', 'png'],
+      ['svg', 'text/plain', 'svg'],
     ] as const)(
       '.%s sent as "%s" is %s',
       async (extension, mimetype, format) => {
@@ -125,6 +128,12 @@ describe('detectImageSourceFormat', () => {
       expect(await failure(detect(files[content], extension))).toEqual(
         UNSUPPORTED,
       );
+    });
+
+    it('for a renamed file sent without a type', async () => {
+      expect(
+        await failure(detect(files.jpeg, 'png', { mimetype: 'text/plain' })),
+      ).toEqual(UNSUPPORTED);
     });
 
     it('when the svg root is not in the part that is read', async () => {
