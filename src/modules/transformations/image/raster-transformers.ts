@@ -1,11 +1,12 @@
 import type { Readable, Writable } from 'node:stream';
 
-import sharp, { type Metadata, type Sharp, type SharpOptions } from 'sharp';
+import sharp, { type Metadata, type Sharp } from 'sharp';
 
 import { TransformationType } from '../transformation.types';
 import type { Transformer, TransformerResult } from '../transformer.types';
+import { DECODER_OPTIONS, decode } from './image-decoder';
 import { ImageFormatError } from './image-format-error';
-import { IMAGE_MAX_PIXELS, IMAGE_MAX_SIDE } from './image-limits';
+import { IMAGE_MAX_SIDE } from './image-limits';
 import type { JpegParams } from './image-options';
 import { convertImage, toJpeg, toPng } from './image-output';
 
@@ -19,14 +20,6 @@ import { convertImage, toJpeg, toPng } from './image-output';
  */
 
 type RasterFormat = 'png' | 'jpeg';
-
-const DECODER_OPTIONS: SharpOptions = {
-  // A cut JPEG or a bad PNG checksum is an error, not a half-grey image.
-  failOn: 'warning',
-  // Refuses a "decompression bomb" (a tiny file that declares a huge
-  // image) from its header, before memory for the pixels is taken.
-  limitInputPixels: IMAGE_MAX_PIXELS,
-};
 
 export const pngToJpeg: Transformer<JpegParams> = {
   type: TransformationType.IMAGE,
@@ -101,14 +94,5 @@ function checkHeader(
   // `limitInputPixels` alone lets a 10000 × 10 image through.
   if (width > IMAGE_MAX_SIDE || height > IMAGE_MAX_SIDE) {
     throw new ImageFormatError('The image is too wide or too tall');
-  }
-}
-
-/** Runs sharp; its message is dropped, since it may describe the file. */
-async function decode<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch {
-    throw new ImageFormatError('The image is corrupted or too large');
   }
 }

@@ -41,7 +41,8 @@ import { ImageFormatError } from './image-format-error';
 const TEXT_KEY = '#text';
 const ATTRIBUTES_KEY = ':@';
 
-type Attributes = Record<string, string>;
+/** Attribute names and their decoded values. */
+export type Attributes = Record<string, string>;
 
 /**
  * One node as `preserveOrder: true` gives it: `{ '#text': 'hi' }` or
@@ -75,21 +76,36 @@ const CSS_EXTERNAL = /url\((?!\s*["']?#)|@import/i;
 /** `\75 ` or `\u`: CSS lets any character be written this way. */
 const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|([^]))/gi;
 
+/** A cleaned SVG, not turned back into text yet. */
+export interface SafeSvg {
+  /**
+   * The attributes of the root `<svg>`. The size step (`svg-size.ts`) reads
+   * them, and the final size is written back here before `toBuffer()`.
+   */
+  rootAttributes: Attributes;
+  /** The SVG as UTF-8 text for the renderer. */
+  toBuffer(): Buffer;
+}
+
 /**
- * Returns a new, safe SVG (UTF-8) with the same drawing.
+ * Returns a new, safe SVG with the same drawing.
  *
  * Throws `ImageFormatError` (`bad_request`) for invalid UTF-8, XML that is
  * not well-formed, a DTD, an unknown entity, tags nested more than 100
  * levels deep (the parser's limit), or a root that is not `svg`.
  */
-export async function sanitizeSvg(data: Buffer): Promise<Buffer> {
+export async function sanitizeSvg(data: Buffer): Promise<SafeSvg> {
   const nodes = await parse(data);
 
   const elements = nodes.filter((node) => !(TEXT_KEY in node));
   if (elements.length !== 1 || localName(elementName(elements[0])) !== 'svg') {
     throw new ImageFormatError('The SVG must have one svg root');
   }
-  return Buffer.from(createBuilder().build(cleanNodes(elements)), 'utf8');
+  const [root] = cleanNodes(elements);
+  return {
+    rootAttributes: root[ATTRIBUTES_KEY] as Attributes,
+    toBuffer: () => Buffer.from(createBuilder().build([root]), 'utf8'),
+  };
 }
 
 async function parse(data: Buffer): Promise<XmlNode[]> {

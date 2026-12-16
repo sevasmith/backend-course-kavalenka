@@ -17,7 +17,8 @@ function svg(body: string, attributes = ''): string {
 }
 
 async function clean(text: string): Promise<string> {
-  return (await sanitizeSvg(Buffer.from(text))).toString('utf8');
+  const safe = await sanitizeSvg(Buffer.from(text));
+  return safe.toBuffer().toString('utf8');
 }
 
 async function pixels(text: string | Buffer): Promise<Buffer> {
