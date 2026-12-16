@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import sharp from 'sharp';
 
+import { detectSignature, PNG_SIGNATURE } from '@/core/images/image-signature';
 import {
   NormalizedPhoto,
   PHOTO_KEY_PREFIX,
@@ -17,15 +18,7 @@ import {
   PHOTO_MIN_SIDE,
   PHOTO_OUTPUT_SIDE,
   PHOTO_WEBP_QUALITY,
-  PhotoFormat,
 } from './photo-pipeline.types';
-
-const PNG_SIGNATURE = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
-const RIFF = Buffer.from('RIFF', 'ascii');
-const WEBP = Buffer.from('WEBP', 'ascii');
 
 /**
  * Turns uploaded bytes into one safe WebP (1.5, "Validating and Normalizing
@@ -99,27 +92,6 @@ export class PhotoPipelineService {
 /** `Image/JPEG; foo=bar` → `image/jpeg`. */
 function normalizeMime(mime: string): string {
   return mime.split(';')[0].trim().toLowerCase();
-}
-
-/** The format the first bytes say, or `null` for anything else. */
-export function detectSignature(data: Buffer): PhotoFormat | null {
-  if (startsWith(data, PNG_SIGNATURE, 0)) {
-    return 'png';
-  }
-  if (startsWith(data, JPEG_SIGNATURE, 0)) {
-    return 'jpeg';
-  }
-  if (startsWith(data, RIFF, 0) && startsWith(data, WEBP, 8)) {
-    return 'webp';
-  }
-  return null;
-}
-
-function startsWith(data: Buffer, prefix: Buffer, offset: number): boolean {
-  return (
-    data.length >= offset + prefix.length &&
-    data.subarray(offset, offset + prefix.length).equals(prefix)
-  );
 }
 
 /**

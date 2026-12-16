@@ -7,7 +7,6 @@ import {
 import sharp from 'sharp';
 
 import {
-  detectSignature,
   generatePhotoKey,
   isAnimatedPng,
   PhotoPipelineService,
@@ -293,13 +292,6 @@ describe('PhotoPipelineService', () => {
         pipeline.normalize(await image(width, height, 'png'), 'image/png'),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
-  });
-});
-
-describe('detectSignature', () => {
-  it('needs the WEBP marker after RIFF (a WAV file is also RIFF)', () => {
-    const wav = Buffer.from('RIFF\0\0\0\0WAVEfmt ', 'ascii');
-    expect(detectSignature(wav)).toBeNull();
   });
 });
 
