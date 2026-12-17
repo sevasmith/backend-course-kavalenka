@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { TransformationsModule } from '../transformations.module';
 import { ImageTransformationOperation } from './image-transformation.operation';
+import { ImageTransformationsController } from './image-transformations.controller';
 import { ImageTransformersRegistrar } from './image-transformers.registrar';
 
 /**
@@ -10,10 +11,11 @@ import { ImageTransformersRegistrar } from './image-transformers.registrar';
  * Imports the transformation core (2.0) for its shared `TransformerRegistry`
  * and registers the four image directions in it.
  * `ImageTransformationOperation` is the image part of
- * `POST /api/images/convert`; the controller comes in tasks 10 and 11.
+ * `POST /api/images/convert`, which `ImageTransformationsController` serves.
  */
 @Module({
   imports: [TransformationsModule],
+  controllers: [ImageTransformationsController],
   providers: [ImageTransformersRegistrar, ImageTransformationOperation],
 })
 export class ImageTransformationsModule {}
