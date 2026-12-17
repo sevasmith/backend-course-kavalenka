@@ -275,7 +275,7 @@ describe('Text transformations error mapping (e2e)', () => {
     /** Reads any response body as raw bytes, whatever its Content-Type. */
     const rawBody = (res: request.Response): Buffer => res.body as Buffer;
     const binary = (
-      res: NodeJS.ReadableStream,
+      res: request.Response,
       callback: (err: Error | null, body: Buffer) => void,
     ) => {
       const chunks: Buffer[] = [];
