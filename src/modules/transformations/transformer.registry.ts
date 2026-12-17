@@ -78,9 +78,12 @@ export class TransformerRegistry {
   /**
    * The directions of one type grouped by source, for
    * `GET /api/convert/formats` (2.1) and `GET /api/images/convert/formats`
-   * (2.2). Sources and targets are sorted, so the answer doesn't depend on
-   * registration order: for the text formats it is exactly §1.3.3,
-   * `[{ source: 'csv', target: ['json', 'xml', 'yaml'] }, …]`.
+   * (2.2), e.g. `[{ source: 'csv', target: ['json', 'xml', 'yaml'] }, …]`.
+   *
+   * Sources and targets keep their registration order. The docs list the
+   * text formats alphabetically but the images as `png`, `jpeg`, `svg`, so
+   * no sorting fits both: each registrar's list is written in the order of
+   * its own section (2.1 §1.3.3, 2.2 §1.3.4).
    */
   formats(type: TransformationType): TransformationFormats[] {
     const targetsBySource = new Map<string, string[]>();
@@ -89,10 +92,8 @@ export class TransformerRegistry {
       targets.push(target);
       targetsBySource.set(source, targets);
     }
-    return [...targetsBySource.keys()].sort().map((source) => ({
-      source,
-      target: (targetsBySource.get(source) ?? []).sort(),
-    }));
+    // A `Map` keeps insertion order.
+    return [...targetsBySource].map(([source, target]) => ({ source, target }));
   }
 }
 

@@ -1,5 +1,6 @@
 import {
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
@@ -11,7 +12,12 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { TransformationService } from '../transformation.service';
+import { TransformationType } from '../transformation.types';
 import { transformedFileResponse } from '../transformed-file-response';
+import {
+  type TransformationFormats,
+  TransformerRegistry,
+} from '../transformer.registry';
 import { ImageTransformationOperation } from './image-transformation.operation';
 
 /**
@@ -25,13 +31,30 @@ import { ImageTransformationOperation } from './image-transformation.operation';
  * They all run before the handler, and the multipart body is read only
  * inside it (by the common service), so a refused request is never parsed
  * (§1.3.1 step 2: 403 before parsing the file).
+ *
+ * `GET /images/convert/formats` has the same chain; as a `GET` it changes
+ * nothing, so `CsrfGuard` lets it through.
  */
 @Controller('images/convert')
 export class ImageTransformationsController {
   constructor(
     private readonly transformations: TransformationService,
     private readonly operation: ImageTransformationOperation,
+    private readonly registry: TransformerRegistry,
   ) {}
+
+  /**
+   * The supported image directions (§1.3.4), one entry per source format
+   * with its targets.
+   *
+   * Built from the registry on every call, so the list always shows exactly
+   * what `POST /images/convert` can run.
+   */
+  @Get('formats')
+  @RequirePermission('transformations', 'convert')
+  formats(): TransformationFormats[] {
+    return this.registry.formats(TransformationType.IMAGE);
+  }
 
   /**
    * Converts one PNG, JPEG or SVG file into PNG or JPEG (§1.3.1). The

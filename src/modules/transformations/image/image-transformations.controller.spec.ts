@@ -8,17 +8,25 @@ import type {
   TransformationService,
   TransformedFile,
 } from '../transformation.service';
+import { TextTransformersRegistrar } from '../text/text-transformers.registrar';
+import { TransformerRegistry } from '../transformer.registry';
 import type { ImageTransformationOperation } from './image-transformation.operation';
 import { ImageTransformationsController } from './image-transformations.controller';
+import { ImageTransformersRegistrar } from './image-transformers.registrar';
 
 describe('ImageTransformationsController', () => {
   const transform = jest.fn<Promise<TransformedFile>, unknown[]>();
   const operation = {
     type: 'image',
   } as unknown as ImageTransformationOperation;
+  const registry = new TransformerRegistry();
+  // The text directions share the registry and must not be listed.
+  new TextTransformersRegistrar(registry).onModuleInit();
+  new ImageTransformersRegistrar(registry).onModuleInit();
   const controller = new ImageTransformationsController(
     { transform } as unknown as TransformationService,
     operation,
+    registry,
   );
 
   const request = {} as FastifyRequest;
@@ -70,6 +78,25 @@ describe('ImageTransformationsController', () => {
         error,
       );
       expect(header).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GET /images/convert/formats', () => {
+    it('requires transformations@convert', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSION_KEY,
+          ImageTransformationsController.prototype['formats'],
+        ),
+      ).toEqual({ permission: 'transformations', action: 'convert' });
+    });
+
+    it('lists exactly the directions of §1.3.4, in its order', () => {
+      expect(controller.formats()).toEqual([
+        { source: 'png', target: ['jpeg'] },
+        { source: 'jpeg', target: ['png'] },
+        { source: 'svg', target: ['png', 'jpeg'] },
+      ]);
     });
   });
 });

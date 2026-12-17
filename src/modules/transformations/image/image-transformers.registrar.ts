@@ -5,7 +5,10 @@ import type { Transformer } from '../transformer.types';
 import { jpegToPng, pngToJpeg } from './raster-transformers';
 import { svgToJpeg, svgToPng } from './svg-transformers';
 
-/** The four image directions, in the order of the §1.3.4 list. */
+/**
+ * The four image directions. The order matters:
+ * `GET /api/images/convert/formats` lists them as they are here (§1.3.4).
+ */
 export const IMAGE_TRANSFORMERS: readonly Transformer<unknown>[] = [
   pngToJpeg,
   jpegToPng,

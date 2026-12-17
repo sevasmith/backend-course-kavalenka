@@ -11,7 +11,8 @@ import { ImageTransformersRegistrar } from './image-transformers.registrar';
  * Imports the transformation core (2.0) for its shared `TransformerRegistry`
  * and registers the four image directions in it.
  * `ImageTransformationOperation` is the image part of
- * `POST /api/images/convert`, which `ImageTransformationsController` serves.
+ * `POST /api/images/convert`; `ImageTransformationsController` serves it and
+ * `GET /api/images/convert/formats`.
  */
 @Module({
   imports: [TransformationsModule],

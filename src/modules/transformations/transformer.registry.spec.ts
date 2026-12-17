@@ -109,14 +109,15 @@ describe('TransformerRegistry', () => {
   });
 
   describe('formats', () => {
-    it('groups by source and sorts, whatever the registration order', () => {
+    it('groups by source and keeps the registration order', () => {
       registry.register(transformer('yaml', 'json'));
       registry.register(transformer('csv', 'xml'));
+      registry.register(transformer('yaml', 'csv'));
       registry.register(transformer('csv', 'json'));
 
       expect(registry.formats(TransformationType.FILE)).toEqual([
-        { source: 'csv', target: ['json', 'xml'] },
-        { source: 'yaml', target: ['json'] },
+        { source: 'yaml', target: ['json', 'csv'] },
+        { source: 'csv', target: ['xml', 'json'] },
       ]);
     });
 
