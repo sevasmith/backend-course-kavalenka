@@ -22,6 +22,7 @@ import { AuthModule } from '@/modules/auth/auth.module';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 import { TransformationsModule } from '@/modules/transformations/transformations.module';
 import { TextTransformationsModule } from '@/modules/transformations/text/text-transformations.module';
+import { ImageTransformationsModule } from '@/modules/transformations/image/image-transformations.module';
 import { AccessCheckGuard } from '@/modules/auth/access-check.guard';
 import { RbacGuard } from '@/modules/rbac/rbac.guard';
 
@@ -41,6 +42,7 @@ import { RbacGuard } from '@/modules/rbac/rbac.guard';
     RbacModule,
     TransformationsModule,
     TextTransformationsModule,
+    ImageTransformationsModule,
   ],
   providers: [
     // Registered here, not in `main.ts`, so e2e tests built from `AppModule`

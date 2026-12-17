@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { ConfigService } from '@/core/config/config.service';
 import { TransformationErrors } from '../transformation-errors';
+import { saveFlagOf } from '../transformation-fields';
 import type {
   PreparedTransformation,
   ReceivedUpload,
@@ -170,17 +171,6 @@ function targetFormatOf(
     );
   }
   return value;
-}
-
-/** `save` is optional: missing means `false`. What it does comes in 2.4. */
-function saveFlagOf(value: string | undefined): boolean {
-  if (value === undefined || value === 'false') {
-    return false;
-  }
-  if (value === 'true') {
-    return true;
-  }
-  throw TransformationErrors.badRequest('save must be true or false');
 }
 
 function isTextFormat(value: string): value is TextFormat {

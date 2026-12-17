@@ -1,0 +1,51 @@
+import { Test } from '@nestjs/testing';
+
+import { TextTransformersRegistrar } from '../text/text-transformers.registrar';
+import { TransformationType } from '../transformation.types';
+import { TransformerRegistry } from '../transformer.registry';
+import { ImageTransformersRegistrar } from './image-transformers.registrar';
+import { jpegToPng, pngToJpeg } from './raster-transformers';
+import { svgToJpeg, svgToPng } from './svg-transformers';
+
+describe('ImageTransformersRegistrar', () => {
+  it('registers exactly the four directions in §1.3.4 order on module init', async () => {
+    const moduleRef = await Test.createTestingModule({
+      providers: [TransformerRegistry, ImageTransformersRegistrar],
+    }).compile();
+    await moduleRef.init();
+
+    const registry = moduleRef.get(TransformerRegistry);
+    const type = TransformationType.IMAGE;
+    expect(registry.list()).toEqual([
+      { type, source: 'png', target: 'jpeg' },
+      { type, source: 'jpeg', target: 'png' },
+      { type, source: 'svg', target: 'png' },
+      { type, source: 'svg', target: 'jpeg' },
+    ]);
+    expect(registry.get('png', 'jpeg')).toBe(pngToJpeg);
+    expect(registry.get('jpeg', 'png')).toBe(jpegToPng);
+    expect(registry.get('svg', 'png')).toBe(svgToPng);
+    expect(registry.get('svg', 'jpeg')).toBe(svgToJpeg);
+
+    await moduleRef.close();
+  });
+
+  it('shares one registry with the 12 text directions', () => {
+    const registry = new TransformerRegistry();
+    new TextTransformersRegistrar(registry).onModuleInit();
+    new ImageTransformersRegistrar(registry).onModuleInit();
+
+    expect(registry.list(TransformationType.FILE)).toHaveLength(12);
+    expect(registry.list(TransformationType.IMAGE)).toHaveLength(4);
+  });
+
+  it('fails when a direction is registered twice', () => {
+    const registry = new TransformerRegistry();
+    const registrar = new ImageTransformersRegistrar(registry);
+    registrar.onModuleInit();
+
+    expect(() => registrar.onModuleInit()).toThrow(
+      'Transformer "png->jpeg" is already registered',
+    );
+  });
+});
