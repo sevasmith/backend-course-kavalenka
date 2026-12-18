@@ -10,6 +10,17 @@ import { Transformation } from '../transformation.entity';
 export const HISTORY_RETENTION_INTERVAL_NAME =
   'transformation-history-retention';
 
+/** The name of the one-off startup run in the `SchedulerRegistry`. */
+export const HISTORY_RETENTION_STARTUP_TIMEOUT_NAME =
+  'transformation-history-retention-startup';
+
+/**
+ * How long after startup the first run starts. Not at once: startup and
+ * readiness stay fast, and the instances of a rolling deploy don't all hit
+ * the database in the same second.
+ */
+export const HISTORY_RETENTION_STARTUP_DELAY_MS = 60 * 1000;
+
 /** What one run did, for logs and tests. Counts only, never ids. */
 export interface HistoryRetentionResult {
   /** History rows this run deleted. */
@@ -47,7 +58,12 @@ export interface HistoryRetentionResult {
  *
  * The interval comes from the config, so it is registered in
  * `onModuleInit`: the `@Interval()` decorator only takes a constant.
- * `ScheduleModule` clears every registered interval on shutdown.
+ * `ScheduleModule` clears every registered timer on shutdown.
+ *
+ * A first run also starts `HISTORY_RETENTION_STARTUP_DELAY_MS` after
+ * startup. With only the 24-hour interval, an app restarted more often
+ * than once a day would never clean up (theory 2.3, "Old records are not
+ * deleted: the retention job is not running").
  */
 @Injectable()
 export class TransformationHistoryRetentionWorker implements OnModuleInit {
@@ -73,6 +89,17 @@ export class TransformationHistoryRetentionWorker implements OnModuleInit {
     this.schedulerRegistry.addInterval(
       HISTORY_RETENTION_INTERVAL_NAME,
       interval,
+    );
+
+    // Through `tick()` too: if the interval fires while this run is still
+    // going, the `running` flag skips it.
+    const startup = setTimeout(
+      () => void this.tick(),
+      HISTORY_RETENTION_STARTUP_DELAY_MS,
+    );
+    this.schedulerRegistry.addTimeout(
+      HISTORY_RETENTION_STARTUP_TIMEOUT_NAME,
+      startup,
     );
   }
 

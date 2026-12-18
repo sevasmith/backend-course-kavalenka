@@ -6,6 +6,8 @@ import type { ConfigService } from '@/core/config/config.service';
 import type { Transformation } from '../transformation.entity';
 import {
   HISTORY_RETENTION_INTERVAL_NAME,
+  HISTORY_RETENTION_STARTUP_DELAY_MS,
+  HISTORY_RETENTION_STARTUP_TIMEOUT_NAME,
   TransformationHistoryRetentionWorker,
 } from './transformation-history-retention.worker';
 
@@ -23,6 +25,7 @@ describe('TransformationHistoryRetentionWorker', () => {
 
   let query: jest.Mock;
   let addInterval: jest.Mock;
+  let addTimeout: jest.Mock;
   let worker: TransformationHistoryRetentionWorker;
 
   const ids = (count: number, from = 0): string[] =>
@@ -53,12 +56,13 @@ describe('TransformationHistoryRetentionWorker', () => {
   beforeEach(() => {
     query = jest.fn();
     addInterval = jest.fn();
+    addTimeout = jest.fn();
     worker = new TransformationHistoryRetentionWorker(
       { query } as unknown as Repository<Transformation>,
       {
         get: (key: keyof typeof config) => config[key],
       } as unknown as ConfigService,
-      { addInterval } as unknown as SchedulerRegistry,
+      { addInterval, addTimeout } as unknown as SchedulerRegistry,
     );
     jest.spyOn(Logger.prototype, 'log').mockImplementation();
     jest.spyOn(Logger.prototype, 'warn').mockImplementation();
@@ -70,26 +74,53 @@ describe('TransformationHistoryRetentionWorker', () => {
   });
 
   describe('onModuleInit', () => {
-    it('registers a timer with the configured interval', () => {
-      jest.useFakeTimers();
-      try {
-        worker.onModuleInit();
+    let tick: jest.SpyInstance;
 
-        expect(addInterval).toHaveBeenCalledWith(
-          HISTORY_RETENTION_INTERVAL_NAME,
-          expect.anything(),
-        );
-        const tick = jest.spyOn(worker, 'tick').mockResolvedValue();
-        jest.advanceTimersByTime(
-          config.TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS - 1,
-        );
-        expect(tick).not.toHaveBeenCalled();
-        jest.advanceTimersByTime(1);
-        expect(tick).toHaveBeenCalledTimes(1);
-      } finally {
-        jest.clearAllTimers();
-        jest.useRealTimers();
-      }
+    beforeEach(() => {
+      jest.useFakeTimers();
+      worker.onModuleInit();
+      tick = jest.spyOn(worker, 'tick').mockResolvedValue();
+    });
+
+    afterEach(() => {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    });
+
+    it('registers both timers in the scheduler, so shutdown clears them', () => {
+      expect(addInterval).toHaveBeenCalledWith(
+        HISTORY_RETENTION_INTERVAL_NAME,
+        expect.anything(),
+      );
+      expect(addTimeout).toHaveBeenCalledWith(
+        HISTORY_RETENTION_STARTUP_TIMEOUT_NAME,
+        expect.anything(),
+      );
+    });
+
+    it('runs once shortly after startup, not at once', () => {
+      expect(HISTORY_RETENTION_STARTUP_DELAY_MS).toBeLessThan(
+        config.TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS,
+      );
+
+      jest.advanceTimersByTime(HISTORY_RETENTION_STARTUP_DELAY_MS - 1);
+      expect(tick).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(tick).toHaveBeenCalledTimes(1);
+    });
+
+    it('then runs again every configured interval', () => {
+      jest.advanceTimersByTime(
+        config.TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS - 1,
+      );
+      // Only the startup run so far.
+      expect(tick).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(1);
+      expect(tick).toHaveBeenCalledTimes(2);
+      jest.advanceTimersByTime(
+        config.TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS,
+      );
+      expect(tick).toHaveBeenCalledTimes(3);
     });
   });
 
