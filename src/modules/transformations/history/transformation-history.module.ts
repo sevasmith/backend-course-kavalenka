@@ -8,6 +8,7 @@ import { TransformationsModule } from '../transformations.module';
 import { TransformationsReadinessModule } from '../transformations-readiness.module';
 import { AdminTransformationHistoryController } from './admin-transformation-history.controller';
 import { TransformationHistoryCursorCodec } from './transformation-history-cursor';
+import { TransformationHistoryRetentionWorker } from './transformation-history-retention.worker';
 import { TransformationHistoryController } from './transformation-history.controller';
 import { TransformationHistoryService } from './transformation-history.service';
 
@@ -23,6 +24,8 @@ import { TransformationHistoryService } from './transformation-history.service';
  *   target user (404).
  * - `ThrottlerModule` gives the shared counter storage for the history
  *   rate limit.
+ * - `TransformationHistoryRetentionWorker` deletes old history on a timer;
+ *   `ScheduleModule.forRoot()` in `AppModule` gives its `SchedulerRegistry`.
  */
 @Module({
   imports: [
@@ -36,6 +39,10 @@ import { TransformationHistoryService } from './transformation-history.service';
     TransformationHistoryController,
     AdminTransformationHistoryController,
   ],
-  providers: [TransformationHistoryCursorCodec, TransformationHistoryService],
+  providers: [
+    TransformationHistoryCursorCodec,
+    TransformationHistoryService,
+    TransformationHistoryRetentionWorker,
+  ],
 })
 export class TransformationHistoryModule {}
