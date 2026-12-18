@@ -88,7 +88,7 @@ const UTC_DATE_TIME =
 /**
  * Checks a UTC date-time and returns it in the canonical form
  * (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), or `null` when it is not a real moment:
- * `2026-02-30`, hour `24` or second `60` are refused.
+ * `2026-02-30`, year `0000`, hour `24` or second `60` are refused.
  *
  * Not `new Date(value)`: it accepts many other formats, rounds to
  * milliseconds and quietly turns `2026-02-30` into March 2.
@@ -108,6 +108,9 @@ export function parseUtcDateTime(value: string): string | null {
     date.getUTCMonth() === Number(month) - 1 &&
     date.getUTCDate() === Number(day);
   if (
+    // Postgres has no year 0 ("date/time field value out of range"), so it
+    // would fail the query with a 503 instead of this 400.
+    Number(year) < 1 ||
     !isRealDay ||
     Number(hour) > 23 ||
     Number(minute) > 59 ||

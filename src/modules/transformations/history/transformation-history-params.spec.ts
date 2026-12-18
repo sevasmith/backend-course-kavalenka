@@ -219,6 +219,12 @@ describe('parseTransformationHistoryParams', () => {
       ]);
     });
 
+    it('refuses year 0000, which Postgres cannot store', () => {
+      expect(errorsOf({ createdAtFrom: '0000-01-01T00:00:00Z' })).toEqual([
+        'createdAtFrom must be a UTC date-time, e.g. 2026-01-31T00:00:00Z',
+      ]);
+    });
+
     it('accepts only one end of the period', () => {
       expect(
         parse({ createdAtTo: '2026-01-01T00:00:00Z' }).query,
