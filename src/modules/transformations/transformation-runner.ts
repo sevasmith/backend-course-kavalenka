@@ -142,8 +142,11 @@ export class TransformationRunner implements OnModuleDestroy {
         this.processes.add(current);
         current.once('message', (message: ProcessReply) => {
           reply = message;
-          // The answer is in. Stop the process right away: it waits for
-          // messages, and the library may have left a timer or a handle.
+          // The answer came in time, so the limit is over: it must not
+          // turn the answer into a 504 while the process is still exiting.
+          clearTimeout(timer);
+          // Stop the process right away: it waits for messages, and the
+          // library may have left a timer or a handle.
           kill(current);
         });
         current.once('exit', () => {

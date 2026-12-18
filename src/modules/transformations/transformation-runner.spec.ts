@@ -1,4 +1,5 @@
 import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -213,6 +214,41 @@ describe('TransformationRunner', () => {
   });
 
   describe('timeout', () => {
+    it('keeps an answer that arrived before the limit, however slow the exit', async () => {
+      // A stand-in process: it answers at once, but takes longer than the
+      // whole time limit to exit after the kill. The limit runs out in that
+      // gap, after the answer is in.
+      const answer = {
+        outcome: 'success',
+        contentType: 'text/plain',
+        extension: 'txt',
+        size: 5,
+      } as const;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1,
+        send: (_job: unknown, callback: (error: Error | null) => void) => {
+          callback(null);
+          setImmediate(() =>
+            child.emit('message', { kind: 'done', result: answer }),
+          );
+          return true;
+        },
+        kill: () => {
+          setTimeout(() => child.emit('exit', null, 'SIGKILL'), 300);
+          return true;
+        },
+      });
+      jest
+        .spyOn(childProcess, 'fork')
+        .mockReturnValueOnce(child as unknown as childProcess.ChildProcess);
+      const instance = runner({ timeoutMs: 100 });
+
+      await expect(instance.run(await job(fakes.upperCase))).resolves.toEqual(
+        answer,
+      );
+      expect(instance['usedSlots']).toBe(0);
+    });
+
     it('is 504 for a busy loop and kills the process', async () => {
       const instance = runner({ timeoutMs: SHORT_TIMEOUT_MS });
       const startedAt = Date.now();
