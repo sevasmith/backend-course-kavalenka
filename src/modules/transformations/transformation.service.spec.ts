@@ -91,7 +91,6 @@ describe('TransformationService', () => {
       source: 'csv',
       target: 'json',
       modulePath: __filename,
-      transform: jest.fn(),
     });
 
     // A fake runner: writes the result like a real transformer would.

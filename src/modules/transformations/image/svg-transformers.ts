@@ -15,7 +15,9 @@ import { layoutSvg } from './svg-size';
  * SVG → PNG and SVG → JPEG (2.2, plan task 7).
  *
  * Plain objects for the worker process, like `raster-transformers.ts`: no
- * Nest DI, no side effects, no `@/` alias imports.
+ * Nest DI, no side effects, no `@/` alias imports. Only the worker
+ * process loads this file (it loads `sharp`); the app registers the
+ * descriptors in `image-transformers.registrar.ts` and must never import it.
  */
 
 export const svgToPng: Transformer<SvgSizeParams> = {

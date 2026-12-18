@@ -3,10 +3,13 @@ import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   Injectable,
+  ServiceUnavailableException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
-import sharp from 'sharp';
+import type sharpModule from 'sharp';
+import type { Metadata, SharpOptions } from 'sharp';
 
+import { apiError, ErrorCode } from '@/core/http/api-error';
 import { detectSignature, PNG_SIGNATURE } from '@/core/images/image-signature';
 import {
   NormalizedPhoto,
@@ -114,12 +117,45 @@ export function isAnimatedPng(data: Buffer): boolean {
   return false;
 }
 
+type Sharp = typeof sharpModule;
+let loadedSharp: Sharp | undefined;
+
+/**
+ * `sharp`, loaded on first use and not when the app starts. `sharp` is a
+ * native module: without a binary for this system its `require` throws.
+ * Loaded at startup, that would stop the whole app (transformations and
+ * every other route included); loaded here, only a photo upload fails,
+ * with 503 (1.5 §1.4: "a dependency is unavailable"), and the next upload
+ * tries again, since Node does not cache a module that threw.
+ *
+ * Called outside the `try` blocks below, so a missing library is never
+ * mistaken for a corrupted file (400). The library's message is dropped:
+ * it can contain server paths.
+ */
+function loadSharp(): Sharp {
+  if (!loadedSharp) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      loadedSharp = require('sharp') as Sharp;
+    } catch {
+      throw new ServiceUnavailableException(
+        apiError(
+          ErrorCode.SERVICE_UNAVAILABLE,
+          'Photo processing is temporarily unavailable',
+        ),
+      );
+    }
+  }
+  return loadedSharp;
+}
+
 /**
  * Header only, no full decode yet. `limitInputPixels` refuses a
  * "decompression bomb" (a tiny file that declares a huge image) before any
  * pixels are allocated. `pages` still counts every frame of a WebP.
  */
-async function readMetadata(data: Buffer): Promise<sharp.Metadata> {
+async function readMetadata(data: Buffer): Promise<Metadata> {
+  const sharp = loadSharp();
   try {
     return await sharp(data, decoderOptions()).metadata();
   } catch {
@@ -134,6 +170,7 @@ async function readMetadata(data: Buffer): Promise<sharp.Metadata> {
  * to keep them (`keepMetadata()`), and converts to sRGB.
  */
 async function encodeWebp(data: Buffer): Promise<Buffer> {
+  const sharp = loadSharp();
   try {
     return await sharp(data, decoderOptions())
       .autoOrient()
@@ -149,7 +186,7 @@ async function encodeWebp(data: Buffer): Promise<Buffer> {
   }
 }
 
-function decoderOptions(): sharp.SharpOptions {
+function decoderOptions(): SharpOptions {
   return {
     // A truncated JPEG or a bad PNG checksum is an error, not a grey image.
     failOn: 'warning',

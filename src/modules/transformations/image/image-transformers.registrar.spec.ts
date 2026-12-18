@@ -22,10 +22,17 @@ describe('ImageTransformersRegistrar', () => {
       { type, source: 'svg', target: 'png' },
       { type, source: 'svg', target: 'jpeg' },
     ]);
-    expect(registry.get('png', 'jpeg')).toBe(pngToJpeg);
-    expect(registry.get('jpeg', 'png')).toBe(jpegToPng);
-    expect(registry.get('svg', 'png')).toBe(svgToPng);
-    expect(registry.get('svg', 'jpeg')).toBe(svgToJpeg);
+    // Descriptors only: the app process never loads the `sharp` files.
+    // Each `modulePath` is the file that exports the direction, which the
+    // worker process loads (its `__filename`).
+    for (const transformer of [pngToJpeg, jpegToPng, svgToPng, svgToJpeg]) {
+      expect(registry.get(transformer.source, transformer.target)).toEqual({
+        type: transformer.type,
+        source: transformer.source,
+        target: transformer.target,
+        modulePath: transformer.modulePath,
+      });
+    }
 
     await moduleRef.close();
   });

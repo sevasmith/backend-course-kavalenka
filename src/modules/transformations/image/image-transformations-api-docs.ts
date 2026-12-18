@@ -22,7 +22,7 @@ import {
 } from './image-limits';
 import type { ImageTargetFormat } from './image-options';
 import { IMAGE_OUTPUT } from './image-output';
-import { IMAGE_TRANSFORMERS } from './image-transformers.registrar';
+import { IMAGE_DIRECTIONS } from './image-transformers.registrar';
 
 const MIB = 1024 * 1024;
 
@@ -38,7 +38,7 @@ const TARGET_FORMATS = Object.keys(IMAGE_OUTPUT) as ImageTargetFormat[];
  * The direction list in registration order (§1.3.4: `png`, `jpeg`, `svg`),
  * the same grouping `TransformerRegistry.formats` does at runtime.
  */
-const FORMATS: TransformationFormats[] = IMAGE_TRANSFORMERS.reduce<
+const FORMATS: TransformationFormats[] = IMAGE_DIRECTIONS.reduce<
   TransformationFormats[]
 >((list, { source, target }) => {
   const entry = list.find((item) => item.source === source);
@@ -53,7 +53,7 @@ const FORMATS: TransformationFormats[] = IMAGE_TRANSFORMERS.reduce<
 const SOURCE_FORMATS = FORMATS.map(({ source }) => source);
 
 /** "PNG → JPEG, JPEG → PNG, …" in the §1.3.4 order, for the 415 text. */
-const DIRECTIONS = IMAGE_TRANSFORMERS.map(
+const DIRECTIONS = IMAGE_DIRECTIONS.map(
   ({ source, target }) => `${source.toUpperCase()} → ${target.toUpperCase()}`,
 ).join(', ');
 

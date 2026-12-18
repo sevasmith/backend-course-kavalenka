@@ -79,6 +79,38 @@ export interface TransformLimits {
 }
 
 /**
+ * What the app process needs to know about a direction: everything but the
+ * code that converts. The registry stores these, and the common service
+ * sends `modulePath` to the worker process, which loads the code there.
+ *
+ * A `Transformer` is a descriptor too, so a module whose libraries are
+ * cheap and safe to load (the text formats, 2.1) registers its
+ * transformers as they are. The image module (2.2) registers plain
+ * descriptors instead, so the app never loads `sharp` itself: a library
+ * that can't load then fails one request with 503 in the worker, not the
+ * whole app at startup (2.2 §1.4).
+ */
+export interface TransformerDescriptor {
+  /** Text formats (2.1) or images (2.2); saved as `transformations.type`. */
+  readonly type: TransformationType;
+  /** Source format, lower case, e.g. `csv`. The registry key with `target`. */
+  readonly source: string;
+  /** Target format, lower case, e.g. `json`. */
+  readonly target: string;
+  /**
+   * The absolute path of the file that exports this direction's
+   * `Transformer`; in that file, `__filename`. The transformer runs in a
+   * worker process (task 8), and an object with methods can't be sent to
+   * it, so the process loads this file and picks the export with the same
+   * `source` and `target`.
+   *
+   * So the file must export the transformer as a plain object, built
+   * without Nest DI, and must not import anything with side effects.
+   */
+  readonly modulePath: string;
+}
+
+/**
  * One direction's transformer.
  *
  * `TParams` are the operation's parameters (e.g. JPEG quality in 2.2),
@@ -89,24 +121,9 @@ export interface TransformLimits {
  * as unexpected: the service records a neutral code and never shows its
  * message to the client.
  */
-export interface Transformer<TParams = Record<string, never>> {
-  /** Text formats (2.1) or images (2.2); saved as `transformations.type`. */
-  readonly type: TransformationType;
-  /** Source format, lower case, e.g. `csv`. The registry key with `target`. */
-  readonly source: string;
-  /** Target format, lower case, e.g. `json`. */
-  readonly target: string;
-  /**
-   * The absolute path of the file that exports this transformer: set it to
-   * `__filename`. The transformer runs in a worker process (task 8), and an
-   * object with methods can't be sent to it, so the process loads this file
-   * and picks the export with the same `source` and `target`.
-   *
-   * So the file must export the transformer as a plain object, built
-   * without Nest DI, and must not import anything with side effects.
-   */
-  readonly modulePath: string;
-
+export interface Transformer<
+  TParams = Record<string, never>,
+> extends TransformerDescriptor {
   /**
    * Reads the whole `input`, writes the result to `output`, ends `output`
    * and resolves once it is finished. The caller opened both streams and

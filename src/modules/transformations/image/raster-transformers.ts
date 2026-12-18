@@ -16,7 +16,9 @@ import { convertImage, toJpeg, toPng, type EncodedImage } from './image-output';
  * Plain objects, built without Nest DI: the worker process `require`s
  * `modulePath` (this file) and picks the export whose `source` and `target`
  * match the job. So this file must stay free of side effects and of `@/`
- * alias imports.
+ * alias imports. Only the worker process loads this file (it loads
+ * `sharp`); the app registers the descriptors in
+ * `image-transformers.registrar.ts` and must never import it.
  */
 
 type RasterFormat = 'png' | 'jpeg';
