@@ -2,7 +2,7 @@ import type { Readable, Writable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { finished } from 'node:stream/promises';
 
-import type { Sharp } from 'sharp';
+import type { OutputInfo, Sharp } from 'sharp';
 
 import { ResultTooLargeError } from '../limited-file-write-stream';
 import {
@@ -57,8 +57,18 @@ export function toPng(image: Sharp): Sharp {
 }
 
 /**
+ * The encoded result and what sharp says about it: what
+ * `toBuffer({ resolveWithObject: true })` returns.
+ */
+export interface EncodedImage {
+  data: Buffer;
+  info: OutputInfo;
+}
+
+/**
  * Runs one conversion: reads `input`, calls `convert` for the encoded
- * bytes and writes them to `output`.
+ * bytes and writes them to `output`. A success reports the final width and
+ * height as sharp encoded them, for the audit log (2.2 §1.5).
  *
  * Outcomes:
  * - `ImageFormatError` from `convert` → `error` with its safe code, and
@@ -72,11 +82,11 @@ export async function convertImage(
   input: Readable,
   output: Writable,
   target: ImageTargetFormat,
-  convert: (data: Buffer) => Promise<Buffer>,
+  convert: (data: Buffer) => Promise<EncodedImage>,
 ): Promise<TransformerResult> {
   const data = await buffer(input);
 
-  let result: Buffer;
+  let result: EncodedImage;
   try {
     result = await convert(data);
   } catch (error) {
@@ -87,7 +97,7 @@ export async function convertImage(
   }
 
   try {
-    output.end(result);
+    output.end(result.data);
     // Resolves once the bytes are flushed, so `success` means a complete
     // file.
     await finished(output);
@@ -100,5 +110,11 @@ export async function convertImage(
     }
     throw error;
   }
-  return { outcome: 'success', ...IMAGE_OUTPUT[target], size: result.length };
+  return {
+    outcome: 'success',
+    ...IMAGE_OUTPUT[target],
+    size: result.data.length,
+    width: result.info.width,
+    height: result.info.height,
+  };
 }

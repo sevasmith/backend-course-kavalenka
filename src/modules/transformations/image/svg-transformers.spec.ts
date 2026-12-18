@@ -89,6 +89,8 @@ describe('SVG transformers', () => {
       contentType: 'image/png',
       extension: 'png',
       size: data.length,
+      width: 20,
+      height: 20,
     });
     expect((await sharp(data).metadata()).format).toBe('png');
     expect(await sizeOf(data)).toEqual([20, 20]);
@@ -109,6 +111,8 @@ describe('SVG transformers', () => {
       outcome: 'success',
       contentType: 'image/jpeg',
       extension: 'jpeg',
+      width: 32,
+      height: 32,
     });
     expect((await sharp(white.data).metadata()).format).toBe('jpeg');
     await expectColor(white.data, [3, 3], RED);
@@ -131,8 +135,12 @@ describe('SVG transformers', () => {
       ],
       ['none at all', '', {}, [1024, 1024]],
     ])('%s', async (_, attributes, params, expected) => {
-      const { data } = await run(svgToPng, svg(attributes), params);
+      const { result, data } = await run(svgToPng, svg(attributes), params);
       expect(await sizeOf(data)).toEqual(expected);
+      expect(result).toMatchObject({
+        width: expected[0],
+        height: expected[1],
+      });
     });
 
     it('makes the shapes grow with the picture, with sharp edges', async () => {

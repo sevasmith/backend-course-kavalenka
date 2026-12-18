@@ -19,6 +19,10 @@ import {
   TransformerRegistry,
 } from '../transformer.registry';
 import { ImageTransformationOperation } from './image-transformation.operation';
+import {
+  ApiConvertImageDocs,
+  ApiImageFormatsDocs,
+} from './image-transformations-api-docs';
 
 /**
  * Image transformation endpoints (2.2 §1.3).
@@ -52,6 +56,7 @@ export class ImageTransformationsController {
    */
   @Get('formats')
   @RequirePermission('transformations', 'convert')
+  @ApiImageFormatsDocs()
   formats(): TransformationFormats[] {
     return this.registry.formats(TransformationType.IMAGE);
   }
@@ -64,6 +69,7 @@ export class ImageTransformationsController {
   @Post()
   @HttpCode(HttpStatus.OK)
   @RequirePermission('transformations', 'convert')
+  @ApiConvertImageDocs()
   async convert(
     @ActorUserId() userId: string,
     @Req() request: FastifyRequest,

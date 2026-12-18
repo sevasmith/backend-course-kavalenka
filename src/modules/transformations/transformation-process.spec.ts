@@ -69,6 +69,16 @@ describe('runJob', () => {
     });
   });
 
+  it('answers unavailable when the module can not be loaded', async () => {
+    const reply = await runJob({
+      ...job(fakes.upperCase),
+      modulePath:
+        require.resolve('../../../test/fixtures/fake-unloadable-transformer'),
+    });
+
+    expect(reply).toEqual({ kind: 'unavailable' });
+  });
+
   it('answers crashed when the module lacks the direction', async () => {
     await expect(
       runJob({ ...job(fakes.upperCase), target: 'unknown' }),

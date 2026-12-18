@@ -31,7 +31,7 @@ export const svgToPng: Transformer<SvgSizeParams> = {
   ): Promise<TransformerResult> {
     return convertImage(input, output, 'png', async (data) => {
       const picture = await openSvg(data, params);
-      return decode(() => toPng(picture).toBuffer());
+      return decode(() => toPng(picture).toBuffer({ resolveWithObject: true }));
     });
   },
 };
@@ -49,7 +49,9 @@ export const svgToJpeg: Transformer<JpegParams & SvgSizeParams> = {
   ): Promise<TransformerResult> {
     return convertImage(input, output, 'jpeg', async (data) => {
       const picture = await openSvg(data, params);
-      return decode(() => toJpeg(picture, params).toBuffer());
+      return decode(() =>
+        toJpeg(picture, params).toBuffer({ resolveWithObject: true }),
+      );
     });
   },
 };

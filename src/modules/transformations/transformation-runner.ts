@@ -92,7 +92,8 @@ export class TransformationRunner implements OnModuleDestroy {
    *   limit is over;
    * - `TransformerCrashedError` when the transformer threw or its process
    *   died;
-   * - `ServiceUnavailableException` (503) when the app is shutting down.
+   * - `ServiceUnavailableException` (503 `service_unavailable`) when the
+   *   transformer's library can't be loaded, or the app is shutting down.
    */
   run(job: TransformationJob): Promise<TransformerResult> {
     return new Promise<TransformerResult>((resolve, reject) => {
@@ -128,6 +129,8 @@ export class TransformationRunner implements OnModuleDestroy {
             reject(TransformationErrors.timeout());
           } else if (reply?.kind === 'done') {
             resolve(reply.result);
+          } else if (reply?.kind === 'unavailable') {
+            reject(TransformationErrors.unavailable());
           } else {
             reject(new TransformerCrashedError());
           }

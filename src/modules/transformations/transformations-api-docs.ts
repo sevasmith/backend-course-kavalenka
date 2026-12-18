@@ -3,6 +3,8 @@ import {
   ApiBody,
   ApiConsumes,
   ApiCookieAuth,
+  ApiOkResponse,
+  ApiResponse,
   type SchemaObject,
 } from '@nestjs/swagger';
 
@@ -13,9 +15,11 @@ import {
   ApiRateLimitResponse,
   AUTHORIZATION_UNAVAILABLE_DESCRIPTION,
   CSRF_REJECTED_DESCRIPTION,
+  ApiProtected,
   INVALID_SESSION_DESCRIPTION,
 } from '@/core/http/openapi';
 import { TRANSFORMATION_FILE_FIELD } from './transformation-upload';
+import type { TransformationFormats } from './transformer.registry';
 
 /** 403 from `RbacGuard` on every transformation route (2.1, 2.2). */
 const CONVERT_PERMISSION_DENIED_DESCRIPTION =
@@ -25,6 +29,18 @@ const CONVERT_PERMISSION_DENIED_DESCRIPTION =
 /** Whole MiB when the limit is a whole number of MiB, otherwise bytes. */
 const formatLimit = (bytes: number) =>
   bytes % (1024 * 1024) === 0 ? `${bytes / 1024 / 1024} MiB` : `${bytes} bytes`;
+
+/**
+ * The optional `save` text field of every transformation route (2.0; the
+ * saving itself is 2.4). A text field, so `"true"` / `"false"`, not a
+ * JSON boolean.
+ */
+export const TRANSFORMATION_SAVE_FIELD: SchemaObject = {
+  type: 'string',
+  enum: ['true', 'false'],
+  default: 'false',
+  description: 'Optional; whether to save the result (2.4).',
+};
 
 export interface ApiTransformationFileBodyOptions {
   /** What the file must be, e.g. "A CSV, JSON or XML file". */
@@ -71,7 +87,15 @@ export interface ApiTransformationErrorsOptions {
   badRequest?: string;
   /** The formats and directions the operation supports, for the 415 text. */
   supported?: string;
+  /** One more thing whose failure is a 503, e.g. "the image library". */
+  unavailable?: string;
 }
+
+/** "a, b or c". */
+const listOf = (items: readonly string[]) =>
+  items.length < 2
+    ? items.join('')
+    : `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
 
 /**
  * Every error a transformation route answers with (theory 2.0 §1.4, the
@@ -89,6 +113,7 @@ export const ApiTransformationErrors = ({
   maxFileBytes,
   badRequest,
   supported,
+  unavailable,
 }: ApiTransformationErrorsOptions) =>
   applyDecorators(
     ApiCookieAuth(ACCESS_TOKEN_COOKIE),
@@ -121,8 +146,13 @@ export const ApiTransformationErrors = ({
     ApiRateLimitResponse(),
     ApiErrorResponse(
       503,
-      '`service_unavailable`: the history database or the temporary area ' +
-        'is unavailable; no result is returned. Or ' +
+      '`service_unavailable`: ' +
+        listOf([
+          'the history database',
+          'the temporary area',
+          ...(unavailable ? [unavailable] : []),
+        ]) +
+        ' is unavailable; no result is returned. Or ' +
         AUTHORIZATION_UNAVAILABLE_DESCRIPTION,
     ),
     ApiErrorResponse(
@@ -130,4 +160,94 @@ export const ApiTransformationErrors = ({
       '`gateway_timeout`: the transformation did not finish in time; no ' +
         'partial result is returned.',
     ),
+  );
+
+export interface ApiTransformedFileResponseOptions {
+  /** Every `Content-Type` the route can answer with. */
+  contentTypes: readonly string[];
+  /** One `converted.<ext>` name, for the header example. */
+  exampleFileName: string;
+}
+
+/**
+ * The **200** download of a transformation route, with the headers
+ * `transformedFileResponse` sets (2.0; 2.1 and 2.2 §1.3.1).
+ */
+export const ApiTransformedFileResponse = ({
+  contentTypes,
+  exampleFileName,
+}: ApiTransformedFileResponseOptions) =>
+  ApiResponse({
+    status: 200,
+    description: 'The converted file, as an attachment.',
+    content: Object.fromEntries(
+      contentTypes.map((contentType) => [
+        contentType,
+        { schema: { type: 'string', format: 'binary' } },
+      ]),
+    ),
+    headers: {
+      'Content-Disposition': {
+        description: 'A fixed name; the original file name is never used.',
+        schema: {
+          type: 'string',
+          example: `attachment; filename="${exampleFileName}"`,
+        },
+      },
+      'X-Content-Type-Options': {
+        description: 'Stops the browser guessing another type.',
+        schema: { type: 'string', enum: ['nosniff'] },
+      },
+      'Cache-Control': {
+        description: "The user's own data: no cache keeps a copy.",
+        schema: { type: 'string', enum: ['no-store'] },
+      },
+    },
+  });
+
+const FORMATS_PERMISSION_DENIED_DESCRIPTION =
+  '`permission_denied`: the user lacks `transformations@convert`.';
+
+export interface ApiTransformationFormatsResponseOptions {
+  /** What the list holds, e.g. "Four source formats with three targets each." */
+  description: string;
+  /** Every source format, for the `source` enum. */
+  sources: readonly string[];
+  /** Every target format, for the `target` enum. */
+  targets: readonly string[];
+  /** The exact answer, in the documented order. */
+  example: readonly TransformationFormats[];
+}
+
+/**
+ * The **200** of a `GET …/convert/formats` route (2.1 §1.3.3, 2.2 §1.3.4)
+ * and the errors of a protected read: no CSRF, since a `GET` changes
+ * nothing.
+ */
+export const ApiTransformationFormatsResponse = ({
+  description,
+  sources,
+  targets,
+  example,
+}: ApiTransformationFormatsResponseOptions) =>
+  applyDecorators(
+    ApiOkResponse({
+      description,
+      schema: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['source', 'target'],
+          properties: {
+            source: { type: 'string', enum: [...sources] },
+            target: {
+              type: 'array',
+              items: { type: 'string', enum: [...targets] },
+            },
+          },
+        },
+        example,
+      },
+    }),
+    ApiProtected({ permissionDenied: FORMATS_PERMISSION_DENIED_DESCRIPTION }),
   );

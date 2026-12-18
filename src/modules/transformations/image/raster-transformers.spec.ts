@@ -108,6 +108,8 @@ describe('raster transformers', () => {
         contentType: 'image/jpeg',
         extension: 'jpeg',
         size: data.length,
+        width: 30,
+        height: 20,
       });
       expect(await sharp(data).metadata()).toMatchObject({
         format: 'jpeg',
@@ -176,6 +178,8 @@ describe('raster transformers', () => {
         contentType: 'image/png',
         extension: 'png',
         size: data.length,
+        width: 30,
+        height: 20,
       });
       expect(await sharp(data).metadata()).toMatchObject({
         format: 'png',
@@ -199,10 +203,12 @@ describe('raster transformers', () => {
         .jpeg({ chromaSubsampling: '4:4:4' })
         .toBuffer();
 
-      const { data } = await run(jpegToPng, jpeg, {});
+      const { result, data } = await run(jpegToPng, jpeg, {});
 
       const metadata = await sharp(data).metadata();
       expect(metadata).toMatchObject({ width: 16, height: 32 });
+      // The reported size is the turned one, as written.
+      expect(result).toMatchObject({ width: 16, height: 32 });
       expect(metadata.orientation).toBeUndefined();
       // The left side is now the top.
       await expectColor(data, [8, 2], RED);
@@ -363,9 +369,12 @@ describe('raster transformers', () => {
         get: (key: string) => settings[key],
       } as unknown as ConfigService);
 
+      // The final size survives the trip from the process, for the log.
       await expect(runner.run(job(RESULT_LIMIT))).resolves.toMatchObject({
         outcome: 'success',
         extension: 'jpeg',
+        width: 8,
+        height: 8,
       });
       const output = await readFile(path.join(dir, 'output'));
       expect((await sharp(output).metadata()).format).toBe('jpeg');

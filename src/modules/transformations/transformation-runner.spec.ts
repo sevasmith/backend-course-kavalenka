@@ -160,6 +160,26 @@ describe('TransformationRunner', () => {
     );
   });
 
+  it('is 503 service_unavailable when the library can not be loaded', async () => {
+    const instance = runner();
+    const work = await job(fakes.upperCase);
+
+    const error = await instance
+      .run({
+        ...work,
+        modulePath:
+          require.resolve('../../../test/fixtures/fake-unloadable-transformer'),
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect((error as ServiceUnavailableException).getResponse()).toMatchObject({
+      code: 'service_unavailable',
+    });
+    expect(JSON.stringify(error)).not.toContain('secret');
+    expect(instance['usedSlots']).toBe(0);
+  });
+
   it('is a crash when native code takes the process down', async () => {
     const instance = runner();
 

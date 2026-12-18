@@ -42,7 +42,9 @@ export type TransformerErrorCode =
  *
  * - `success`: the full result was written to `output`. `contentType`,
  *   `extension` and `size` describe what was actually written; the service
- *   sends them to the client and saves `size` as `output_size`.
+ *   sends them to the client and saves `size` as `output_size`. An image
+ *   (2.2) also reports its final `width` and `height`, for the audit log
+ *   only (2.2 §1.5); a text direction (2.1) leaves them out.
  * - `error`: an expected failure with a safe code. Whatever was written to
  *   `output` is a partial result and is never returned (§1.4).
  */
@@ -55,6 +57,10 @@ export type TransformerResult =
       extension: string;
       /** Bytes written to `output`. */
       size: number;
+      /** The result's width in pixels; images only. */
+      width?: number;
+      /** The result's height in pixels; images only. */
+      height?: number;
     }
   | { outcome: 'error'; code: TransformerErrorCode };
 

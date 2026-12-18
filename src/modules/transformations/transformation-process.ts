@@ -38,19 +38,31 @@ export interface TransformationJob {
  *
  * - `done`: the transformer finished with a result (success or a safe
  *   error code).
+ * - `unavailable`: the transformer's file could not be loaded, so its
+ *   library (e.g. `sharp`'s native binary) is missing or broken on this
+ *   server. No file was read: the service, not the request, is at fault
+ *   (→ 503, 2.2 §1.4).
  * - `crashed`: the transformer threw or broke its contract. Only that fact
  *   leaves the process: the library's message and stack stay here, so they
  *   can never reach a log or the client (2.0 §1.5).
  */
 export type ProcessReply =
   | { kind: 'done'; result: TransformerResult }
+  | { kind: 'unavailable' }
   | { kind: 'crashed' };
 
 /** Runs one job; never throws. Exported for unit tests. */
 export async function runJob(job: TransformationJob): Promise<ProcessReply> {
+  let exports: Record<string, unknown>;
+  try {
+    exports = loadModule(job.modulePath);
+  } catch {
+    return { kind: 'unavailable' };
+  }
+
   const output = new LimitedFileWriteStream(job.outputPath, job.maxOutputBytes);
   try {
-    const transformer = loadTransformer(job);
+    const transformer = findTransformer(exports, job);
     const input = createReadStream(job.inputPath);
     const result = await transformer.transform(input, job.params, output, {
       maxOutputBytes: job.maxOutputBytes,
@@ -82,12 +94,27 @@ function tooLarge(): ProcessReply {
 }
 
 /**
- * Loads `modulePath` and returns its export for the job's direction. The
- * path comes from the registry (our own code), never from the client.
+ * Loads the transformer's file and, with it, its libraries. The path comes
+ * from the registry (our own code), never from the client.
+ *
+ * A throw here happens before any file is read: a library that can't load
+ * (e.g. `sharp` without its native binary for this system) throws on
+ * `require`. That is told apart from a transformer that fails on a file:
+ * the first is the server's state (503), the second a crash (500).
  */
-function loadTransformer(job: TransformationJob): Transformer<unknown> {
+function loadModule(modulePath: string): Record<string, unknown> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const exports = require(job.modulePath) as Record<string, unknown>;
+  return require(modulePath) as Record<string, unknown>;
+}
+
+/**
+ * The export for the job's direction. A loaded file without it is our bug
+ * (the registry and the file disagree), so it stays a crash.
+ */
+function findTransformer(
+  exports: Record<string, unknown>,
+  job: TransformationJob,
+): Transformer<unknown> {
   const transformer = Object.values(exports).find(
     (value): value is Transformer<unknown> =>
       typeof value === 'object' &&

@@ -8,7 +8,7 @@ import { DECODER_OPTIONS, decode } from './image-decoder';
 import { ImageFormatError } from './image-format-error';
 import { IMAGE_MAX_SIDE } from './image-limits';
 import type { JpegParams } from './image-options';
-import { convertImage, toJpeg, toPng } from './image-output';
+import { convertImage, toJpeg, toPng, type EncodedImage } from './image-output';
 
 /**
  * PNG → JPEG and JPEG → PNG (2.2, plan task 5).
@@ -66,7 +66,7 @@ async function reencode(
   data: Buffer,
   source: RasterFormat,
   encode: (image: Sharp) => Sharp,
-): Promise<Buffer> {
+): Promise<EncodedImage> {
   checkHeader(
     await decode(() => sharp(data, DECODER_OPTIONS).metadata()),
     source,
@@ -75,7 +75,7 @@ async function reencode(
   const image = encode(sharp(data, DECODER_OPTIONS).autoOrient());
   // Broken data after a good header is found only here, when the pixels
   // are read.
-  return decode(() => image.toBuffer());
+  return decode(() => image.toBuffer({ resolveWithObject: true }));
 }
 
 /**
