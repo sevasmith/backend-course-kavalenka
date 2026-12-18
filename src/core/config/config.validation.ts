@@ -453,6 +453,17 @@ export const configValidationSchema = Joi.object<Config>({
     .positive()
     .optional()
     .default(120),
+  // 2.3: both transformation history routes, per actor, one shared counter.
+  THROTTLE_TRANSFORMATION_HISTORY_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60000),
+  THROTTLE_TRANSFORMATION_HISTORY_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60),
 
   /**
    * Registration options

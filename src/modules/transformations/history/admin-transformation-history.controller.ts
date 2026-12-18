@@ -12,6 +12,7 @@ import { RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import { UsersService } from '@/modules/users/users.service';
 import type { TransformationHistoryPage } from './transformation-history-item';
+import { TransformationHistoryThrottle } from './transformation-history-throttle.guard';
 import { TransformationHistoryParamsPipe } from './transformation-history-params';
 import type { TransformationHistoryParams } from './transformation-history-params';
 import { TransformationHistoryService } from './transformation-history.service';
@@ -25,6 +26,8 @@ import { TransformationHistoryService } from './transformation-history.service';
  * 2. `AccessCheckGuard`: access cookie and an `active` actor, or 401.
  * 3. `RbacGuard`: `transformations@history_any`, or 403
  *    `permission_denied`.
+ * 3a. `TransformationHistoryThrottleGuard`: 60 per actor a minute, shared
+ *    with the Self route (429).
  * 4. `TransformationHistoryParamsPipe`: the same query rules as Self (400).
  * 5. Only now the target lookup: 404 when there is no such user.
  * 6. The same service, cursor and page as Self, with the target as owner.
@@ -50,6 +53,7 @@ export class AdminTransformationHistoryController {
   /** `{ items, nextCursor }` of the target user, newest first. */
   @Get(':userId/transformations/history')
   @RequirePermission('transformations', 'history_any')
+  @TransformationHistoryThrottle()
   async userHistory(
     @Param('userId') userId: string,
     @Query(TransformationHistoryParamsPipe)

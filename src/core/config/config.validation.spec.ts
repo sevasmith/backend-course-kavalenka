@@ -699,6 +699,29 @@ describe('configValidationSchema', () => {
     });
   });
 
+  describe('transformation history throttling', () => {
+    it('defaults to the theory limit', () => {
+      const value = parse(validEnv);
+
+      expect(value.THROTTLE_TRANSFORMATION_HISTORY_TTL).toBe(60000);
+      expect(value.THROTTLE_TRANSFORMATION_HISTORY_LIMIT).toBe(60);
+    });
+
+    it.each([
+      'THROTTLE_TRANSFORMATION_HISTORY_TTL',
+      'THROTTLE_TRANSFORMATION_HISTORY_LIMIT',
+    ])('%s rejects zero and fractions', (key) => {
+      for (const value of ['0', '-1', '1.5']) {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          [key]: value,
+        });
+
+        expect(error?.message).toContain(key);
+      }
+    });
+  });
+
   describe('users write and email-change throttling', () => {
     it('defaults to the theory limits', () => {
       const value = parse(validEnv);

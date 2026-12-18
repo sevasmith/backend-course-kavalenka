@@ -58,6 +58,10 @@ export interface Config {
   THROTTLE_USERS_LIST_ACTOR_LIMIT?: number;
   /** List requests per IP per window (theory 1.7: 120 per minute). */
   THROTTLE_USERS_LIST_IP_LIMIT?: number;
+  /** Window of the per-actor transformation history limit, ms. */
+  THROTTLE_TRANSFORMATION_HISTORY_TTL?: number;
+  /** History requests per actor per window, Self and Admin together (theory 2.3: 60 per minute). */
+  THROTTLE_TRANSFORMATION_HISTORY_LIMIT?: number;
 
   /**
    * Registration options

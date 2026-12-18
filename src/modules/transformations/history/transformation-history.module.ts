@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { UsersModule } from '@/modules/users/users.module';
 import { Transformation } from '../transformation.entity';
 import { TransformationsModule } from '../transformations.module';
@@ -20,6 +21,8 @@ import { TransformationHistoryService } from './transformation-history.service';
  *   this module signs with are ready.
  * - `UsersModule` gives `UsersService`: the admin route looks up its
  *   target user (404).
+ * - `ThrottlerModule` gives the shared counter storage for the history
+ *   rate limit.
  */
 @Module({
   imports: [
@@ -27,6 +30,7 @@ import { TransformationHistoryService } from './transformation-history.service';
     TransformationsModule,
     TransformationsReadinessModule,
     UsersModule,
+    ThrottlerModule,
   ],
   controllers: [
     TransformationHistoryController,
