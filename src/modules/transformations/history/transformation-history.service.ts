@@ -13,8 +13,13 @@ import { Transformation } from '../transformation.entity';
 import { TransformationHistoryCursorCodec } from './transformation-history-cursor';
 import type {
   TransformationHistoryCursor,
+  TransformationHistoryCursorPosition,
   TransformationHistoryTraversal,
 } from './transformation-history-cursor';
+import {
+  toTransformationHistoryItem,
+  TransformationHistoryPage,
+} from './transformation-history-item';
 import type { TransformationHistoryParams } from './transformation-history-params';
 import type { TransformationHistoryQuery } from './transformation-history-query';
 import {
@@ -51,12 +56,19 @@ export class TransformationHistoryUnavailableError extends ServiceUnavailableExc
 
 /**
  * The rows of one page, at most `limit + 1`, and the traversal they belong
- * to. Task 5 turns them into `{ items, nextCursor }`.
+ * to. `readPage` turns them into `{ items, nextCursor }`.
  */
 export interface TransformationHistoryRows {
   query: TransformationHistoryQuery;
   traversal: TransformationHistoryTraversal;
   rows: TransformationHistoryRow[];
+}
+
+/** Where a page ended, as the cursor stores it: the last row's exact key. */
+function positionOf(
+  row: TransformationHistoryRow,
+): TransformationHistoryCursorPosition {
+  return { lastCreatedAt: row.createdAtExact, lastId: row.id };
 }
 
 /**
@@ -74,6 +86,35 @@ export class TransformationHistoryService {
     private readonly transformationsRepository: Repository<Transformation>,
     private readonly cursorCodec: TransformationHistoryCursorCodec,
   ) {}
+
+  /**
+   * One page (plan 2.3, task 5): at most `limit` safe items and the cursor
+   * of the next page, `null` at the end.
+   *
+   * The extra row (`limit + 1`) is never returned: it only proves there is
+   * a next page. The cursor points at the last *returned* row, with its
+   * exact `created_at`, and keeps the traversal of the first page, so the
+   * snapshot stays fixed and the 15-minute TTL is never extended.
+   */
+  async readPage(
+    ownerId: string,
+    params: TransformationHistoryParams,
+  ): Promise<TransformationHistoryPage> {
+    const { query, traversal, rows } = await this.readRows(ownerId, params);
+
+    const hasNext = rows.length > query.limit;
+    const pageRows = hasNext ? rows.slice(0, query.limit) : rows;
+    const items = pageRows.map(toTransformationHistoryItem);
+    const nextCursor = hasNext
+      ? this.cursorCodec.encode(
+          query,
+          traversal,
+          positionOf(pageRows[pageRows.length - 1]),
+        )
+      : null;
+
+    return { items, nextCursor };
+  }
 
   /**
    * 1. A cursor is checked first, without the database: a bad one is a 400

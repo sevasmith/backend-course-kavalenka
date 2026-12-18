@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { QueryFailedError, Repository } from 'typeorm';
 
+import { ConfigService } from '@/core/config/config.service';
+import { Config } from '@/core/config/config.types';
 import { Transformation } from '../transformation.entity';
 import {
   TransformationStatus,
@@ -11,6 +13,7 @@ import {
   TransformationHistoryCursorCodec,
   TransformationHistoryCursorUnavailableError,
 } from './transformation-history-cursor';
+import { TransformationHistoryCursorKeys } from './transformation-history-cursor-keys';
 import {
   normalizeTransformationHistoryQuery,
   TransformationHistoryQueryInput,
@@ -194,5 +197,136 @@ describe('TransformationHistoryService', () => {
     expect(logError).toHaveBeenCalledWith(
       'Transformation history read failed, reason=database: Error',
     );
+  });
+});
+
+describe('TransformationHistoryService.readPage', () => {
+  const config = {
+    get: (key: keyof Config) =>
+      (
+        ({
+          TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID: 'h1',
+          TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: new Map([
+            ['h1', 'h'.repeat(32)],
+          ]),
+        }) as Partial<Config>
+      )[key],
+  } as unknown as ConfigService;
+  const codec = new TransformationHistoryCursorCodec(
+    new TransformationHistoryCursorKeys(config),
+  );
+  let rows: (typeof ROW)[];
+  let service: TransformationHistoryService;
+
+  /**
+   * `count` rows in page order, all in the same millisecond: they differ
+   * only in the microseconds of `createdAtExact` and in the id.
+   */
+  const makeRows = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      ...ROW,
+      id: `6f1c2a4e-1111-4222-8333-${String(i + 1).padStart(12, '0')}`,
+      createdAtExact: `2026-12-01T09:00:00.00000${9 - i}Z`,
+    }));
+
+  const params = (
+    input: TransformationHistoryQueryInput = {},
+    cursor: string | null = null,
+  ) => ({ cursor, query: normalizeTransformationHistoryQuery(input) });
+
+  beforeEach(() => {
+    rows = [];
+    const query = jest.fn((sql: string): Promise<unknown[]> => {
+      if (sql.startsWith('SET LOCAL')) return Promise.resolve([]);
+      if (sql === HISTORY_SNAPSHOT_SQL)
+        return Promise.resolve([{ snapshotAt: SNAPSHOT }]);
+      return Promise.resolve(rows);
+    });
+    service = new TransformationHistoryService(
+      { query } as unknown as Repository<Transformation>,
+      codec,
+    );
+  });
+
+  it('returns an empty page with no cursor', async () => {
+    await expect(service.readPage(OWNER, params())).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+  });
+
+  it('returns exactly limit rows with no cursor when there is no extra row', async () => {
+    rows = makeRows(3);
+
+    const page = await service.readPage(OWNER, params({ limit: 3 }));
+
+    expect(page.items.map((item) => item.id)).toEqual(rows.map((r) => r.id));
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('drops the extra row and points the cursor at the last returned one, to the microsecond', async () => {
+    rows = makeRows(4);
+
+    const page = await service.readPage(OWNER, params({ limit: 3 }));
+
+    expect(page.items).toHaveLength(3);
+    expect(page.items.map((item) => item.id)).not.toContain(rows[3].id);
+    expect(
+      codec.decode(
+        page.nextCursor!,
+        normalizeTransformationHistoryQuery({ limit: 3 }),
+      ),
+    ).toMatchObject({
+      snapshotAt: SNAPSHOT,
+      lastCreatedAt: rows[2].createdAtExact,
+      lastId: rows[2].id,
+    });
+  });
+
+  it('signs the cursor for the same limit and filters only', async () => {
+    rows = makeRows(2);
+    const input = { limit: 1, type: TransformationType.FILE } as const;
+
+    const page = await service.readPage(OWNER, params(input));
+
+    expect(() =>
+      codec.decode(
+        page.nextCursor!,
+        normalizeTransformationHistoryQuery({ ...input, limit: 2 }),
+      ),
+    ).toThrow(BadRequestException);
+  });
+
+  it('keeps the first page traversal (snapshot and TTL) on the next pages', async () => {
+    rows = makeRows(3).slice(0, 2);
+    const query = normalizeTransformationHistoryQuery({ limit: 1 });
+    const first = await service.readPage(OWNER, params({ limit: 1 }));
+    const firstCursor = codec.decode(first.nextCursor!, query);
+
+    rows = makeRows(3).slice(1);
+    const second = await service.readPage(
+      OWNER,
+      params({ limit: 1 }, first.nextCursor),
+    );
+    const secondCursor = codec.decode(second.nextCursor!, query);
+
+    expect(secondCursor.snapshotAt).toBe(firstCursor.snapshotAt);
+    expect(secondCursor.issuedAt).toBe(firstCursor.issuedAt);
+    expect(secondCursor.expiresAt).toBe(firstCursor.expiresAt);
+    expect(secondCursor.lastId).toBe(rows[0].id);
+  });
+
+  it('returns safe items: no userId and the fixed storage fields', async () => {
+    rows = makeRows(1);
+
+    const { items } = await service.readPage(OWNER, params());
+
+    expect(items[0]).not.toHaveProperty('userId');
+    expect(items[0]).not.toHaveProperty('createdAtExact');
+    expect(items[0]).toMatchObject({
+      storageStatus: 'not_requested',
+      hasStoredFile: false,
+      fileExpiresAt: null,
+    });
   });
 });
