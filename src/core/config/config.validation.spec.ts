@@ -28,6 +28,10 @@ describe('configValidationSchema', () => {
     DELETION_CHALLENGE_HMAC_KEY: 'd'.repeat(32),
     USER_LIST_CURSOR_ACTIVE_KEY_ID: 'k1',
     USER_LIST_CURSOR_HMAC_KEYS: JSON.stringify({ k1: 'c'.repeat(32) }),
+    TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID: 'h1',
+    TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: JSON.stringify({
+      h1: 'h'.repeat(32),
+    }),
     JWT_ISSUER: 'test-issuer',
     JWT_AUDIENCE: 'test-audience',
     SMTP_HOST: 'localhost',
@@ -354,6 +358,132 @@ describe('configValidationSchema', () => {
       });
 
       expect(error?.message).not.toContain(secret);
+    });
+  });
+
+  describe('transformation history', () => {
+    const ring = (keys: Record<string, string>) => JSON.stringify(keys);
+
+    it('defaults to 90 days, batches of 100 and a 24-hour interval', () => {
+      const config = parse(validEnv);
+
+      expect(config.TRANSFORMATION_HISTORY_RETENTION_DAYS).toBe(90);
+      expect(config.TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE).toBe(100);
+      expect(config.TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS).toBe(
+        24 * 60 * 60 * 1000,
+      );
+    });
+
+    it('accepts custom values', () => {
+      const config = parse({
+        ...validEnv,
+        TRANSFORMATION_HISTORY_RETENTION_DAYS: '30',
+        TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE: '1000',
+        TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS: '60000',
+      });
+
+      expect(config.TRANSFORMATION_HISTORY_RETENTION_DAYS).toBe(30);
+      expect(config.TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE).toBe(1000);
+      expect(config.TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS).toBe(60000);
+    });
+
+    it.each([
+      ['TRANSFORMATION_HISTORY_RETENTION_DAYS', '0'],
+      ['TRANSFORMATION_HISTORY_RETENTION_DAYS', '-1'],
+      ['TRANSFORMATION_HISTORY_RETENTION_DAYS', '1.5'],
+      ['TRANSFORMATION_HISTORY_RETENTION_DAYS', 'abc'],
+      ['TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE', '0'],
+      ['TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE', '1001'],
+      ['TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS', '0'],
+      // Above the Node.js timer limit, which would turn it into 1 ms.
+      ['TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS', '2147483648'],
+    ])('rejects %s=%p', (key, value) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        [key]: value,
+      });
+
+      expect(error?.message).toContain(key);
+    });
+
+    it.each([
+      'TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID',
+      'TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS',
+    ])('%s is required', (key) => {
+      const env: Record<string, string> = { ...validEnv };
+      delete env[key];
+
+      const { error } = configValidationSchema.validate(env);
+
+      expect(error?.message).toContain(key);
+    });
+
+    it('parses the cursor key ring into a Map', () => {
+      const config = parse({
+        ...validEnv,
+        TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: ring({
+          h1: 'h'.repeat(32),
+          h2: 'i'.repeat(32),
+        }),
+      });
+
+      expect(config.TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS).toEqual(
+        new Map([
+          ['h1', 'h'.repeat(32)],
+          ['h2', 'i'.repeat(32)],
+        ]),
+      );
+    });
+
+    it('checks the key ring with the same rules as the user list', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: ring({ h1: 'h'.repeat(31) }),
+      });
+
+      expect(error?.message).toBe(
+        '"TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS" key h1 must be at least 32 bytes long',
+      );
+    });
+
+    it('rejects an active key id that is not in the ring', () => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID: 'h2',
+      });
+
+      expect(error?.message).toBe(
+        'TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID must be a key id in TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS',
+      );
+    });
+
+    it('rejects a history cursor key equal to a user-list cursor key', () => {
+      const shared = 's'.repeat(32);
+
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        USER_LIST_CURSOR_HMAC_KEYS: ring({ k1: shared }),
+        TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: ring({ h1: shared }),
+      });
+
+      expect(error?.message).toBe(
+        'USER_LIST_CURSOR_HMAC_KEYS key k1 and TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS key h1 must be different keys',
+      );
+      expect(error?.message).not.toContain(shared);
+    });
+
+    it('rejects a history cursor key equal to the JWT access secret', () => {
+      const shared = 's'.repeat(32);
+
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        JWT_ACCESS_SECRET: shared,
+        TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: ring({ h1: shared }),
+      });
+
+      expect(error?.message).toBe(
+        'JWT_ACCESS_SECRET and TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS key h1 must be different keys',
+      );
     });
   });
 

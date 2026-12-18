@@ -184,6 +184,23 @@ export interface Config {
   TRANSFORMATION_WORKER_POOL_SIZE: number;
 
   /**
+   * Transformation history options (2.3)
+   */
+  /** History rows older than this are deleted, days (theory 2.3: 90). */
+  TRANSFORMATION_HISTORY_RETENTION_DAYS: number;
+  /** Rows deleted per batch by the retention cleanup (100, at most 1000). */
+  TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE: number;
+  /** How often the retention cleanup runs, ms (task.md: every 24 hours). */
+  TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS: number;
+  /** The `kid` that signs new history cursors. Must be in the key ring. */
+  TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID: string;
+  /**
+   * The history cursor key ring: `kid` → HMAC-SHA256 secret (at least 32
+   * bytes each, none shared with any other key). JSON in the env, a `Map` here.
+   */
+  TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: ReadonlyMap<string, string>;
+
+  /**
    * Text format transformation options (2.1)
    */
   /** Largest CSV input, bytes (theory 2.1: 10 MiB by default → 413). */
