@@ -3,19 +3,19 @@ import os from 'node:os';
 import path from 'node:path';
 
 import * as fakes from '../../../test/fixtures/fake-transformers';
-import { runJob, type TransformationJob } from './transformation-thread';
+import { runJob, type TransformationJob } from './transformation-process';
 import type { Transformer } from './transformer.types';
 
 /**
- * `runJob` called in-process: the same code the thread runs, so Jest can
+ * `runJob` called in-process: the same code the process runs, so Jest can
  * measure its coverage. `transformation-runner.spec.ts` runs it in real
- * threads.
+ * processes.
  */
 describe('runJob', () => {
   let dir: string;
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(os.tmpdir(), 'transformation-thread-'));
+    dir = await mkdtemp(path.join(os.tmpdir(), 'transformation-process-'));
     await writeFile(path.join(dir, 'input'), 'hello');
   });
 
@@ -67,6 +67,16 @@ describe('runJob', () => {
     await expect(runJob(job(transformer))).resolves.toEqual({
       kind: 'crashed',
     });
+  });
+
+  it('answers unavailable when the module can not be loaded', async () => {
+    const reply = await runJob({
+      ...job(fakes.upperCase),
+      modulePath:
+        require.resolve('../../../test/fixtures/fake-unloadable-transformer'),
+    });
+
+    expect(reply).toEqual({ kind: 'unavailable' });
   });
 
   it('answers crashed when the module lacks the direction', async () => {

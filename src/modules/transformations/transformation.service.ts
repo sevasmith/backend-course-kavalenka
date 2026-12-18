@@ -100,6 +100,9 @@ type Outcome =
       contentType: string;
       extension: string;
       size: number;
+      /** Final pixels of an image, for the audit log only. */
+      width?: number;
+      height?: number;
       /** The result file, opened before the history write. */
       result: FileHandle;
     }
@@ -117,11 +120,12 @@ type Outcome =
  * 1. Read the upload into a fresh temporary workspace.
  * 2. Let the operation validate it and detect the source format.
  * 3. Pick the transformer of the pair (unknown → 415).
- * 4. Run it off the main thread with the time limit, measure the duration.
+ * 4. Run it in its own process with the time limit, measure the duration.
  * 5. Record `success` or `error` in `transformations`.
  * 6. Only then return the file; if the record failed → 503, no file.
  * 7. Delete the temporary data in every outcome.
- * 8. Write one audit line per attempt, whatever the outcome (§1.5).
+ * 8. Write one audit line per attempt, whatever the outcome (§1.5); an
+ *    image success also logs its final width and height (2.2 §1.5).
  */
 @Injectable()
 export class TransformationService {
@@ -250,6 +254,9 @@ export class TransformationService {
       if (outcome.status === TransformationStatus.ERROR) {
         throw outcome.error;
       }
+      // Logged, not stored: `transformations` has no columns for them.
+      attempt.width = outcome.width;
+      attempt.height = outcome.height;
 
       // Hook for 2.4: with `prepared.save`, copy `workspace.outputPath`
       // under a server-made key for the background storage write here,
@@ -312,11 +319,14 @@ export class TransformationService {
         contentType: result.contentType,
         extension: result.extension,
         size,
+        width: pixels(result.width),
+        height: pixels(result.height),
         result: handle,
       };
     } catch (error) {
       // 504 from the runner, 413 from `checkResult`, a crashed
-      // transformer (→ neutral 500), the app shutting down (503).
+      // transformer (→ neutral 500), a library that can't load or the app
+      // shutting down (503).
       return failed(error);
     }
   }
@@ -350,6 +360,17 @@ function failed(error: unknown): Outcome {
     errorCode: errorCodeOf(error),
     error,
   };
+}
+
+/**
+ * A side of the result as the transformer reported it, if it is a real
+ * one. The value came from another process as JSON, and only a number may
+ * reach the log line.
+ */
+function pixels(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) && (value as number) > 0
+    ? (value as number)
+    : undefined;
 }
 
 function errorName(error: unknown): string {

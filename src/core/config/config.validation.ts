@@ -16,6 +16,15 @@ export const DEFAULT_TEXT_INPUT_MAX_BYTES = 10 * MIB;
 /** Theory 2.1: a text transformation result does not exceed 50 MiB. */
 export const MAX_TEXT_RESULT_BYTES = 50 * MIB;
 
+/** Theory 2.2: the input limit of each image format defaults to 10 MiB. */
+export const DEFAULT_IMAGE_INPUT_MAX_BYTES = 10 * MIB;
+
+/**
+ * Our choice, the same as for text: theory 2.2 answers 413 for a result over
+ * the limit but gives no number (Note 5 of the 2.2 plan).
+ */
+export const DEFAULT_IMAGE_RESULT_MAX_BYTES = 50 * MIB;
+
 /** A size limit in bytes: a whole number above zero. */
 const byteLimit = (defaultBytes: number) =>
   Joi.number().integer().positive().optional().default(defaultBytes);
@@ -566,6 +575,19 @@ export const configValidationSchema = Joi.object<Config>({
   TRANSFORMATION_TEXT_YAML_MAX_BYTES: byteLimit(DEFAULT_TEXT_INPUT_MAX_BYTES),
   TRANSFORMATION_TEXT_RESULT_MAX_BYTES: byteLimit(MAX_TEXT_RESULT_BYTES).max(
     MAX_TEXT_RESULT_BYTES,
+  ),
+
+  /**
+   * Image transformation (2.2). One input limit per source format, so e.g.
+   * SVG (costlier to draw) can get a lower limit than PNG. The result limit
+   * has no upper bound here, unlike the text one: the docs set none, and
+   * the 16,777,216-pixel limit already keeps a result from growing freely.
+   */
+  TRANSFORMATION_IMAGE_PNG_MAX_BYTES: byteLimit(DEFAULT_IMAGE_INPUT_MAX_BYTES),
+  TRANSFORMATION_IMAGE_JPEG_MAX_BYTES: byteLimit(DEFAULT_IMAGE_INPUT_MAX_BYTES),
+  TRANSFORMATION_IMAGE_SVG_MAX_BYTES: byteLimit(DEFAULT_IMAGE_INPUT_MAX_BYTES),
+  TRANSFORMATION_IMAGE_RESULT_MAX_BYTES: byteLimit(
+    DEFAULT_IMAGE_RESULT_MAX_BYTES,
   ),
 
   /**

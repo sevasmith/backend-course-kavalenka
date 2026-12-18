@@ -24,7 +24,7 @@ import { TextFormatError } from './text-format-error';
  * The walk stops as soon as the bound passes the limit, so its cost is
  * bounded by the limit, not by the (possibly huge) expanded size.
  *
- * Imports stay side-effect free: this runs in a worker thread.
+ * Imports stay side-effect free: this runs in a worker process.
  */
 
 const RESULT_TOO_LARGE = 'The result is over the size limit';

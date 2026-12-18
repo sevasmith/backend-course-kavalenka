@@ -1,19 +1,16 @@
 import { applyDecorators } from '@nestjs/common';
-import {
-  ApiOkResponse,
-  ApiOperation,
-  ApiResponse,
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import {
   DEFAULT_TEXT_INPUT_MAX_BYTES,
   MAX_TEXT_RESULT_BYTES,
 } from '@/core/config/config.validation';
-import { ApiProtected } from '@/core/http/openapi';
 import {
   ApiTransformationErrors,
   ApiTransformationFileBody,
+  ApiTransformationFormatsResponse,
+  ApiTransformedFileResponse,
+  TRANSFORMATION_SAVE_FIELD,
 } from '../transformations-api-docs';
 import { TEXT_FORMATS } from './text-transformation.operation';
 import { TEXT_OUTPUT } from './text-transformers';
@@ -92,41 +89,15 @@ export const ApiConvertTextDocs = () =>
             'Must differ from the source format (same → 400). Missing → ' +
             '400, any other value → 415.',
         },
-        save: {
-          type: 'string',
-          enum: ['true', 'false'],
-          default: 'false',
-          description: 'Optional; whether to save the result (2.4).',
-        },
+        save: TRANSFORMATION_SAVE_FIELD,
       },
       requiredFields: ['targetFormat'],
     }),
-    ApiResponse({
-      status: 200,
-      description: 'The converted file, as an attachment.',
-      content: Object.fromEntries(
-        Object.values(TEXT_OUTPUT).map(({ contentType }) => [
-          contentType,
-          { schema: { type: 'string', format: 'binary' } },
-        ]),
+    ApiTransformedFileResponse({
+      contentTypes: Object.values(TEXT_OUTPUT).map(
+        ({ contentType }) => contentType,
       ),
-      headers: {
-        'Content-Disposition': {
-          description: 'A fixed name; the original file name is never used.',
-          schema: {
-            type: 'string',
-            example: 'attachment; filename="converted.json"',
-          },
-        },
-        'X-Content-Type-Options': {
-          description: 'Stops the browser guessing another type.',
-          schema: { type: 'string', enum: ['nosniff'] },
-        },
-        'Cache-Control': {
-          description: "The user's own data: no cache keeps a copy.",
-          schema: { type: 'string', enum: ['no-store'] },
-        },
-      },
+      exampleFileName: 'converted.json',
     }),
     ApiTransformationErrors({
       maxFileBytes: DEFAULT_TEXT_INPUT_MAX_BYTES,
@@ -139,9 +110,6 @@ export const ApiConvertTextDocs = () =>
     }),
   );
 
-const FORMATS_PERMISSION_DENIED_DESCRIPTION =
-  '`permission_denied`: the user lacks `transformations@convert`.';
-
 /** OpenAPI for `GET /api/convert/formats` (2.1 §1.3.3). */
 export const ApiTextFormatsDocs = () =>
   applyDecorators(
@@ -152,26 +120,13 @@ export const ApiTextFormatsDocs = () =>
         'Built from the registered transformers: each source format with ' +
         'the formats `POST /convert` can turn it into.',
     }),
-    ApiOkResponse({
+    ApiTransformationFormatsResponse({
       description: 'Four source formats with three targets each.',
-      schema: {
-        type: 'array',
-        items: {
-          type: 'object',
-          required: ['source', 'target'],
-          properties: {
-            source: { type: 'string', enum: [...TEXT_FORMATS] },
-            target: {
-              type: 'array',
-              items: { type: 'string', enum: [...TEXT_FORMATS] },
-            },
-          },
-        },
-        example: TEXT_FORMATS.map((source) => ({
-          source,
-          target: TEXT_FORMATS.filter((target) => target !== source),
-        })),
-      },
+      sources: TEXT_FORMATS,
+      targets: TEXT_FORMATS,
+      example: TEXT_FORMATS.map((source) => ({
+        source,
+        target: TEXT_FORMATS.filter((target) => target !== source),
+      })),
     }),
-    ApiProtected({ permissionDenied: FORMATS_PERMISSION_DENIED_DESCRIPTION }),
   );

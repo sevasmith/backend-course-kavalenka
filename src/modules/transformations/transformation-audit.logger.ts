@@ -27,6 +27,9 @@ export interface TransformationAttempt {
   inputSize?: number;
   /** Bytes of the result, only on success. */
   outputSize?: number;
+  /** The result's final width and height in pixels: images, on success. */
+  width?: number;
+  height?: number;
   result: TransformationStatus;
   /** The `code` the client got, only on error. */
   errorCode?: ErrorCode;
@@ -37,7 +40,8 @@ export interface TransformationAttempt {
  * The transformation audit log: one line per attempt, whatever its outcome,
  * e.g. `transformation.attempt transformationId=... userId=... type=file
  * sourceFormat=csv targetFormat=json inputSize=8 outputSize=19
- * result=success durationMs=12 requestId=...`.
+ * result=success durationMs=12 requestId=...`. An image success also has
+ * `width=... height=...` after `outputSize`.
  *
  * Successes are `log`, errors `warn`. Fields that are `undefined` are left
  * out, so a refusal before the library (e.g. 415 for an unknown pair) has
@@ -69,6 +73,8 @@ export function formatTransformationAttempt(
     targetFormat: attempt.targetFormat,
     inputSize: attempt.inputSize,
     outputSize: attempt.outputSize,
+    width: attempt.width,
+    height: attempt.height,
     result: attempt.result,
     errorCode: attempt.errorCode,
     durationMs: attempt.durationMs,

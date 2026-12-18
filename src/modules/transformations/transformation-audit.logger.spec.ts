@@ -31,6 +31,30 @@ describe('TransformationAuditLogger', () => {
     );
   });
 
+  it('writes the final size of an image after the output size', () => {
+    jest.spyOn(requestContext, 'currentRequestId').mockReturnValue(undefined);
+
+    expect(
+      formatTransformationAttempt({
+        transformationId: 't-1',
+        userId: 'u-1',
+        type: 'image',
+        sourceFormat: 'svg',
+        targetFormat: 'png',
+        inputSize: 120,
+        outputSize: 340,
+        width: 1024,
+        height: 768,
+        result: 'success',
+        durationMs: 40,
+      }),
+    ).toBe(
+      'transformation.attempt transformationId=t-1 userId=u-1 type=image ' +
+        'sourceFormat=svg targetFormat=png inputSize=120 outputSize=340 ' +
+        'width=1024 height=768 result=success durationMs=40',
+    );
+  });
+
   it('leaves out the fields that are unknown', () => {
     jest.spyOn(requestContext, 'currentRequestId').mockReturnValue(undefined);
 

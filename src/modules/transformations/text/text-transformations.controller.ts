@@ -6,13 +6,14 @@ import {
   Post,
   Req,
   Res,
-  StreamableFile,
+  type StreamableFile,
 } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { TransformationService } from '../transformation.service';
 import { TransformationType } from '../transformation.types';
+import { transformedFileResponse } from '../transformed-file-response';
 import {
   type TransformationFormats,
   TransformerRegistry,
@@ -65,10 +66,6 @@ export class TextTransformationsController {
    * Converts one CSV, JSON, XML or YAML file into another of the four
    * (§1.3.1). The common flow (2.0) reads the upload, runs the transformer,
    * records the attempt and only then returns the result.
-   *
-   * The headers are set only on success, through `StreamableFile`, not
-   * `@Header()`: Nest sets those before the handler runs, so a 400 or 413
-   * JSON error would go out as `text/csv`.
    */
   @Post()
   @HttpCode(HttpStatus.OK)
@@ -84,19 +81,6 @@ export class TextTransformationsController {
       userId,
       this.operation,
     );
-
-    reply
-      // The browser must not guess another type (e.g. HTML) from the bytes.
-      .header('X-Content-Type-Options', 'nosniff')
-      // The result is the user's own data: no cache may keep a copy.
-      .header('Cache-Control', 'no-store');
-
-    // The file name is fixed by the server, never the client's original
-    // name, so it can't carry a path or break the header.
-    return new StreamableFile(result.file, {
-      type: result.contentType,
-      disposition: `attachment; filename="converted.${result.extension}"`,
-      length: result.size,
-    });
+    return transformedFileResponse(reply, result);
   }
 }

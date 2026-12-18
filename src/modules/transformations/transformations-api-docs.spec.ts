@@ -32,6 +32,13 @@ class TransformationDocsTestController {
     supported: 'CSV → JSON, CSV → XML',
   })
   convert() {}
+
+  @Post('convert-images')
+  @ApiTransformationErrors({
+    maxFileBytes: 1000,
+    unavailable: 'the image library',
+  })
+  convertImages() {}
 }
 
 describe('Transformation OpenAPI decorators', () => {
@@ -108,5 +115,21 @@ describe('Transformation OpenAPI decorators', () => {
     expect(description('413')).toContain('10 MiB');
     expect(description('415')).toContain('CSV → JSON');
     expect(description('504')).toContain('gateway_timeout');
+  });
+
+  it('lists the shared 503 causes and adds the operation one', () => {
+    const images = document.paths['/docs-test/convert-images']?.post;
+    const imagesDescription = (images?.responses['503'] as ResponseObject)
+      .description;
+
+    expect(description('503')).toContain(
+      'the history database or the temporary area is unavailable',
+    );
+    expect(imagesDescription).toContain(
+      'the history database, the temporary area or the image library is unavailable',
+    );
+    expect((images?.responses['413'] as ResponseObject).description).toContain(
+      '1000 bytes',
+    );
   });
 });

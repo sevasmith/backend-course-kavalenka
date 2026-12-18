@@ -1,3 +1,5 @@
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,12 +15,13 @@ import {
   TransformationRunner,
   TransformerCrashedError,
 } from './transformation-runner';
-import type { TransformationJob } from './transformation-thread';
+import { svgToPng } from './image/svg-transformers';
+import type { TransformationJob } from './transformation-process';
 import type { Transformer } from './transformer.types';
 
 /**
- * Real worker threads with the fake transformers of
- * `test/fixtures/fake-transformers.ts`. Each thread compiles TypeScript on
+ * Real worker processes with the fake transformers of
+ * `test/fixtures/fake-transformers.ts`. Each process compiles TypeScript on
  * start, so the generous limits below are about slow CI machines, not the
  * runner.
  */
@@ -27,13 +30,25 @@ jest.setTimeout(30_000);
 const NORMAL_TIMEOUT_MS = 15_000;
 const SHORT_TIMEOUT_MS = 4_000;
 
+/**
+ * About 5 KB and 4096 × 4096, so it passes every check, but its filters
+ * take far longer than any limit here. All that time is spent in librsvg
+ * (native code), where a worker thread can't be stopped.
+ */
+const SLOW_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="4096">' +
+  '<filter id="slow" x="0" y="0" width="1" height="1">' +
+  '<feTurbulence baseFrequency="0.9" numOctaves="100"/>'.repeat(40) +
+  '</filter>' +
+  '<rect width="4096" height="4096" filter="url(#slow)"/></svg>';
+
 function createRunner({
   timeoutMs = NORMAL_TIMEOUT_MS,
-  threads = 2,
+  processes = 2,
 } = {}): TransformationRunner {
   const values: Record<string, number> = {
     TRANSFORMATION_TIMEOUT_MS: timeoutMs,
-    TRANSFORMATION_WORKER_POOL_SIZE: threads,
+    TRANSFORMATION_WORKER_POOL_SIZE: processes,
   };
   const config = { get: (key: string) => values[key] } as ConfigService;
   return new TransformationRunner(config);
@@ -51,6 +66,7 @@ describe('TransformationRunner', () => {
   });
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     await Promise.all(runners.map((runner) => runner.onModuleDestroy()));
     await rm(dir, { recursive: true, force: true });
   });
@@ -84,7 +100,7 @@ describe('TransformationRunner', () => {
     };
   }
 
-  it('runs the transformer in a thread and returns its result', async () => {
+  it('runs the transformer in a process and returns its result', async () => {
     const work = await job(fakes.upperCase);
 
     const result = await runner().run(work);
@@ -144,17 +160,116 @@ describe('TransformationRunner', () => {
     );
   });
 
-  it('stops a thread that a leftover timer would keep alive', async () => {
+  it('is 503 service_unavailable when the library can not be loaded', async () => {
+    const instance = runner();
+    const work = await job(fakes.upperCase);
+
+    const error = await instance
+      .run({
+        ...work,
+        modulePath:
+          require.resolve('../../../test/fixtures/fake-unloadable-transformer'),
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect((error as ServiceUnavailableException).getResponse()).toMatchObject({
+      code: 'service_unavailable',
+    });
+    expect(JSON.stringify(error)).not.toContain('secret');
+    expect(instance['usedSlots']).toBe(0);
+  });
+
+  it('is a crash when native code takes the process down', async () => {
+    const instance = runner();
+
+    await expect(instance.run(await job(fakes.killsItself))).rejects.toThrow(
+      TransformerCrashedError,
+    );
+    expect(instance['usedSlots']).toBe(0);
+  });
+
+  it('is a crash when the process can not start, and frees the slot', async () => {
+    const instance = runner({ processes: 1 });
+    const work = await job(fakes.upperCase);
+    // A real failed start: no such program, so no pid, only an `error` event.
+    jest
+      .spyOn(childProcess, 'fork')
+      .mockImplementationOnce(() =>
+        childProcess.spawn(path.join(dir, 'no-such-node')),
+      );
+
+    await expect(instance.run(work)).rejects.toThrow(TransformerCrashedError);
+
+    expect(instance['usedSlots']).toBe(0);
+    await expect(instance.run(work)).resolves.toMatchObject({
+      outcome: 'success',
+    });
+  });
+
+  it("hides the app's environment variables from the process", async () => {
+    const work = await job(fakes.listsEnv);
+
+    process.env.RUNNER_SPEC_SECRET = 'secret';
+    try {
+      await runner().run(work);
+    } finally {
+      delete process.env.RUNNER_SPEC_SECRET;
+    }
+
+    const names = JSON.parse(
+      await readFile(work.outputPath, 'utf8'),
+    ) as string[];
+    expect(names).not.toContain('RUNNER_SPEC_SECRET');
+    expect(names).not.toContain('PATH');
+  });
+
+  it('stops a process that a leftover timer would keep alive', async () => {
     const instance = runner();
 
     const result = await instance.run(await job(fakes.leavesTimer));
 
     expect(result).toMatchObject({ outcome: 'success' });
-    expect(instance['workers'].size).toBe(0);
+    expect(instance['processes'].size).toBe(0);
   });
 
   describe('timeout', () => {
-    it('is 504 for a busy loop and stops the thread', async () => {
+    it('keeps an answer that arrived before the limit, however slow the exit', async () => {
+      // A stand-in process: it answers at once, but takes longer than the
+      // whole time limit to exit after the kill. The limit runs out in that
+      // gap, after the answer is in.
+      const answer = {
+        outcome: 'success',
+        contentType: 'text/plain',
+        extension: 'txt',
+        size: 5,
+      } as const;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1,
+        send: (_job: unknown, callback: (error: Error | null) => void) => {
+          callback(null);
+          setImmediate(() =>
+            child.emit('message', { kind: 'done', result: answer }),
+          );
+          return true;
+        },
+        kill: () => {
+          setTimeout(() => child.emit('exit', null, 'SIGKILL'), 300);
+          return true;
+        },
+      });
+      jest
+        .spyOn(childProcess, 'fork')
+        .mockReturnValueOnce(child as unknown as childProcess.ChildProcess);
+      const instance = runner({ timeoutMs: 100 });
+
+      await expect(instance.run(await job(fakes.upperCase))).resolves.toEqual(
+        answer,
+      );
+      expect(instance['usedSlots']).toBe(0);
+    });
+
+    it('is 504 for a busy loop and kills the process', async () => {
       const instance = runner({ timeoutMs: SHORT_TIMEOUT_MS });
       const startedAt = Date.now();
 
@@ -165,13 +280,34 @@ describe('TransformationRunner', () => {
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(
         SHORT_TIMEOUT_MS - 50,
       );
-      // `run()` rejects only after the thread has stopped.
-      expect(instance['workers'].size).toBe(0);
-      expect(instance['activeThreads']).toBe(0);
+      // `run()` rejects only after the process is gone.
+      expect(instance['processes'].size).toBe(0);
+      expect(instance['usedSlots']).toBe(0);
     });
 
-    it('keeps the main thread and other jobs running meanwhile', async () => {
-      const instance = runner({ timeoutMs: SHORT_TIMEOUT_MS, threads: 2 });
+    it('is 504 on time for a slow SVG in native code, and frees the slot', async () => {
+      const instance = runner({ timeoutMs: SHORT_TIMEOUT_MS, processes: 1 });
+      const slow = await job(svgToPng, { input: SLOW_SVG });
+      const next = await job(fakes.upperCase);
+      const startedAt = Date.now();
+
+      const run = instance.run(slow);
+      const [child] = instance['processes'];
+      await expect(run).rejects.toThrow(GatewayTimeoutException);
+
+      // A worker thread took minutes to stop here (plan 2.2, Note 3).
+      expect(Date.now() - startedAt).toBeLessThan(SHORT_TIMEOUT_MS + 1_000);
+      expect(child.signalCode).toBe('SIGKILL');
+      // Signal 0 only asks if the process exists.
+      expect(() => process.kill(child.pid!, 0)).toThrow('ESRCH');
+
+      await expect(instance.run(next)).resolves.toMatchObject({
+        outcome: 'success',
+      });
+    });
+
+    it('keeps the app and other jobs running meanwhile', async () => {
+      const instance = runner({ timeoutMs: SHORT_TIMEOUT_MS, processes: 2 });
       let ticks = 0;
       const ticker = setInterval(() => (ticks += 1), 50);
 
@@ -181,7 +317,7 @@ describe('TransformationRunner', () => {
 
         expect(fast).toMatchObject({ outcome: 'success' });
         await expect(busy).rejects.toThrow(GatewayTimeoutException);
-        // The event loop kept ticking while a thread spun at 100% CPU.
+        // The event loop kept ticking while a process spun at 100% CPU.
         expect(ticks).toBeGreaterThan(SHORT_TIMEOUT_MS / 50 / 2);
       } finally {
         clearInterval(ticker);
@@ -189,9 +325,9 @@ describe('TransformationRunner', () => {
     });
   });
 
-  describe('thread limit', () => {
+  describe('process limit', () => {
     it('runs jobs over the limit one after another', async () => {
-      const instance = runner({ threads: 1 });
+      const instance = runner({ processes: 1 });
 
       const results = await Promise.all([
         instance.run(await job(fakes.upperCase, { input: 'a' })),
@@ -202,11 +338,11 @@ describe('TransformationRunner', () => {
         expect.objectContaining({ outcome: 'success' }),
         expect.objectContaining({ outcome: 'success' }),
       ]);
-      expect(instance['activeThreads']).toBe(0);
+      expect(instance['usedSlots']).toBe(0);
     });
 
     it('counts the waiting time in the limit, and a timed-out job never starts', async () => {
-      const instance = runner({ timeoutMs: SHORT_TIMEOUT_MS, threads: 1 });
+      const instance = runner({ timeoutMs: SHORT_TIMEOUT_MS, processes: 1 });
       const waitingJob = await job(fakes.upperCase);
 
       const busy = instance.run(await job(fakes.busyLoop));
@@ -222,8 +358,8 @@ describe('TransformationRunner', () => {
   });
 
   describe('onModuleDestroy', () => {
-    it('stops running threads and refuses waiting jobs', async () => {
-      const instance = createRunner({ threads: 1 });
+    it('kills running processes and refuses waiting jobs', async () => {
+      const instance = createRunner({ processes: 1 });
 
       const busyJob = await job(fakes.busyLoop);
       const waitingJob = await job(fakes.upperCase);
@@ -232,7 +368,7 @@ describe('TransformationRunner', () => {
         instance.run(busyJob),
         instance.run(waitingJob),
       ]);
-      // Let the busy thread start before shutting down.
+      // Let the busy process start before shutting down.
       await new Promise((resolve) => setTimeout(resolve, 200));
       await instance.onModuleDestroy();
 
@@ -244,7 +380,7 @@ describe('TransformationRunner', () => {
       expect((waiting as PromiseRejectedResult).reason).toBeInstanceOf(
         ServiceUnavailableException,
       );
-      expect(instance['workers'].size).toBe(0);
+      expect(instance['processes'].size).toBe(0);
     });
   });
 });

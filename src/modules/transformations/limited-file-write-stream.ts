@@ -15,7 +15,7 @@ export class ResultTooLargeError extends Error {
 
 /**
  * A file write stream with a size limit. Plain Node code with no Nest or
- * `@/` alias imports: the worker thread (task 8) opens it from a path, so
+ * `@/` alias imports: the worker process (task 8) opens it from a path, so
  * this file must load fast and without the app's module setup.
  *
  * The chunk that would cross the limit is not written: the stream fails

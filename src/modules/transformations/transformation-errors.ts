@@ -27,7 +27,7 @@ import { TransformerErrorCode } from './transformer.types';
  * | 403    | `permission_denied`      | `RbacGuard`, before the body is read           |
  * | 413    | `payload_too_large`      | upload reader (input), runner/temp area (result) |
  * | 415    | `unsupported_media_type` | upload reader, registry, a transformer's `unsupported_media_type` |
- * | 503    | `service_unavailable`    | temp area, history write, app shutting down    |
+ * | 503    | `service_unavailable`    | temp area, history write, a library that can't load, app shutting down |
  * | 504    | `gateway_timeout`        | runner                                         |
  * | 500    | `internal_error`         | a crashed transformer or a bug (Note 5)        |
  *
@@ -70,7 +70,10 @@ export const TransformationErrors = {
     );
   },
 
-  /** The temporary area, the history or the runner can't serve now. */
+  /**
+   * The temporary area, the history, the runner or a transformer's library
+   * (e.g. `sharp` failed to load) can't serve now.
+   */
   unavailable(): ServiceUnavailableException {
     return new ServiceUnavailableException(
       apiError(

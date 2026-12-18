@@ -960,4 +960,47 @@ describe('configValidationSchema', () => {
       },
     );
   });
+
+  describe('image transformation', () => {
+    const MIB = 1024 * 1024;
+    const inputLimits = [
+      'TRANSFORMATION_IMAGE_PNG_MAX_BYTES',
+      'TRANSFORMATION_IMAGE_JPEG_MAX_BYTES',
+      'TRANSFORMATION_IMAGE_SVG_MAX_BYTES',
+    ] as const;
+    const limits = [
+      ...inputLimits,
+      'TRANSFORMATION_IMAGE_RESULT_MAX_BYTES',
+    ] as const;
+
+    it('defaults every input limit to 10 MiB and the result to 50 MiB', () => {
+      const value = parse(validEnv);
+
+      for (const key of inputLimits) {
+        expect(value[key]).toBe(10 * MIB);
+      }
+      expect(value.TRANSFORMATION_IMAGE_RESULT_MAX_BYTES).toBe(50 * MIB);
+    });
+
+    it.each(limits)('changes only %s when it is set', (key) => {
+      const defaults = parse(validEnv);
+
+      const value = parse({ ...validEnv, [key]: '1024' });
+
+      expect(value).toEqual({ ...defaults, [key]: 1024 });
+    });
+
+    it.each(
+      limits.flatMap((key) =>
+        ['0', '-1', '1.5', 'abc'].map((limit) => [key, limit]),
+      ),
+    )('rejects %s = %p', (key, limit) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        [key]: limit,
+      });
+
+      expect(error?.message).toContain(key);
+    });
+  });
 });

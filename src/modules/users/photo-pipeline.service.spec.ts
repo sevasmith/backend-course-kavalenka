@@ -7,7 +7,6 @@ import {
 import sharp from 'sharp';
 
 import {
-  detectSignature,
   generatePhotoKey,
   isAnimatedPng,
   PhotoPipelineService,
@@ -296,10 +295,49 @@ describe('PhotoPipelineService', () => {
   });
 });
 
-describe('detectSignature', () => {
-  it('needs the WEBP marker after RIFF (a WAV file is also RIFF)', () => {
-    const wav = Buffer.from('RIFF\0\0\0\0WAVEfmt ', 'ascii');
-    expect(detectSignature(wav)).toBeNull();
+describe('PhotoPipelineService without sharp', () => {
+  /** The service as it is when `sharp`'s native binary can't be loaded. */
+  function pipelineWithoutSharp(): PhotoPipelineService {
+    let Service: typeof PhotoPipelineService | undefined;
+    jest.isolateModules(() => {
+      jest.doMock('sharp', () => {
+        throw new Error('Could not load the sharp module: /usr/lib/secret.so');
+      });
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const loaded = require('./photo-pipeline.service') as {
+        PhotoPipelineService: typeof PhotoPipelineService;
+      };
+      Service = loaded.PhotoPipelineService;
+    });
+    return new Service!();
+  }
+
+  it('answers 503 service_unavailable, not 400, and hides the library message', async () => {
+    const png = await image(100, 100, 'png');
+    // Loading the file must not need `sharp`: only a photo upload does.
+    const pipeline = pipelineWithoutSharp();
+
+    // The isolated module has its own `@nestjs/common`, so no `instanceof`.
+    const error = (await pipeline
+      .normalize(png, 'image/png')
+      .catch((thrown: unknown) => thrown)) as {
+      getStatus(): number;
+      getResponse(): unknown;
+    };
+    expect(error.getStatus()).toBe(503);
+    expect(error.getResponse()).toEqual({
+      code: 'service_unavailable',
+      message: 'Photo processing is temporarily unavailable',
+    });
+    expect(JSON.stringify(error.getResponse())).not.toContain('secret');
+  });
+
+  it('still refuses a wrong format with 415 before it needs sharp', async () => {
+    const pipeline = pipelineWithoutSharp();
+    const error = (await pipeline
+      .normalize(Buffer.from('GIF89a'), 'image/png')
+      .catch((thrown: unknown) => thrown)) as { getStatus(): number };
+    expect(error.getStatus()).toBe(415);
   });
 });
 

@@ -1,5 +1,4 @@
 import { createReadStream } from 'node:fs';
-import { parentPort, workerData } from 'node:worker_threads';
 
 import { LimitedFileWriteStream } from './limited-file-write-stream';
 import {
@@ -9,16 +8,16 @@ import {
 } from './transformer.types';
 
 /**
- * The code that runs inside a worker thread (task 8). `TransformationRunner`
- * starts one thread per job with this file and a `TransformationJob` as
- * `workerData`; the thread runs the transformer and posts one
- * `ThreadReply` back.
+ * The code that runs inside a worker process (2.2, task 8).
+ * `TransformationRunner` starts one process per job with this file and
+ * sends it a `TransformationJob`; the process runs the transformer and
+ * sends one `ProcessReply` back.
  *
- * Keep the imports few and relative: the thread doesn't run the app's
+ * Keep the imports few and relative: the process doesn't run the app's
  * module setup, and every import slows its start.
  */
 
-/** Everything a thread needs: plain data only, since it is copied over. */
+/** Everything the process needs: plain data only, it is sent as JSON. */
 export interface TransformationJob {
   /** The file that exports the transformer (`Transformer.modulePath`). */
   modulePath: string;
@@ -35,23 +34,35 @@ export interface TransformationJob {
 }
 
 /**
- * What the thread answers.
+ * What the process answers.
  *
  * - `done`: the transformer finished with a result (success or a safe
  *   error code).
+ * - `unavailable`: the transformer's file could not be loaded, so its
+ *   library (e.g. `sharp`'s native binary) is missing or broken on this
+ *   server. No file was read: the service, not the request, is at fault
+ *   (→ 503, 2.2 §1.4).
  * - `crashed`: the transformer threw or broke its contract. Only that fact
- *   crosses the thread: the library's message and stack stay here, so they
+ *   leaves the process: the library's message and stack stay here, so they
  *   can never reach a log or the client (2.0 §1.5).
  */
-export type ThreadReply =
+export type ProcessReply =
   | { kind: 'done'; result: TransformerResult }
+  | { kind: 'unavailable' }
   | { kind: 'crashed' };
 
 /** Runs one job; never throws. Exported for unit tests. */
-export async function runJob(job: TransformationJob): Promise<ThreadReply> {
+export async function runJob(job: TransformationJob): Promise<ProcessReply> {
+  let exports: Record<string, unknown>;
+  try {
+    exports = loadModule(job.modulePath);
+  } catch {
+    return { kind: 'unavailable' };
+  }
+
   const output = new LimitedFileWriteStream(job.outputPath, job.maxOutputBytes);
   try {
-    const transformer = loadTransformer(job);
+    const transformer = findTransformer(exports, job);
     const input = createReadStream(job.inputPath);
     const result = await transformer.transform(input, job.params, output, {
       maxOutputBytes: job.maxOutputBytes,
@@ -75,7 +86,7 @@ export async function runJob(job: TransformationJob): Promise<ThreadReply> {
   }
 }
 
-function tooLarge(): ThreadReply {
+function tooLarge(): ProcessReply {
   return {
     kind: 'done',
     result: { outcome: 'error', code: TransformerErrorCode.PAYLOAD_TOO_LARGE },
@@ -83,12 +94,27 @@ function tooLarge(): ThreadReply {
 }
 
 /**
- * Loads `modulePath` and returns its export for the job's direction. The
- * path comes from the registry (our own code), never from the client.
+ * Loads the transformer's file and, with it, its libraries. The path comes
+ * from the registry (our own code), never from the client.
+ *
+ * A throw here happens before any file is read: a library that can't load
+ * (e.g. `sharp` without its native binary for this system) throws on
+ * `require`. That is told apart from a transformer that fails on a file:
+ * the first is the server's state (503), the second a crash (500).
  */
-function loadTransformer(job: TransformationJob): Transformer<unknown> {
+function loadModule(modulePath: string): Record<string, unknown> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const exports = require(job.modulePath) as Record<string, unknown>;
+  return require(modulePath) as Record<string, unknown>;
+}
+
+/**
+ * The export for the job's direction. A loaded file without it is our bug
+ * (the registry and the file disagree), so it stays a crash.
+ */
+function findTransformer(
+  exports: Record<string, unknown>,
+  job: TransformationJob,
+): Transformer<unknown> {
   const transformer = Object.values(exports).find(
     (value): value is Transformer<unknown> =>
       typeof value === 'object' &&
@@ -103,15 +129,13 @@ function loadTransformer(job: TransformationJob): Transformer<unknown> {
   return transformer;
 }
 
-/** The `workerData` the runner passes: the job under a fixed key. */
-export interface ThreadData {
-  transformationJob: TransformationJob;
-}
-
-// Started by the runner: run the job and answer once. A plain import (a
-// unit test, some other thread) does nothing.
-const data = workerData as Partial<ThreadData> | null;
-if (parentPort && data?.transformationJob) {
-  const port = parentPort;
-  void runJob(data.transformationJob).then((reply) => port.postMessage(reply));
+// Started by the runner: wait for the job, run it and answer once. A plain
+// import (a unit test) does nothing.
+if (require.main === module) {
+  // The app is gone and nobody will kill this process any more. SIGKILL,
+  // because a normal exit can wait for the library's native threads.
+  process.once('disconnect', () => process.kill(process.pid, 'SIGKILL'));
+  process.once('message', (job: TransformationJob) => {
+    void runJob(job).then((reply) => process.send?.(reply));
+  });
 }

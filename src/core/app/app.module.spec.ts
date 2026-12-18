@@ -38,3 +38,25 @@ describe('AppModule security chain', () => {
     ]);
   });
 });
+
+/**
+ * `sharp` is a native module: without a binary for this system, its
+ * `require` throws. Only the transformation worker process and a photo
+ * upload may load it, on use, so a broken `sharp` fails those requests
+ * with 503 instead of stopping the whole app at startup (2.2 §1.4, 1.5
+ * §1.4). An `import` of a `sharp` file anywhere in the app's module graph
+ * would break that, and this test catches it.
+ */
+describe('AppModule without sharp', () => {
+  it('loads its whole module graph when sharp can not be loaded', () => {
+    jest.isolateModules(() => {
+      jest.doMock('sharp', () => {
+        throw new Error('Could not load the sharp module');
+      });
+      expect(() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('./app.module');
+      }).not.toThrow();
+    });
+  });
+});

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 
-import { runJob } from '../transformation-thread';
+import { runJob } from '../transformation-process';
 import { TransformationType } from '../transformation.types';
 import type { Transformer, TransformerResult } from '../transformer.types';
 import {

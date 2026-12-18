@@ -32,7 +32,7 @@ import {
   type TransformationOperation,
 } from './transformation.service';
 import { TransformationTempArea } from './transformation-temp-area';
-import type { TransformationJob } from './transformation-thread';
+import type { TransformationJob } from './transformation-process';
 import { TransformationType } from './transformation.types';
 import { readTransformationUpload } from './transformation-upload';
 import { TransformerRegistry } from './transformer.registry';
@@ -91,7 +91,6 @@ describe('TransformationService', () => {
       source: 'csv',
       target: 'json',
       modulePath: __filename,
-      transform: jest.fn(),
     });
 
     // A fake runner: writes the result like a real transformer would.
@@ -247,6 +246,21 @@ describe('TransformationService', () => {
     await expectNoTempFiles();
   });
 
+  it('records an unloadable library as service_unavailable and throws 503', async () => {
+    const unavailable = new ServiceUnavailableException(
+      apiError(ErrorCode.SERVICE_UNAVAILABLE, 'library missing'),
+    );
+    run.mockRejectedValue(unavailable);
+
+    await expect(transform()).rejects.toBe(unavailable);
+    expect(savedRow()).toMatchObject({
+      status: 'error',
+      errorCode: 'service_unavailable',
+      outputSize: null,
+    });
+    await expectNoTempFiles();
+  });
+
   it('records a result over the limit as payload_too_large', async () => {
     await expect(
       transform({ ...operation, maxOutputBytes: 5 }),
@@ -391,6 +405,49 @@ describe('TransformationService', () => {
       await expectNoTempFiles();
     });
 
+    it('logs the final width and height the transformer reported', async () => {
+      run.mockImplementation(async (job) => {
+        await writeFile(job.outputPath, OUTPUT);
+        return {
+          outcome: 'success',
+          contentType: 'image/png',
+          extension: 'png',
+          size: OUTPUT.length,
+          width: 640,
+          height: 480,
+        };
+      });
+
+      const result = await transform();
+      result.file.destroy();
+
+      expect(auditLine()).toMatchObject({ width: 640, height: 480 });
+      // Only logged: the history has no columns for them.
+      expect(savedRow()).not.toHaveProperty('width');
+      await expectNoTempFiles();
+    });
+
+    it('logs only real pixel counts from the process', async () => {
+      run.mockImplementation(async (job) => {
+        await writeFile(job.outputPath, OUTPUT);
+        return {
+          outcome: 'success',
+          contentType: 'image/png',
+          extension: 'png',
+          size: OUTPUT.length,
+          width: 'secret.png' as unknown as number,
+          height: -1,
+        };
+      });
+
+      const result = await transform();
+      result.file.destroy();
+
+      expect(auditLine().width).toBeUndefined();
+      expect(auditLine().height).toBeUndefined();
+      await expectNoTempFiles();
+    });
+
     it('logs a recorded error with its safe code and no output size', async () => {
       run.mockRejectedValue(new TransformerCrashedError());
 
@@ -402,6 +459,7 @@ describe('TransformationService', () => {
         durationMs: savedRow().durationMs,
       });
       expect(auditLine().outputSize).toBeUndefined();
+      expect(auditLine()).not.toHaveProperty('width');
     });
 
     it('logs a failed history write as 503 without a transformation id', async () => {

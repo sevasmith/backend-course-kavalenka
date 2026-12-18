@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { TransformationErrors } from './transformation-errors';
 import type { TransformationType } from './transformation.types';
-import type { Transformer } from './transformer.types';
+import type { TransformerDescriptor } from './transformer.types';
 
 /** One registered direction, e.g. `{ type: 'file', source: 'csv', target: 'json' }`. */
 export interface TransformationDirection {
@@ -32,14 +32,15 @@ export interface TransformationFormats {
 @Injectable()
 export class TransformerRegistry {
   /** A `Map` keeps insertion order, so `list()` order is stable. */
-  private readonly transformers = new Map<string, Transformer<unknown>>();
+  private readonly transformers = new Map<string, TransformerDescriptor>();
 
   /**
-   * Adds a transformer. A second one for the same direction is a bug (2.0:
-   * "exactly one transformer is registered for each direction"), so it
-   * fails the startup instead of silently replacing the first one.
+   * Adds a direction: a `Transformer` or only its descriptor (the code runs
+   * in the worker process anyway). A second one for the same direction is a
+   * bug (2.0: "exactly one transformer is registered for each direction"),
+   * so it fails the startup instead of silently replacing the first one.
    */
-  register(transformer: Transformer<unknown>): void {
+  register(transformer: TransformerDescriptor): void {
     const key = directionKey(transformer.source, transformer.target);
     if (this.transformers.has(key)) {
       throw new Error(`Transformer "${key}" is already registered`);
@@ -52,7 +53,7 @@ export class TransformerRegistry {
    * direction is not supported, so **415** `unsupported_media_type`.
    * The message names no formats, so it does not echo the client's input.
    */
-  get(source: string, target: string): Transformer<unknown> {
+  get(source: string, target: string): TransformerDescriptor {
     const transformer = this.transformers.get(directionKey(source, target));
     if (!transformer) {
       throw TransformationErrors.unsupportedDirection();
@@ -78,9 +79,12 @@ export class TransformerRegistry {
   /**
    * The directions of one type grouped by source, for
    * `GET /api/convert/formats` (2.1) and `GET /api/images/convert/formats`
-   * (2.2). Sources and targets are sorted, so the answer doesn't depend on
-   * registration order: for the text formats it is exactly §1.3.3,
-   * `[{ source: 'csv', target: ['json', 'xml', 'yaml'] }, …]`.
+   * (2.2), e.g. `[{ source: 'csv', target: ['json', 'xml', 'yaml'] }, …]`.
+   *
+   * Sources and targets keep their registration order. The docs list the
+   * text formats alphabetically but the images as `png`, `jpeg`, `svg`, so
+   * no sorting fits both: each registrar's list is written in the order of
+   * its own section (2.1 §1.3.3, 2.2 §1.3.4).
    */
   formats(type: TransformationType): TransformationFormats[] {
     const targetsBySource = new Map<string, string[]>();
@@ -89,10 +93,8 @@ export class TransformerRegistry {
       targets.push(target);
       targetsBySource.set(source, targets);
     }
-    return [...targetsBySource.keys()].sort().map((source) => ({
-      source,
-      target: (targetsBySource.get(source) ?? []).sort(),
-    }));
+    // A `Map` keeps insertion order.
+    return [...targetsBySource].map(([source, target]) => ({ source, target }));
   }
 }
 

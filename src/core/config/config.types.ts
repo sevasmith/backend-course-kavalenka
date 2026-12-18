@@ -180,7 +180,7 @@ export interface Config {
   TRANSFORMATION_TMP_DIR: string;
   /** Hard limit of one transformation, ms (task.md: 30 s → 504). */
   TRANSFORMATION_TIMEOUT_MS: number;
-  /** Number of worker threads that run transformers off the main thread. */
+  /** Number of worker processes that run transformers outside the app. */
   TRANSFORMATION_WORKER_POOL_SIZE: number;
 
   /**
@@ -196,6 +196,18 @@ export interface Config {
   TRANSFORMATION_TEXT_YAML_MAX_BYTES: number;
   /** Largest converted result, bytes; at most 50 MiB (theory 2.1 → 413). */
   TRANSFORMATION_TEXT_RESULT_MAX_BYTES: number;
+
+  /**
+   * Image transformation options (2.2)
+   */
+  /** Largest PNG input, bytes (theory 2.2: 10 MiB by default → 413). */
+  TRANSFORMATION_IMAGE_PNG_MAX_BYTES: number;
+  /** Largest JPEG input, bytes (theory 2.2: 10 MiB by default → 413). */
+  TRANSFORMATION_IMAGE_JPEG_MAX_BYTES: number;
+  /** Largest SVG input, bytes (theory 2.2: 10 MiB by default → 413). */
+  TRANSFORMATION_IMAGE_SVG_MAX_BYTES: number;
+  /** Largest converted image, bytes (50 MiB by default, our choice → 413). */
+  TRANSFORMATION_IMAGE_RESULT_MAX_BYTES: number;
 
   /**
    * SMTP options
