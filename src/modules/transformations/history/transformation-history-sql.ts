@@ -16,9 +16,14 @@ import type { TransformationHistoryQuery } from './transformation-history-query'
 const RFC3339_UTC_MICROS = `'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'`;
 
 /**
- * The DB clock, read once on the first page of a traversal. The same clock
- * the rows are compared with, so clock skew between app instances can't
- * move the boundary.
+ * The DB clock, read once on the first page of a traversal, so every app
+ * instance serving the same traversal uses one boundary.
+ *
+ * `created_at` itself comes from the app clock (the start of the attempt,
+ * set by `TransformationService`), so app/DB clock skew can put a row on
+ * the other side of the boundary. Existing rows are still never repeated
+ * or skipped; such a row only shows on a new first page, like a row that
+ * arrives late (plan 2.3, Note 5).
  */
 export const HISTORY_SNAPSHOT_SQL = `SELECT to_char(now() AT TIME ZONE 'UTC', ${RFC3339_UTC_MICROS}) AS "snapshotAt"`;
 
