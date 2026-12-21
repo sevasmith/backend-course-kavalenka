@@ -11,6 +11,8 @@ import { ParamFormat } from '@/core/http/param-format.guard';
 import { RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import { UsersService } from '@/modules/users/users.service';
+import { ApiAdminTransformationHistoryDocs } from './transformation-history-api-docs';
+import { TransformationHistoryAudit } from './transformation-history-audit.interceptor';
 import type { TransformationHistoryPage } from './transformation-history-item';
 import { TransformationHistoryThrottle } from './transformation-history-throttle.guard';
 import { TransformationHistoryParamsPipe } from './transformation-history-params';
@@ -31,6 +33,10 @@ import { TransformationHistoryService } from './transformation-history.service';
  * 4. `TransformationHistoryParamsPipe`: the same query rules as Self (400).
  * 5. Only now the target lookup: 404 when there is no such user.
  * 6. The same service, cursor and page as Self, with the target as owner.
+ *
+ * `TransformationHistoryAuditInterceptor` wraps steps 4–6 and writes one
+ * audit line with the outcome and, since the right was granted, the
+ * `targetUserId` (theory 2.3 §1.5).
  *
  * Steps 1–4 never touch the target, so a caller without the right gets the
  * same 403 for an existing id and a made-up one and can't probe who exists.
@@ -54,6 +60,8 @@ export class AdminTransformationHistoryController {
   @Get(':userId/transformations/history')
   @RequirePermission('transformations', 'history_any')
   @TransformationHistoryThrottle()
+  @TransformationHistoryAudit('admin')
+  @ApiAdminTransformationHistoryDocs()
   async userHistory(
     @Param('userId') userId: string,
     @Query(TransformationHistoryParamsPipe)

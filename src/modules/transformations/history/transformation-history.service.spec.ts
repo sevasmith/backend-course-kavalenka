@@ -329,4 +329,24 @@ describe('TransformationHistoryService.readPage', () => {
       fileExpiresAt: null,
     });
   });
+
+  it('is 503 when the next cursor cannot be signed: never a page without its cursor', async () => {
+    rows = makeRows(2);
+    const activeKey = jest
+      .spyOn(codec['keys'], 'activeKey')
+      .mockReturnValue(null);
+
+    try {
+      const error = await service
+        .readPage(OWNER, params({ limit: 1 }))
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(TransformationHistoryCursorUnavailableError);
+      expect(
+        (error as TransformationHistoryCursorUnavailableError).reason,
+      ).toBe('cursor_key');
+    } finally {
+      activeKey.mockRestore();
+    }
+  });
 });

@@ -14,6 +14,8 @@ import { QueryFailedError } from 'typeorm';
 
 import { RbacManageInvariantError } from '@/modules/rbac/rbac-policy-change.service';
 import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
+import { TransformationHistoryCursorUnavailableError } from '@/modules/transformations/history/transformation-history-cursor';
+import { TransformationHistoryUnavailableError } from '@/modules/transformations/history/transformation-history.service';
 import { AllExceptionsFilter } from './all-exceptions.filter';
 import { apiError, ErrorCode } from './api-error';
 
@@ -158,6 +160,22 @@ describe('AllExceptionsFilter', () => {
       message: 'Authorization is temporarily unavailable',
     });
   });
+
+  it.each([
+    new TransformationHistoryUnavailableError('database'),
+    new TransformationHistoryUnavailableError('query_timeout'),
+    new TransformationHistoryCursorUnavailableError('cursor_key'),
+    new TransformationHistoryCursorUnavailableError('hmac'),
+  ])(
+    'maps a history 503 to service_unavailable with a neutral message (%#)',
+    (exception) => {
+      expect(handle(exception)).toEqual({
+        statusCode: 503,
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+        message: 'Service is temporarily unavailable',
+      });
+    },
+  );
 
   it('hides the message of other 5xx exceptions', () => {
     expect(

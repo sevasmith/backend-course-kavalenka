@@ -1,6 +1,8 @@
 import { Controller, Get, Query } from '@nestjs/common';
 
 import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
+import { ApiTransformationHistoryDocs } from './transformation-history-api-docs';
+import { TransformationHistoryAudit } from './transformation-history-audit.interceptor';
 import type { TransformationHistoryPage } from './transformation-history-item';
 import { TransformationHistoryThrottle } from './transformation-history-throttle.guard';
 import { TransformationHistoryParamsPipe } from './transformation-history-params';
@@ -25,6 +27,9 @@ import { TransformationHistoryService } from './transformation-history.service';
  *    `invalid_cursor`, 503 when the keys are not ready), then the database
  *    (503).
  *
+ * `TransformationHistoryAuditInterceptor` wraps steps 2–3 and writes one
+ * audit line with the outcome (theory 2.3 §1.5).
+ *
  * The owner is always the verified `sub` (`@ActorUserId()`), never a
  * client value, so the query can only ever see the caller's own rows.
  */
@@ -36,6 +41,8 @@ export class TransformationHistoryController {
   @Get('history')
   @RequirePermission('transformations', 'history')
   @TransformationHistoryThrottle()
+  @TransformationHistoryAudit('self')
+  @ApiTransformationHistoryDocs()
   ownHistory(
     @ActorUserId() actorUserId: string,
     @Query(TransformationHistoryParamsPipe)

@@ -5,22 +5,31 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { Reflector } from '@nestjs/core';
 import { ThrottlerStorageService } from '@nestjs/throttler';
 
 import { ConfigService } from '@/core/config/config.service';
 import { ErrorCode } from '@/core/http/api-error';
 import { AdminTransformationHistoryController } from './admin-transformation-history.controller';
+import {
+  TransformationHistoryAuditEvent,
+  TransformationHistoryAuditLogger,
+  TransformationHistoryScopeOf,
+} from './transformation-history-audit';
 import { TransformationHistoryThrottleGuard } from './transformation-history-throttle.guard';
 import { TransformationHistoryController } from './transformation-history.controller';
 
-/** Stand-ins for the two routes: the guard reads only their names. */
+/** Stand-ins for the two routes, marked with their scope as the real ones. */
+const ownHistory = () => undefined;
+const userHistory = () => undefined;
+TransformationHistoryScopeOf('self')(ownHistory);
+TransformationHistoryScopeOf('admin')(userHistory);
 const ROUTES = {
-  self: { controller: class SelfHistory {}, handler: function ownHistory() {} },
-  admin: {
-    controller: class AdminHistory {},
-    handler: function userHistory() {},
-  },
+  self: { controller: class SelfHistory {}, handler: ownHistory },
+  admin: { controller: class AdminHistory {}, handler: userHistory },
 };
+
+const TARGET = '6f1c2a4e-1111-4222-8333-944455556666';
 
 describe('TransformationHistoryThrottleGuard', () => {
   const settings: Record<string, number> = {
@@ -31,6 +40,7 @@ describe('TransformationHistoryThrottleGuard', () => {
   // The real in-memory storage: the test checks the actual counting.
   let storage: ThrottlerStorageService;
   let guard: TransformationHistoryThrottleGuard;
+  let events: TransformationHistoryAuditEvent[];
 
   /** A request of `userId` to the Self or the Admin route, from `ip`. */
   const contextFor = (
@@ -43,7 +53,10 @@ describe('TransformationHistoryThrottleGuard', () => {
         getRequest: () => ({
           ip,
           user: userId ? { id: userId } : undefined,
+          params: route === 'admin' ? { userId: TARGET } : {},
+          query: { cursor: 'secret.cursor', type: 'file', limit: '5' },
         }),
+        getResponse: () => ({ elapsedTime: 3.2 }),
       }),
       getClass: () => ROUTES[route].controller,
       getHandler: () => ROUTES[route].handler,
@@ -74,9 +87,15 @@ describe('TransformationHistoryThrottleGuard', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     storage = new ThrottlerStorageService();
-    guard = new TransformationHistoryThrottleGuard(storage, {
-      get: (key: string) => settings[key],
-    } as unknown as ConfigService);
+    events = [];
+    guard = new TransformationHistoryThrottleGuard(
+      storage,
+      { get: (key: string) => settings[key] } as unknown as ConfigService,
+      {
+        record: (event: TransformationHistoryAuditEvent) => events.push(event),
+      } as unknown as TransformationHistoryAuditLogger,
+      new Reflector(),
+    );
   });
 
   afterEach(() => {
@@ -87,6 +106,38 @@ describe('TransformationHistoryThrottleGuard', () => {
   it('allows 60 requests per actor, then 429', async () => {
     await send('user-1', 60);
     await expect429(contextFor('user-1'));
+  });
+
+  it('writes one audit line per 429, with filter names only', async () => {
+    await send('user-1', 60);
+    expect(events).toEqual([]);
+
+    await expect429(contextFor('user-1'));
+    expect(events).toEqual([
+      {
+        actorUserId: 'user-1',
+        scope: 'self',
+        targetUserId: undefined,
+        result: 429,
+        reason: 'rate_limit',
+        filters: 'type',
+        durationMs: 3,
+      },
+    ]);
+  });
+
+  it('adds the target to the 429 line of an admin request', async () => {
+    await send('admin-1', 60, 'admin');
+    await expect429(contextFor('admin-1', 'admin'));
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        actorUserId: 'admin-1',
+        scope: 'admin',
+        targetUserId: TARGET,
+        result: 429,
+      }),
+    ]);
   });
 
   it('counts Self and Admin requests together', async () => {

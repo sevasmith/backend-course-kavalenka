@@ -7,6 +7,7 @@ import { Transformation } from '../transformation.entity';
 import { TransformationsModule } from '../transformations.module';
 import { TransformationsReadinessModule } from '../transformations-readiness.module';
 import { AdminTransformationHistoryController } from './admin-transformation-history.controller';
+import { TransformationHistoryAuditLogger } from './transformation-history-audit';
 import { TransformationHistoryCursorCodec } from './transformation-history-cursor';
 import { TransformationHistoryRetentionWorker } from './transformation-history-retention.worker';
 import { TransformationHistoryController } from './transformation-history.controller';
@@ -24,6 +25,8 @@ import { TransformationHistoryService } from './transformation-history.service';
  *   target user (404).
  * - `ThrottlerModule` gives the shared counter storage for the history
  *   rate limit.
+ * - `TransformationHistoryAuditLogger`: one audit line per request, used
+ *   by the audit interceptor and the throttle guard (429).
  * - `TransformationHistoryRetentionWorker` deletes old history on a timer;
  *   `ScheduleModule.forRoot()` in `AppModule` gives its `SchedulerRegistry`.
  */
@@ -40,6 +43,7 @@ import { TransformationHistoryService } from './transformation-history.service';
     AdminTransformationHistoryController,
   ],
   providers: [
+    TransformationHistoryAuditLogger,
     TransformationHistoryCursorCodec,
     TransformationHistoryService,
     TransformationHistoryRetentionWorker,

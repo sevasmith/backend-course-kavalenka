@@ -2,17 +2,25 @@ import {
   applyDecorators,
   CanActivate,
   ExecutionContext,
+  HttpStatus,
   Inject,
   Injectable,
-  Logger,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { SkipThrottle, ThrottlerStorage } from '@nestjs/throttler';
+import type { FastifyReply } from 'fastify';
 
 import { ConfigService } from '@/core/config/config.service';
 import { rateLimitExceeded } from '@/core/throttler/api-throttler.guard';
-import type { AuthenticatedRequest } from '@/modules/rbac/rbac.guard';
+import { elapsedMs } from '@/modules/users/users-read-audit';
+import {
+  auditSubject,
+  TransformationHistoryAuditLogger,
+  TransformationHistoryRequest,
+  usedFilterNames,
+} from './transformation-history-audit';
 
 /** The throttler name, also the prefix of its keys in the shared storage. */
 export const TRANSFORMATION_HISTORY_THROTTLER = 'transformation_history';
@@ -36,23 +44,28 @@ export const TRANSFORMATION_HISTORY_THROTTLER = 'transformation_history';
  *
  * The counters live in the shared throttler storage (process memory): with
  * several instances each one counts on its own.
+ *
+ * A 429 never reaches `TransformationHistoryAuditInterceptor` (guards run
+ * first), so this guard writes its audit line itself.
  */
 @Injectable()
 export class TransformationHistoryThrottleGuard implements CanActivate {
-  private readonly logger = new Logger(TransformationHistoryThrottleGuard.name);
   private readonly ttl: number;
   private readonly limit: number;
 
   constructor(
     @Inject(ThrottlerStorage) private readonly storage: ThrottlerStorage,
     config: ConfigService,
+    private readonly audit: TransformationHistoryAuditLogger,
+    private readonly reflector: Reflector,
   ) {
     this.ttl = Number(config.get('THROTTLE_TRANSFORMATION_HISTORY_TTL'));
     this.limit = Number(config.get('THROTTLE_TRANSFORMATION_HISTORY_LIMIT'));
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    const http = context.switchToHttp();
+    const request = http.getRequest<TransformationHistoryRequest>();
     const actorUserId = request.user?.id;
     if (!actorUserId) {
       // The global chain guarantees a user here; this is a second line of
@@ -70,10 +83,15 @@ export class TransformationHistoryThrottleGuard implements CanActivate {
     );
 
     if (isBlocked) {
-      // The route only; the audit line (plan 2.3, task 11) adds the rest.
-      this.logger.warn(
-        `Transformation history rate limit exceeded, route=${context.getClass().name}.${context.getHandler().name}`,
-      );
+      // The pipe has not run, so the limit is unknown; filter names only.
+      this.audit.record({
+        actorUserId,
+        ...auditSubject(context, this.reflector, request),
+        result: HttpStatus.TOO_MANY_REQUESTS,
+        reason: 'rate_limit',
+        filters: usedFilterNames(request.query),
+        durationMs: elapsedMs(http.getResponse<FastifyReply>()),
+      });
       throw rateLimitExceeded(timeToBlockExpire);
     }
 
