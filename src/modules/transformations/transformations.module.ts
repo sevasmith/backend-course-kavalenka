@@ -6,6 +6,7 @@ import { ErasureModule } from '@/core/erasure/erasure.module';
 import { TransformationAuditLogger } from './transformation-audit.logger';
 import { Transformation } from './transformation.entity';
 import { TransformationRunner } from './transformation-runner';
+import { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationService } from './transformation.service';
 import { TransformationTempArea } from './transformation-temp-area';
 import { TransformationsEraser } from './transformations.eraser';
@@ -21,6 +22,7 @@ import { TransformerRegistry } from './transformer.registry';
   providers: [
     TransformerRegistry,
     TransformationTempArea,
+    TransformationPendingArea,
     TransformationRunner,
     TransformationAuditLogger,
     TransformationService,
