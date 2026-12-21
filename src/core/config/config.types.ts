@@ -205,6 +205,31 @@ export interface Config {
   TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: ReadonlyMap<string, string>;
 
   /**
+   * Saving transformation results options (2.4). The files themselves go
+   * through the `STORAGE_*` adapter.
+   */
+  /**
+   * Private folder for copies of results waiting to be saved. Must not
+   * overlap `STORAGE_LOCAL_DIR` or `TRANSFORMATION_TMP_DIR`.
+   */
+  TRANSFORMATION_SAVE_PENDING_DIR: string;
+  /** How often the save worker runs, ms (10 s by default, our choice). */
+  TRANSFORMATION_SAVE_INTERVAL_MS: number;
+  /** `pending` rows the save worker takes per batch (10, at most 100). */
+  TRANSFORMATION_SAVE_BATCH_SIZE: number;
+  /**
+   * A `pending` row older than this becomes `error`, ms (24 h by default,
+   * plan 2.4 Note 5). Greater than `TRANSFORMATION_SAVE_INTERVAL_MS`.
+   */
+  TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS: number;
+  /** How long a saved result is kept, days (theory 2.4: 90). */
+  TRANSFORMATION_SAVED_FILE_RETENTION_DAYS: number;
+  /** How often the saved-file cleanup runs, ms (task.md: every 24 hours). */
+  TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS: number;
+  /** Expired saved files deleted per batch (100, at most 1000). */
+  TRANSFORMATION_SAVED_FILE_CLEANUP_BATCH_SIZE: number;
+
+  /**
    * Text format transformation options (2.1)
    */
   /** Largest CSV input, bytes (theory 2.1: 10 MiB by default → 413). */

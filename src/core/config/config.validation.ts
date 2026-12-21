@@ -38,6 +38,41 @@ export const DEFAULT_HISTORY_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
  */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+/** Theory 2.4: a saved transformation result is kept 90 days by default. */
+export const DEFAULT_SAVED_FILE_RETENTION_DAYS = 90;
+
+/**
+ * Our choice: theory 2.4 gives no number. Every 10 s, a saved result shows
+ * up in the history soon after the response, without polling the database
+ * all the time.
+ */
+export const DEFAULT_SAVE_INTERVAL_MS = 10 * 1000;
+
+/**
+ * Our choice: each save writes a file of up to 50 MiB, so a batch is
+ * smaller than a cleanup batch, which only deletes.
+ */
+export const DEFAULT_SAVE_BATCH_SIZE = 10;
+
+/** The upper bound that keeps a save batch "small". */
+const MAX_SAVE_BATCH_SIZE = 100;
+
+/**
+ * Our choice (plan 2.4, Note 5): a `pending` row older than this is a
+ * permanent failure and becomes `error`. A day covers a long storage outage
+ * while still giving the user an answer.
+ */
+export const DEFAULT_SAVE_PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** task.md: the retention worker runs once every 24 hours. */
+export const DEFAULT_SAVED_FILE_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/** The same choice as for the history cleanup: small, quick batches. */
+export const DEFAULT_SAVED_FILE_CLEANUP_BATCH_SIZE = 100;
+
+/** The upper bound that keeps a saved-file cleanup batch "small". */
+const MAX_SAVED_FILE_CLEANUP_BATCH_SIZE = 1000;
+
 /** Theory 2.2: the input limit of each image format defaults to 10 MiB. */
 export const DEFAULT_IMAGE_INPUT_MAX_BYTES = 10 * MIB;
 
@@ -63,16 +98,38 @@ function isSameOrInside(child: string, parent: string): boolean {
 }
 
 /**
- * The temporary area and the local storage must not overlap. Otherwise
- * temp cleanup could delete saved files, or a temp result could be reached
- * as a stored object. Checked both ways.
+ * Private folders that must not overlap, checked both ways:
+ * - the temp area and the local storage: temp cleanup could delete saved
+ *   files, or a temp result could be reached as a stored object;
+ * - the waiting area of saves (2.4) and the local storage: a copy waiting
+ *   to be saved could be read as a stored object, or retention could
+ *   delete it;
+ * - the waiting area and the temp area: the temp area is deleted after
+ *   each response, and the copy must outlive it.
  */
-function tmpDirOverlapsStorage(config: Config): boolean {
-  const tmp = config.TRANSFORMATION_TMP_DIR;
-  const storage = config.STORAGE_LOCAL_DIR;
+const PRIVATE_DIR_PAIRS = [
+  ['TRANSFORMATION_TMP_DIR', 'STORAGE_LOCAL_DIR'],
+  ['TRANSFORMATION_SAVE_PENDING_DIR', 'STORAGE_LOCAL_DIR'],
+  ['TRANSFORMATION_SAVE_PENDING_DIR', 'TRANSFORMATION_TMP_DIR'],
+] as const satisfies readonly (readonly [keyof Config, keyof Config])[];
+
+/**
+ * The first pair of private folders that overlap, or `null`. A folder that
+ * is not set (the local storage with the `s3` driver) overlaps nothing.
+ */
+function findOverlappingDirs(
+  config: Config,
+): (typeof PRIVATE_DIR_PAIRS)[number] | null {
   return (
-    storage !== undefined &&
-    (isSameOrInside(tmp, storage) || isSameOrInside(storage, tmp))
+    PRIVATE_DIR_PAIRS.find(([a, b]) => {
+      const dirA = config[a];
+      const dirB = config[b];
+      return (
+        dirA !== undefined &&
+        dirB !== undefined &&
+        (isSameOrInside(dirA, dirB) || isSameOrInside(dirB, dirA))
+      );
+    }) ?? null
   );
 }
 
@@ -644,6 +701,50 @@ export const configValidationSchema = Joi.object<Config>({
   TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: cursorKeyRing(),
 
   /**
+   * Saving transformation results (2.4). The saved files go through the
+   * `STORAGE_*` adapter above; these settings only add their lifetime and
+   * the two background jobs. The waiting area has no default, like the
+   * temp folder: where private files go is an explicit choice. The pending
+   * age must be longer than the save interval (checked on the whole object
+   * below), so a row gets at least one retry before it becomes `error`.
+   */
+  TRANSFORMATION_SAVE_PENDING_DIR: Joi.string().trim().required(),
+  TRANSFORMATION_SAVE_INTERVAL_MS: Joi.number()
+    .integer()
+    .positive()
+    .max(MAX_TIMER_DELAY_MS)
+    .optional()
+    .default(DEFAULT_SAVE_INTERVAL_MS),
+  TRANSFORMATION_SAVE_BATCH_SIZE: Joi.number()
+    .integer()
+    .positive()
+    .max(MAX_SAVE_BATCH_SIZE)
+    .optional()
+    .default(DEFAULT_SAVE_BATCH_SIZE),
+  TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(DEFAULT_SAVE_PENDING_MAX_AGE_MS),
+  TRANSFORMATION_SAVED_FILE_RETENTION_DAYS: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(DEFAULT_SAVED_FILE_RETENTION_DAYS),
+  TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS: Joi.number()
+    .integer()
+    .positive()
+    .max(MAX_TIMER_DELAY_MS)
+    .optional()
+    .default(DEFAULT_SAVED_FILE_CLEANUP_INTERVAL_MS),
+  TRANSFORMATION_SAVED_FILE_CLEANUP_BATCH_SIZE: Joi.number()
+    .integer()
+    .positive()
+    .max(MAX_SAVED_FILE_CLEANUP_BATCH_SIZE)
+    .optional()
+    .default(DEFAULT_SAVED_FILE_CLEANUP_BATCH_SIZE),
+
+  /**
    * Text format transformation (2.1). One input limit per source format,
    * so e.g. YAML (costlier to parse) can get a lower limit than CSV. The
    * result limit, like the timeout, can be lowered but not raised above
@@ -719,9 +820,16 @@ export const configValidationSchema = Joi.object<Config>({
       ? helpers.error('object.sameSiteWithoutOrigin')
       : config,
   )
+  .custom((config: Config, helpers) => {
+    const overlap = findOverlappingDirs(config);
+    return overlap
+      ? helpers.error('object.dirsOverlap', { a: overlap[0], b: overlap[1] })
+      : config;
+  })
   .custom((config: Config, helpers) =>
-    tmpDirOverlapsStorage(config)
-      ? helpers.error('object.tmpDirOverlapsStorage')
+    config.TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS <=
+    config.TRANSFORMATION_SAVE_INTERVAL_MS
+      ? helpers.error('object.savePendingMaxAgeTooShort')
       : config,
   )
   .messages({
@@ -732,6 +840,7 @@ export const configValidationSchema = Joi.object<Config>({
       '{{#activeKid}} must be a key id in {{#ring}}',
     'object.sameSiteWithoutOrigin':
       'AUTH_COOKIE_SAME_SITE=none needs at least one TRUSTED_ORIGINS entry',
-    'object.tmpDirOverlapsStorage':
-      'TRANSFORMATION_TMP_DIR and STORAGE_LOCAL_DIR must not be or contain each other',
+    'object.dirsOverlap': '{{#a}} and {{#b}} must not be or contain each other',
+    'object.savePendingMaxAgeTooShort':
+      'TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS must be greater than TRANSFORMATION_SAVE_INTERVAL_MS',
   });

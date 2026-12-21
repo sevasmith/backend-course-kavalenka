@@ -46,6 +46,7 @@ describe('configValidationSchema', () => {
     STORAGE_DRIVER: 'local',
     STORAGE_LOCAL_DIR: './storage',
     TRANSFORMATION_TMP_DIR: './tmp/transformations',
+    TRANSFORMATION_SAVE_PENDING_DIR: './tmp/transformations-pending',
   };
 
   const s3Env = {
@@ -1050,6 +1051,135 @@ describe('configValidationSchema', () => {
       });
 
       expect(error).toBeUndefined();
+    });
+  });
+
+  describe('saving transformation results', () => {
+    it('defaults to 90 days, a 10 s save worker and a daily cleanup', () => {
+      const config = parse(validEnv);
+
+      expect(config.TRANSFORMATION_SAVED_FILE_RETENTION_DAYS).toBe(90);
+      expect(config.TRANSFORMATION_SAVE_INTERVAL_MS).toBe(10_000);
+      expect(config.TRANSFORMATION_SAVE_BATCH_SIZE).toBe(10);
+      expect(config.TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS).toBe(
+        24 * 60 * 60 * 1000,
+      );
+      expect(config.TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS).toBe(
+        24 * 60 * 60 * 1000,
+      );
+      expect(config.TRANSFORMATION_SAVED_FILE_CLEANUP_BATCH_SIZE).toBe(100);
+    });
+
+    it('accepts custom values', () => {
+      const config = parse({
+        ...validEnv,
+        TRANSFORMATION_SAVED_FILE_RETENTION_DAYS: '1',
+        TRANSFORMATION_SAVE_INTERVAL_MS: '1000',
+        TRANSFORMATION_SAVE_BATCH_SIZE: '100',
+        TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS: '60000',
+        TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS: '60000',
+        TRANSFORMATION_SAVED_FILE_CLEANUP_BATCH_SIZE: '1000',
+      });
+
+      expect(config.TRANSFORMATION_SAVED_FILE_RETENTION_DAYS).toBe(1);
+      expect(config.TRANSFORMATION_SAVE_INTERVAL_MS).toBe(1000);
+      expect(config.TRANSFORMATION_SAVE_BATCH_SIZE).toBe(100);
+      expect(config.TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS).toBe(60000);
+      expect(config.TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS).toBe(60000);
+      expect(config.TRANSFORMATION_SAVED_FILE_CLEANUP_BATCH_SIZE).toBe(1000);
+    });
+
+    it.each([
+      ['TRANSFORMATION_SAVED_FILE_RETENTION_DAYS', '0'],
+      ['TRANSFORMATION_SAVED_FILE_RETENTION_DAYS', '1.5'],
+      ['TRANSFORMATION_SAVED_FILE_RETENTION_DAYS', 'abc'],
+      ['TRANSFORMATION_SAVE_INTERVAL_MS', '0'],
+      // Above the Node.js timer limit, which would turn it into 1 ms.
+      ['TRANSFORMATION_SAVE_INTERVAL_MS', '2147483648'],
+      ['TRANSFORMATION_SAVE_BATCH_SIZE', '0'],
+      ['TRANSFORMATION_SAVE_BATCH_SIZE', '101'],
+      ['TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS', '-1'],
+      ['TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS', '0'],
+      ['TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS', '2147483648'],
+      ['TRANSFORMATION_SAVED_FILE_CLEANUP_BATCH_SIZE', '0'],
+      ['TRANSFORMATION_SAVED_FILE_CLEANUP_BATCH_SIZE', '1001'],
+    ])('rejects %s=%p', (key, value) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        [key]: value,
+      });
+
+      expect(error?.message).toContain(key);
+    });
+
+    it.each([undefined, '', '   '])('rejects the waiting dir %p', (dir) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_SAVE_PENDING_DIR: dir,
+      });
+
+      expect(error?.message).toContain('TRANSFORMATION_SAVE_PENDING_DIR');
+    });
+
+    it.each(['10000', '5000'])(
+      'rejects a pending max age of %p ms with a 10 s save interval',
+      (maxAge) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS: maxAge,
+        });
+
+        expect(error?.message).toBe(
+          'TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS must be greater than TRANSFORMATION_SAVE_INTERVAL_MS',
+        );
+      },
+    );
+
+    it.each([
+      ['the same as', './storage'],
+      ['inside', './storage/pending'],
+      ['a parent of', '.'],
+    ])('rejects a waiting dir %s STORAGE_LOCAL_DIR', (_, dir) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_TMP_DIR: '/var/app-tmp',
+        TRANSFORMATION_SAVE_PENDING_DIR: dir,
+      });
+
+      expect(error?.message).toBe(
+        'TRANSFORMATION_SAVE_PENDING_DIR and STORAGE_LOCAL_DIR must not be or contain each other',
+      );
+    });
+
+    it.each([
+      ['the same as', './tmp/transformations'],
+      ['inside', './tmp/transformations/pending'],
+      ['a parent of', './tmp'],
+    ])('rejects a waiting dir %s TRANSFORMATION_TMP_DIR', (_, dir) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        TRANSFORMATION_SAVE_PENDING_DIR: dir,
+      });
+
+      expect(error?.message).toBe(
+        'TRANSFORMATION_SAVE_PENDING_DIR and TRANSFORMATION_TMP_DIR must not be or contain each other',
+      );
+    });
+
+    it('still checks the temp dir for s3, where there is no local storage', () => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        TRANSFORMATION_SAVE_PENDING_DIR: './storage',
+      });
+      expect(error).toBeUndefined();
+
+      const overlap = configValidationSchema.validate({
+        ...s3Env,
+        TRANSFORMATION_SAVE_PENDING_DIR: './tmp/transformations',
+      });
+      expect(overlap.error?.message).toBe(
+        'TRANSFORMATION_SAVE_PENDING_DIR and TRANSFORMATION_TMP_DIR must not be or contain each other',
+      );
     });
   });
 
