@@ -44,6 +44,7 @@ describe('TextTransformationsController', () => {
 
   const transformed = (): TransformedFile => ({
     transformationId: 'a1b2',
+    saveStatus: 'not_requested',
     contentType: 'application/json',
     extension: 'json',
     size: 2,

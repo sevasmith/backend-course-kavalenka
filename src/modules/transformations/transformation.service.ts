@@ -18,6 +18,7 @@ import {
   TransformationErrors,
   transformerFailure,
 } from './transformation-errors';
+import { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationRunner } from './transformation-runner';
 import {
   TransformationTempArea,
@@ -25,6 +26,9 @@ import {
 } from './transformation-temp-area';
 import {
   TransformationStatus,
+  TransformationStorageErrorCode,
+  TransformationStorageStatus,
+  type TransformationSaveStatus,
   type TransformationType,
 } from './transformation.types';
 import {
@@ -33,6 +37,7 @@ import {
   type TransformationUploadRules,
 } from './transformation-upload';
 import { TransformerRegistry } from './transformer.registry';
+import { generateSavedResultKey } from './saved-result-key';
 
 /** What an operation sees after the upload was read (§1.3.2 step 4). */
 export interface ReceivedUpload<F extends string> {
@@ -82,6 +87,12 @@ export interface TransformationOperation<F extends string, P> {
 export interface TransformedFile {
   /** The history row of this attempt. */
   transformationId: string;
+  /**
+   * What happened to the `save` request (2.4): `not_requested` without
+   * `save=true`, `pending` when the copy waits for the background write,
+   * `error` when the copy could not be made.
+   */
+  saveStatus: TransformationSaveStatus;
   contentType: string;
   /** Without the dot, e.g. `json`; for the download name. */
   extension: string;
@@ -126,6 +137,12 @@ type Outcome =
  * 7. Delete the temporary data in every outcome.
  * 8. Write one audit line per attempt, whatever the outcome (§1.5); an
  *    image success also logs its final width and height (2.2 §1.5).
+ *
+ * With `save=true` (2.4), a success also puts a copy of the result in the
+ * waiting area under a new random key before step 5, and the same insert
+ * records `pending` with that key. Object storage is not called here: the
+ * background save worker writes the copy later, so storage being down
+ * never fails or delays the response.
  */
 @Injectable()
 export class TransformationService {
@@ -134,6 +151,7 @@ export class TransformationService {
   constructor(
     private readonly registry: TransformerRegistry,
     private readonly tempArea: TransformationTempArea,
+    private readonly pendingArea: TransformationPendingArea,
     private readonly runner: TransformationRunner,
     @InjectRepository(Transformation)
     private readonly history: Repository<Transformation>,
@@ -214,6 +232,14 @@ export class TransformationService {
       // Not before `createdAt`, even if the wall clock moved back.
       const completedAt = new Date(Math.max(Date.now(), createdAt.getTime()));
 
+      // Before the insert, so the row is born with its key (2.4). Only a
+      // success has a result to save; a failed attempt stays
+      // `not_requested` even with `save=true`.
+      const saving =
+        prepared.save && outcome.status === TransformationStatus.SUCCESS
+          ? await this.putSaveCopy(workspace.outputPath)
+          : NOT_REQUESTED;
+
       let record: Transformation;
       try {
         record = await this.history.save(
@@ -235,12 +261,19 @@ export class TransformationService {
                 : null,
             createdAt,
             completedAt,
+            storageStatus: saving.status,
+            storedFileKey: saving.key,
+            storageErrorCode: saving.errorCode,
           }),
         );
       } catch (error) {
         // An attempt that is not in the history is not returned (§1.3.2).
         if (outcome.status === TransformationStatus.SUCCESS) {
           await outcome.result.close().catch(() => undefined);
+        }
+        // No row points at the copy, so no worker would ever delete it.
+        if (saving.key !== null) {
+          await this.pendingArea.delete(saving.key);
         }
         // Only the name: a failed query's message can hold its values.
         this.logger.error(
@@ -258,17 +291,13 @@ export class TransformationService {
       attempt.width = outcome.width;
       attempt.height = outcome.height;
 
-      // Hook for 2.4: with `prepared.save`, copy `workspace.outputPath`
-      // under a server-made key for the background storage write here,
-      // before the stream below takes over the workspace. It must not
-      // delay sending the file.
-
       const file = outcome.result.createReadStream();
       file.once('close', () => void workspace.cleanup());
       handedOver = true;
 
       return {
         transformationId: record.id,
+        saveStatus: saving.status,
         contentType: outcome.contentType,
         extension: outcome.extension,
         size: outcome.size,
@@ -278,6 +307,32 @@ export class TransformationService {
       if (!handedOver) {
         await workspace.cleanup();
       }
+    }
+  }
+
+  /**
+   * Puts a copy of the result in the waiting area under a new key (2.4).
+   * Never throws: a failed copy only means the result is not saved, and
+   * the client still gets the file (**200**) with `X-Save-Status: error`.
+   */
+  private async putSaveCopy(outputPath: string): Promise<SaveRequest> {
+    const key = generateSavedResultKey();
+    try {
+      await this.pendingArea.put(key, outputPath);
+      return {
+        status: TransformationStorageStatus.PENDING,
+        key,
+        errorCode: null,
+      };
+    } catch (error) {
+      // Only the code: the error message holds the path.
+      const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
+      this.logger.warn(`Transformation save copy failed, code=${code}`);
+      return {
+        status: TransformationStorageStatus.ERROR,
+        key: null,
+        errorCode: TransformationStorageErrorCode.COPY_FAILED,
+      };
     }
   }
 
@@ -331,6 +386,33 @@ export class TransformationService {
     }
   }
 }
+
+/**
+ * The storage fields of the new history row. Their combinations match
+ * `CHK_transformations_storage_state`.
+ */
+type SaveRequest =
+  | {
+      status: typeof TransformationStorageStatus.NOT_REQUESTED;
+      key: null;
+      errorCode: null;
+    }
+  | {
+      status: typeof TransformationStorageStatus.PENDING;
+      key: string;
+      errorCode: null;
+    }
+  | {
+      status: typeof TransformationStorageStatus.ERROR;
+      key: null;
+      errorCode: TransformationStorageErrorCode;
+    };
+
+const NOT_REQUESTED: SaveRequest = {
+  status: TransformationStorageStatus.NOT_REQUESTED,
+  key: null,
+  errorCode: null,
+};
 
 /** What the audit line knows before the attempt has ended. */
 type AttemptSoFar = Omit<

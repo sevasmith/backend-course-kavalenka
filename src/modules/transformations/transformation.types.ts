@@ -35,3 +35,24 @@ export const TransformationStorageStatus = {
 
 export type TransformationStorageStatus =
   (typeof TransformationStorageStatus)[keyof typeof TransformationStorageStatus];
+
+/**
+ * The storage state a successful response can report in `X-Save-Status`
+ * (2.4): `available` comes later, from the background save worker.
+ */
+export type TransformationSaveStatus = Exclude<
+  TransformationStorageStatus,
+  typeof TransformationStorageStatus.AVAILABLE
+>;
+
+/**
+ * Safe codes in `storage_error_code` (2.4). Internal: never returned by the
+ * API, so they may name the step that failed.
+ */
+export const TransformationStorageErrorCode = {
+  /** The copy for saving could not be put in the waiting area. */
+  COPY_FAILED: 'copy_failed',
+} as const;
+
+export type TransformationStorageErrorCode =
+  (typeof TransformationStorageErrorCode)[keyof typeof TransformationStorageErrorCode];
