@@ -16,6 +16,28 @@ export const DEFAULT_TEXT_INPUT_MAX_BYTES = 10 * MIB;
 /** Theory 2.1: a text transformation result does not exceed 50 MiB. */
 export const MAX_TEXT_RESULT_BYTES = 50 * MIB;
 
+/** Theory 2.3: history is kept 90 days by default. */
+export const DEFAULT_HISTORY_RETENTION_DAYS = 90;
+
+/**
+ * Our choice: theory 2.3 asks for "small batches" but gives no number. A
+ * batch this size deletes quickly and keeps locks short.
+ */
+export const DEFAULT_HISTORY_CLEANUP_BATCH_SIZE = 100;
+
+/** The upper bound that keeps a cleanup batch "small". */
+const MAX_HISTORY_CLEANUP_BATCH_SIZE = 1000;
+
+/** task.md: the retention worker runs once every 24 hours. */
+export const DEFAULT_HISTORY_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The longest delay Node.js timers support (2^31 - 1 ms, about 24.8 days).
+ * A longer interval is not an error in Node: it silently becomes 1 ms, and
+ * the cleanup would run in a tight loop.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /** Theory 2.2: the input limit of each image format defaults to 10 MiB. */
 export const DEFAULT_IMAGE_INPUT_MAX_BYTES = 10 * MIB;
 
@@ -178,7 +200,8 @@ function jsonObjectKeys(text: string): string[] {
 }
 
 /**
- * The key ring that signs the user-list cursor (1.7), as a JSON object
+ * A key ring that signs a list cursor (the user list in 1.7, the
+ * transformation history in 2.3), as a JSON object
  * `{"<kid>":"<secret>", ...}`, e.g. `{"k1":"...","k2":"..."}`. Converted to a
  * `Map` so a `kid` like `constructor` never hits `Object.prototype`.
  *
@@ -278,23 +301,42 @@ const SECRET_KEYS = [
 ] as const satisfies readonly (keyof Config)[];
 
 /**
+ * Each cursor key ring and the setting that names its active key. A cursor
+ * of one list must never verify as a cursor of another, so each list has
+ * its own ring (1.7, 2.3).
+ */
+const CURSOR_KEY_RINGS = [
+  {
+    ring: 'USER_LIST_CURSOR_HMAC_KEYS',
+    activeKid: 'USER_LIST_CURSOR_ACTIVE_KEY_ID',
+  },
+  {
+    ring: 'TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS',
+    activeKid: 'TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID',
+  },
+] as const satisfies readonly {
+  ring: keyof Config;
+  activeKid: keyof Config;
+}[];
+
+/**
  * Names of the first two places that hold the same secret, or `null`. The
- * user-list cursor keys (1.7) take part too, each named by its `kid`: they
- * must not match the JWT and challenge keys or each other.
+ * cursor keys (1.7, 2.3) take part too, each named by its `kid`: they must
+ * not match the JWT and challenge keys, the other ring, or each other.
  */
 function findSharedSecretKeys(
   config: Pick<
     Config,
-    (typeof SECRET_KEYS)[number] | 'USER_LIST_CURSOR_HMAC_KEYS'
+    (typeof SECRET_KEYS)[number] | (typeof CURSOR_KEY_RINGS)[number]['ring']
   >,
 ): [string, string] | null {
   const secrets: [name: string, value: string][] = [
     ...SECRET_KEYS.map((key): [string, string] => [key, config[key]]),
-    ...[...config.USER_LIST_CURSOR_HMAC_KEYS].map(
-      ([kid, value]): [string, string] => [
-        `USER_LIST_CURSOR_HMAC_KEYS key ${kid}`,
+    ...CURSOR_KEY_RINGS.flatMap(({ ring }) =>
+      [...config[ring]].map(([kid, value]): [string, string] => [
+        `${ring} key ${kid}`,
         value,
-      ],
+      ]),
     ),
   ];
   const seen = new Map<string, string>();
@@ -411,6 +453,17 @@ export const configValidationSchema = Joi.object<Config>({
     .positive()
     .optional()
     .default(120),
+  // 2.3: both transformation history routes, per actor, one shared counter.
+  THROTTLE_TRANSFORMATION_HISTORY_TTL: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60000),
+  THROTTLE_TRANSFORMATION_HISTORY_LIMIT: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(60),
 
   /**
    * Registration options
@@ -564,6 +617,33 @@ export const configValidationSchema = Joi.object<Config>({
     .default(2),
 
   /**
+   * Transformation history (2.3). The cursor has its own key ring, so a
+   * user-list cursor can never pass as a history cursor. The active key
+   * must be in the ring (checked on the whole object below).
+   */
+  TRANSFORMATION_HISTORY_RETENTION_DAYS: Joi.number()
+    .integer()
+    .positive()
+    .optional()
+    .default(DEFAULT_HISTORY_RETENTION_DAYS),
+  TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE: Joi.number()
+    .integer()
+    .positive()
+    .max(MAX_HISTORY_CLEANUP_BATCH_SIZE)
+    .optional()
+    .default(DEFAULT_HISTORY_CLEANUP_BATCH_SIZE),
+  TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS: Joi.number()
+    .integer()
+    .positive()
+    .max(MAX_TIMER_DELAY_MS)
+    .optional()
+    .default(DEFAULT_HISTORY_CLEANUP_INTERVAL_MS),
+  TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID: Joi.string()
+    .pattern(CURSOR_KID_PATTERN)
+    .required(),
+  TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: cursorKeyRing(),
+
+  /**
    * Text format transformation (2.1). One input limit per source format,
    * so e.g. YAML (costlier to parse) can get a lower limit than CSV. The
    * result limit, like the timeout, can be lowered but not raised above
@@ -622,12 +702,15 @@ export const configValidationSchema = Joi.object<Config>({
       ? helpers.error('object.sharedSecret', { keys: shared.join(' and ') })
       : config;
   })
-  .custom((config: Config, helpers) =>
+  .custom((config: Config, helpers) => {
     // New cursors are signed with the active key, so it must be in the ring.
-    config.USER_LIST_CURSOR_HMAC_KEYS.has(config.USER_LIST_CURSOR_ACTIVE_KEY_ID)
-      ? config
-      : helpers.error('object.activeCursorKeyMissing'),
-  )
+    const missing = CURSOR_KEY_RINGS.find(
+      ({ ring, activeKid }) => !config[ring].has(config[activeKid]),
+    );
+    return missing
+      ? helpers.error('object.activeCursorKeyMissing', missing)
+      : config;
+  })
   .custom((config: Config, helpers) =>
     // `SameSite=None` exists only for a frontend on another site. Without a
     // trusted origin it would just weaken the cookies for nothing.
@@ -646,7 +729,7 @@ export const configValidationSchema = Joi.object<Config>({
     // must never contain the key values.
     'object.sharedSecret': '{{#keys}} must be different keys',
     'object.activeCursorKeyMissing':
-      'USER_LIST_CURSOR_ACTIVE_KEY_ID must be a key id in USER_LIST_CURSOR_HMAC_KEYS',
+      '{{#activeKid}} must be a key id in {{#ring}}',
     'object.sameSiteWithoutOrigin':
       'AUTH_COOKIE_SAME_SITE=none needs at least one TRUSTED_ORIGINS entry',
     'object.tmpDirOverlapsStorage':

@@ -4,8 +4,13 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 
+import {
+  decodeBase64url,
+  HMAC_BASE64URL,
+  safeEqual,
+} from '@/core/cursor/cursor-encoding';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { UserListCursorKeys } from './user-list-cursor-keys';
 import {
@@ -32,11 +37,6 @@ const MAX_CLOCK_SKEW_MS = 30 * 1000;
 
 /** Far above a real cursor (~500 chars); stops work on huge input early. */
 const MAX_CURSOR_LENGTH = 1024;
-
-const BASE64URL = /^[A-Za-z0-9_-]+$/;
-
-/** A SHA-256 HMAC as base64url: 32 bytes → 43 characters, no padding. */
-const HMAC_BASE64URL = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * RFC 3339 UTC with up to microseconds. Postgres `timestamptz` keeps
@@ -152,24 +152,6 @@ function isTimestamp(value: unknown): value is string {
 
 function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID.test(value);
-}
-
-/** Constant-time equality of two strings (any length). */
-function safeEqual(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  // timingSafeEqual throws on different lengths; the length is not secret.
-  return left.length === right.length && timingSafeEqual(left, right);
-}
-
-/** Decodes base64url only in its one canonical form, else `null`. */
-function decodeBase64url(segment: string): Buffer | null {
-  if (!BASE64URL.test(segment)) {
-    return null;
-  }
-  const bytes = Buffer.from(segment, 'base64url');
-  // Node skips bad characters and stray bits; re-encoding catches that.
-  return bytes.toString('base64url') === segment ? bytes : null;
 }
 
 function sign(payloadSegment: string, key: Buffer): string {

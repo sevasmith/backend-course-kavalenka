@@ -21,3 +21,17 @@ export const TransformationStatus = {
 
 export type TransformationStatus =
   (typeof TransformationStatus)[keyof typeof TransformationStatus];
+
+/**
+ * Where the saved result of an attempt is (theory 2.3 §1.3.4). Saving comes
+ * with 2.4; until then every history item is `not_requested`.
+ */
+export const TransformationStorageStatus = {
+  NOT_REQUESTED: 'not_requested',
+  PENDING: 'pending',
+  AVAILABLE: 'available',
+  ERROR: 'error',
+} as const;
+
+export type TransformationStorageStatus =
+  (typeof TransformationStorageStatus)[keyof typeof TransformationStorageStatus];

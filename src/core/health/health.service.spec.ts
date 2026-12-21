@@ -3,6 +3,7 @@ import { HealthCheckService } from '@nestjs/terminus';
 import { HealthService } from './health.service';
 import { UserDataErasersHealthIndicator } from '@/core/erasure/user-data-erasers.health';
 import { RbacPolicyHealthIndicator } from '@/modules/rbac/rbac-policy.health';
+import { TransformationHistoryCursorKeysHealthIndicator } from '@/modules/transformations/history/transformation-history-cursor-keys.health';
 import { TransformationsUserRoleHealthIndicator } from '@/modules/transformations/transformations-user-role.health';
 import { UserListCursorKeysHealthIndicator } from '@/modules/users/user-list-cursor-keys.health';
 
@@ -28,6 +29,10 @@ describe('HealthService', () => {
         },
         {
           provide: TransformationsUserRoleHealthIndicator,
+          useValue: { isHealthy: jest.fn() },
+        },
+        {
+          provide: TransformationHistoryCursorKeysHealthIndicator,
           useValue: { isHealthy: jest.fn() },
         },
       ],

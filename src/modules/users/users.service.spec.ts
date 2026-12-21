@@ -198,6 +198,19 @@ describe('UsersService', () => {
       });
     });
 
+    it('checks existence by reading only the id', async () => {
+      repository.findOne.mockResolvedValueOnce({ id });
+      await expect(service.existsById(id)).resolves.toBe(true);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { id },
+        select: { id: true },
+      });
+
+      repository.findOne.mockResolvedValueOnce(null);
+      await expect(service.existsById(id)).resolves.toBe(false);
+    });
+
     it.each([
       ['profile', (value: string) => service.findProfileById(value)],
       ['photo', (value: string) => service.findPhotoRefById(value)],
@@ -210,9 +223,16 @@ describe('UsersService', () => {
       },
     );
 
+    it('says a non-UUID id does not exist, without a query', async () => {
+      await expect(service.existsById('abc')).resolves.toBe(false);
+
+      expect(repository.findOne).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['profile', (value: string) => service.findProfileById(value)],
       ['photo', (value: string) => service.findPhotoRefById(value)],
+      ['lookup', (value: string) => service.existsById(value)],
     ])('turns a database failure into 503 (%s)', async (_name, read) => {
       repository.findOne.mockRejectedValue(new Error('connection lost'));
 

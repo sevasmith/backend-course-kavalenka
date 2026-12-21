@@ -62,7 +62,8 @@ const PERMISSION_DENIED_DESCRIPTION =
   '`permission_denied`: the user lacks `users@read`. Returned before any ' +
   'lookup, so it never reveals whether the user exists.';
 
-const BAD_USER_ID_DESCRIPTION =
+/** 400 of every `{userId}` route: `ParamFormatGuard`, before authentication. */
+export const BAD_USER_ID_DESCRIPTION =
   '`bad_request`: `userId` is not 1–128 ASCII letters, digits, `_` or `-`. ' +
   'Checked before authentication.';
 

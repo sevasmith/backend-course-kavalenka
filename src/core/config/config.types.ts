@@ -58,6 +58,10 @@ export interface Config {
   THROTTLE_USERS_LIST_ACTOR_LIMIT?: number;
   /** List requests per IP per window (theory 1.7: 120 per minute). */
   THROTTLE_USERS_LIST_IP_LIMIT?: number;
+  /** Window of the per-actor transformation history limit, ms. */
+  THROTTLE_TRANSFORMATION_HISTORY_TTL?: number;
+  /** History requests per actor per window, Self and Admin together (theory 2.3: 60 per minute). */
+  THROTTLE_TRANSFORMATION_HISTORY_LIMIT?: number;
 
   /**
    * Registration options
@@ -182,6 +186,23 @@ export interface Config {
   TRANSFORMATION_TIMEOUT_MS: number;
   /** Number of worker processes that run transformers outside the app. */
   TRANSFORMATION_WORKER_POOL_SIZE: number;
+
+  /**
+   * Transformation history options (2.3)
+   */
+  /** History rows older than this are deleted, days (theory 2.3: 90). */
+  TRANSFORMATION_HISTORY_RETENTION_DAYS: number;
+  /** Rows deleted per batch by the retention cleanup (100, at most 1000). */
+  TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE: number;
+  /** How often the retention cleanup runs, ms (task.md: every 24 hours). */
+  TRANSFORMATION_HISTORY_CLEANUP_INTERVAL_MS: number;
+  /** The `kid` that signs new history cursors. Must be in the key ring. */
+  TRANSFORMATION_HISTORY_CURSOR_ACTIVE_KEY_ID: string;
+  /**
+   * The history cursor key ring: `kid` → HMAC-SHA256 secret (at least 32
+   * bytes each, none shared with any other key). JSON in the env, a `Map` here.
+   */
+  TRANSFORMATION_HISTORY_CURSOR_HMAC_KEYS: ReadonlyMap<string, string>;
 
   /**
    * Text format transformation options (2.1)

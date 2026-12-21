@@ -157,6 +157,15 @@ export class UsersService {
     return this.readById(id, 'profile', PROFILE_COLUMNS);
   }
 
+  /**
+   * Whether a user with this id is in `users`, whatever their status: a
+   * `deleted` user is anonymized but still there (1.6). Reads only `id`.
+   * Used by admin routes about another user (2.3 history) for their 404.
+   */
+  async existsById(id: string): Promise<boolean> {
+    return (await this.readById(id, 'lookup', { id: true })) !== null;
+  }
+
   /** Only what the photo route needs to decide whether to touch storage. */
   findPhotoRefById(id: string): Promise<UserPhotoRef | null> {
     return this.readById(id, 'photo', {
@@ -563,7 +572,7 @@ export class UsersService {
    */
   private async readById<K extends keyof User>(
     id: string,
-    operation: 'profile' | 'photo',
+    operation: 'profile' | 'photo' | 'lookup',
     select: Record<K, true>,
   ): Promise<Pick<User, K> | null> {
     if (!isUUID(id)) {

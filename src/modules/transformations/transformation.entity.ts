@@ -34,8 +34,13 @@ import {
  * The index serves the history pages (2.3): one user's rows in
  * `created_at DESC, id DESC` order. Postgres reads a B-tree backwards, so
  * an ascending index serves the descending sort too.
+ *
+ * The `created_at` index serves the retention cleanup (2.3): old rows of
+ * all users, oldest first. The first index starts with `user_id`, so it
+ * can't answer that without reading the whole table.
  */
 @Index('IDX_transformations_user_created_id', ['userId', 'createdAt', 'id'])
+@Index('IDX_transformations_created_at', ['createdAt'])
 @Check(
   'CHK_transformations_outcome',
   `("status" = 'success' AND "output_size" IS NOT NULL AND "error_code" IS NULL) OR ("status" = 'error' AND "output_size" IS NULL AND "error_code" IS NOT NULL)`,
