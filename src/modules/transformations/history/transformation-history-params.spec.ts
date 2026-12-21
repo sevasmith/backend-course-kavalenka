@@ -267,6 +267,22 @@ describe('parseTransformationHistoryParams', () => {
 
       expect(a.query).toEqual(b.query);
     });
+
+    it('does not include the cursor', () => {
+      const withCursor = parse({ cursor: 'abc', type: 'image' });
+      const without = parse({ type: 'image' });
+
+      expect(withCursor.cursor).toBe('abc');
+      expect(withCursor.query).toEqual(without.query);
+    });
+
+    it('differs when any filter differs', () => {
+      const base = parse({ type: 'file' }).query;
+
+      expect(parse({ type: 'image' }).query).not.toEqual(base);
+      expect(parse({ type: 'file', limit: '21' }).query).not.toEqual(base);
+      expect(parse({ type: 'file', status: 'error' }).query).not.toEqual(base);
+    });
   });
 });
 

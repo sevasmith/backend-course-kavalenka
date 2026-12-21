@@ -242,6 +242,41 @@ describe('TransformationHistoryRetentionWorker', () => {
       });
       expect(sqlCalls('DELETE')).toHaveLength(0);
     });
+    it('keeps what earlier batches deleted when storage fails on a later one', async () => {
+      serveBatches([ids(3), ids(3, 3)]);
+      jest
+        .spyOn(
+          worker as unknown as {
+            deleteSavedObjects: (ids: string[]) => Promise<boolean>;
+          },
+          'deleteSavedObjects',
+        )
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+
+      await expect(worker.runOnce()).resolves.toEqual({
+        deleted: 3,
+        batches: 2,
+        stopped: true,
+      });
+      expect(sqlCalls('DELETE').map(([, params]) => params[0])).toEqual([
+        ids(3),
+      ]);
+    });
+
+    it('deletes a batch by its ids as one parameter, never in the SQL text', async () => {
+      const batch = ids(2);
+      serveBatches([batch]);
+
+      await worker.runOnce();
+
+      const [[sql, params]] = sqlCalls('DELETE');
+      expect(sql).toContain('id = ANY($1::uuid[])');
+      expect(params).toEqual([batch]);
+      for (const id of batch) {
+        expect(sql).not.toContain(id);
+      }
+    });
   });
 
   describe('tick', () => {

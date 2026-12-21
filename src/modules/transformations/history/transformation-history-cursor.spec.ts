@@ -300,6 +300,10 @@ describe('TransformationHistoryCursorCodec', () => {
 
       it.each<[string, Record<string, unknown>]>([
         ['an unknown version', { v: 2 }],
+        ['version 0', { v: 0 }],
+        ['a version as a string', { v: '1' }],
+        ['no version', { v: null }],
+        ['a kid that is not a string', { kid: 1 }],
         [
           'a snapshotAt without microseconds',
           { snapshotAt: '2026-12-07T09:59:59Z' },
@@ -317,6 +321,7 @@ describe('TransformationHistoryCursorCodec', () => {
         ['an upper-case lastId', { lastId: position.lastId.toUpperCase() }],
         ['a query that is not an array', { query: 'file' }],
         ['an issuedAt that is not a time', { issuedAt: 'x' }],
+        ['an expiresAt that is not a time', { expiresAt: 'x' }],
       ])('%s', (_name, change) => {
         expectInvalid(() =>
           codec.decode(forge({ ...valid, ...change }), query, now),
@@ -371,6 +376,52 @@ describe('TransformationHistoryCursorCodec', () => {
         ['a to date added', { createdAtTo: '2026-12-31T00:00:00.000000Z' }],
       ])('a cursor sent with %s', (_name, change) => {
         expectInvalid(() => codec.decode(cursor, { ...query, ...change }, now));
+      });
+
+      // The other side of the mismatch: the current query is the same, but
+      // the signed set in the payload is not exactly its canonical form.
+      it.each<[string, unknown[]]>([
+        [
+          'a limit as a string',
+          [
+            '10',
+            'file',
+            'csv',
+            null,
+            null,
+            '2026-12-01T00:00:00.000000Z',
+            null,
+          ],
+        ],
+        [
+          'a missing filter left out instead of null',
+          [10, 'file', 'csv', null, null, '2026-12-01T00:00:00.000000Z'],
+        ],
+        [
+          'an extra element',
+          [
+            10,
+            'file',
+            'csv',
+            null,
+            null,
+            '2026-12-01T00:00:00.000000Z',
+            null,
+            null,
+          ],
+        ],
+        [
+          'a date in another form',
+          [10, 'file', 'csv', null, null, '2026-12-01T00:00:00Z', null],
+        ],
+        [
+          'filters in another order',
+          [10, 'csv', 'file', null, null, '2026-12-01T00:00:00.000000Z', null],
+        ],
+      ])('a signed set with %s', (_name, signedQuery) => {
+        expectInvalid(() =>
+          codec.decode(forge({ ...valid, query: signedQuery }), query, now),
+        );
       });
 
       it('the same body for every reason, with no details', () => {

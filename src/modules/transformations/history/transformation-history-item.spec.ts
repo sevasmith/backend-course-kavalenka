@@ -38,6 +38,30 @@ describe('toTransformationHistoryItem', () => {
     });
   });
 
+  it('copies a successful text row: outputSize set, errorCode null', () => {
+    const success: TransformationHistoryRow = {
+      ...ROW,
+      type: TransformationType.FILE,
+      sourceFormat: 'csv',
+      targetFormat: 'json',
+      status: TransformationStatus.SUCCESS,
+      outputSize: 4096,
+      errorCode: null,
+    };
+
+    expect(toTransformationHistoryItem(success)).toMatchObject({
+      type: 'file',
+      sourceFormat: 'csv',
+      targetFormat: 'json',
+      status: 'success',
+      outputSize: 4096,
+      errorCode: null,
+      storageStatus: 'not_requested',
+      hasStoredFile: false,
+      fileExpiresAt: null,
+    });
+  });
+
   it('returns exactly the public fields, never createdAtExact or extra columns', () => {
     // A column selected by mistake must not leak through the projector.
     const rowWithExtras = {
