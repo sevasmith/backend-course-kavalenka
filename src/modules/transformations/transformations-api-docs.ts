@@ -19,6 +19,14 @@ import {
   INVALID_SESSION_DESCRIPTION,
 } from '@/core/http/openapi';
 import { TRANSFORMATION_FILE_FIELD } from './transformation-upload';
+import {
+  TransformationStorageStatus,
+  type TransformationSaveStatus,
+} from './transformation.types';
+import {
+  SAVE_STATUS_HEADER,
+  TRANSFORMATION_ID_HEADER,
+} from './transformed-file-response';
 import type { TransformationFormats } from './transformer.registry';
 
 /** 403 from `RbacGuard` on every transformation route (2.1, 2.2). */
@@ -39,7 +47,11 @@ export const TRANSFORMATION_SAVE_FIELD: SchemaObject = {
   type: 'string',
   enum: ['true', 'false'],
   default: 'false',
-  description: 'Optional; whether to save the result (2.4).',
+  description:
+    'Whether to also save the result, to download it again later. The ' +
+    'answer is the converted file either way and never waits for the ' +
+    `saving: \`${SAVE_STATUS_HEADER}\` says how it started, the history ` +
+    '(`storageStatus`) how it ended. Any other value → 400.',
 };
 
 export interface ApiTransformationFileBodyOptions {
@@ -162,24 +174,36 @@ export const ApiTransformationErrors = ({
     ),
   );
 
-export interface ApiTransformedFileResponseOptions {
+/** Every value `X-Save-Status` can have; `available` comes only later. */
+const SAVE_STATUSES = Object.values(TransformationStorageStatus).filter(
+  (status): status is TransformationSaveStatus =>
+    status !== TransformationStorageStatus.AVAILABLE,
+);
+
+export interface ApiConvertedFileResponseOptions {
   /** Every `Content-Type` the route can answer with. */
   contentTypes: readonly string[];
   /** One `converted.<ext>` name, for the header example. */
   exampleFileName: string;
+  /** Replaces the default text. */
+  description?: string;
+  /** The route's own headers, added to the shared ones. */
+  headers?: Record<string, { description: string; schema: SchemaObject }>;
 }
 
 /**
- * The **200** download of a transformation route, with the headers
- * `transformedFileResponse` sets (2.0; 2.1 and 2.2 §1.3.1).
+ * A **200** with a converted file, fresh or saved (2.4), and the headers
+ * `convertedFileResponse` sets.
  */
-export const ApiTransformedFileResponse = ({
+export const ApiConvertedFileResponse = ({
   contentTypes,
   exampleFileName,
-}: ApiTransformedFileResponseOptions) =>
+  description = 'The converted file, as an attachment.',
+  headers = {},
+}: ApiConvertedFileResponseOptions) =>
   ApiResponse({
     status: 200,
-    description: 'The converted file, as an attachment.',
+    description,
     content: Object.fromEntries(
       contentTypes.map((contentType) => [
         contentType,
@@ -201,6 +225,37 @@ export const ApiTransformedFileResponse = ({
       'Cache-Control': {
         description: "The user's own data: no cache keeps a copy.",
         schema: { type: 'string', enum: ['no-store'] },
+      },
+      ...headers,
+    },
+  });
+
+/**
+ * The **200** of a transformation route (2.0; 2.1 and 2.2 §1.3.1): the file
+ * plus the two headers `transformedFileResponse` adds (2.4 §1.3.1).
+ */
+export const ApiTransformedFileResponse = (
+  options: Pick<
+    ApiConvertedFileResponseOptions,
+    'contentTypes' | 'exampleFileName'
+  >,
+) =>
+  ApiConvertedFileResponse({
+    ...options,
+    headers: {
+      [TRANSFORMATION_ID_HEADER]: {
+        description:
+          'The id of this transformation: the `id` of its history item and ' +
+          'the `itemId` of the download routes.',
+        schema: { type: 'string', format: 'uuid' },
+      },
+      [SAVE_STATUS_HEADER]: {
+        description:
+          '`not_requested` without `save=true`; `pending` when the result ' +
+          'is being saved in the background; `error` when saving could not ' +
+          'start (the file is still returned). The final state is ' +
+          '`storageStatus` in the history.',
+        schema: { type: 'string', enum: SAVE_STATUSES },
       },
     },
   });

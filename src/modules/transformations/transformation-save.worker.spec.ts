@@ -12,6 +12,7 @@ import {
   TransformationSaveWorker,
   type PendingSave,
 } from './transformation-save.worker';
+import { TransformationStorageAuditLogger } from './transformation-storage-audit.logger';
 import type { Transformation } from './transformation.entity';
 
 /**
@@ -28,7 +29,9 @@ describe('TransformationSaveWorker', () => {
 
   const row = (n = 1, tooOld = false): PendingSave => ({
     id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    userId: 'user-1',
     key: `transformations/${String(n).padStart(32, '0')}`,
+    size: 3,
     tooOld,
   });
 
@@ -96,6 +99,7 @@ describe('TransformationSaveWorker', () => {
         get: (key: keyof typeof config) => config[key],
       } as unknown as ConfigService,
       { addInterval } as unknown as SchedulerRegistry,
+      new TransformationStorageAuditLogger(),
     );
     lines = [];
     for (const level of ['log', 'warn', 'error'] as const) {
@@ -251,6 +255,50 @@ describe('TransformationSaveWorker', () => {
       area.read.mockResolvedValue({ status: 'not_found' });
 
       await expect(worker.runOnce()).resolves.toEqual(['skipped']);
+    });
+
+    it.each([
+      ['success', '', () => undefined],
+      [
+        'retry',
+        ' reason=storage_unavailable',
+        () => storage.write.mockResolvedValue({ status: 'unavailable' }),
+      ],
+      [
+        'error',
+        ' reason=copy_missing',
+        () => area.read.mockResolvedValue({ status: 'not_found' }),
+      ],
+      [
+        'error',
+        ' reason=save_timed_out',
+        () => {
+          pending = [row(1, true)];
+          storage.write.mockResolvedValue({ status: 'unavailable' });
+        },
+      ],
+    ])('writes one audit line: %s%s', async (result, reason, arrange) => {
+      arrange();
+
+      await worker.runOnce();
+
+      expect(lines).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `^transformation\\.storage action=save userId=user-1 transformationId=${row().id} size=3 result=${result}${reason} durationMs=\\d+$`,
+          ),
+        ),
+      ]);
+    });
+
+    it('writes no audit line when the row was already finished', async () => {
+      stillPending = false;
+
+      await worker.runOnce();
+      area.read.mockResolvedValue({ status: 'not_found' });
+      await worker.runOnce();
+
+      expect(lines).toEqual([]);
     });
 
     it('never logs the key', async () => {

@@ -77,7 +77,7 @@ describe('Text transformations OpenAPI document', () => {
       expect(schema?.properties).toMatchObject({
         file: { type: 'string', format: 'binary' },
         targetFormat: { type: 'string', enum: ['csv', 'json', 'xml', 'yaml'] },
-        save: { type: 'string', enum: ['true', 'false'] },
+        save: { type: 'string', enum: ['true', 'false'], default: 'false' },
       });
     });
 
@@ -100,6 +100,8 @@ describe('Text transformations OpenAPI document', () => {
           'Cache-Control',
           'Content-Disposition',
           'X-Content-Type-Options',
+          'X-Save-Status',
+          'X-Transformation-Id',
         ].sort(),
       );
       expect(JSON.stringify(ok.headers)).toContain('converted.');

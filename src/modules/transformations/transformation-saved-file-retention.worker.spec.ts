@@ -3,7 +3,10 @@ import type { SchedulerRegistry } from '@nestjs/schedule';
 import type { Repository } from 'typeorm';
 
 import type { ConfigService } from '@/core/config/config.service';
-import type { TransformationRemover } from './transformation-remover';
+import type {
+  SavedFile,
+  TransformationRemover,
+} from './transformation-remover';
 import {
   SAVED_FILE_RETENTION_INTERVAL_NAME,
   SAVED_FILE_RETENTION_STARTUP_DELAY_MS,
@@ -22,7 +25,7 @@ describe('TransformationSavedFileRetentionWorker', () => {
     TRANSFORMATION_SAVED_FILE_CLEANUP_INTERVAL_MS: 86_400_000,
   };
 
-  let expired: { id: string; key: string }[];
+  let expired: SavedFile[];
   /** Every storage and `UPDATE` call, in order. */
   let calls: string[];
   let query: jest.Mock;
@@ -37,7 +40,9 @@ describe('TransformationSavedFileRetentionWorker', () => {
   const seed = (count: number): void => {
     expired = Array.from({ length: count }, (_, i) => ({
       id: `id-${i}`,
+      userId: 'user-1',
       key: `key-${i}`,
+      size: 5,
     }));
   };
 
@@ -54,7 +59,7 @@ describe('TransformationSavedFileRetentionWorker', () => {
       expired = expired.filter(({ id }) => !ids.includes(id));
       return Promise.resolve([[], before - expired.length]);
     });
-    deleteObject = jest.fn((key: string) => {
+    deleteObject = jest.fn(({ key }: SavedFile) => {
       calls.push(`delete ${key}`);
       return Promise.resolve(true);
     });
@@ -130,6 +135,10 @@ describe('TransformationSavedFileRetentionWorker', () => {
         'delete key-1',
         'clear id-0,id-1',
       ]);
+      expect(deleteObject).toHaveBeenCalledWith(
+        { id: 'id-0', userId: 'user-1', key: 'key-0', size: 5 },
+        'file_retention',
+      );
       expect(query).toHaveBeenLastCalledWith(
         expect.stringContaining('stored_file_key = NULL'),
         [['id-0', 'id-1'], 'error', 'expired'],

@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import { buffer } from 'node:stream/consumers';
 
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
@@ -13,6 +14,10 @@ import {
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import { TransformationPendingArea } from './transformation-pending-area';
+import {
+  TransformationStorageAuditLogger,
+  type SaveAuditEvent,
+} from './transformation-storage-audit.logger';
 import { Transformation } from './transformation.entity';
 import {
   TransformationStorageErrorCode,
@@ -25,7 +30,11 @@ export const TRANSFORMATION_SAVE_INTERVAL_NAME = 'transformation-save';
 /** What the worker needs from a `pending` row. */
 export interface PendingSave {
   id: string;
+  /** For the audit log only, like `size`. */
+  userId: string;
   key: string;
+  /** Bytes of the result. */
+  size: number;
   /** Older than `TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS`: the last try. */
   tooOld: boolean;
 }
@@ -74,6 +83,9 @@ const REQUEUE_ON_CONFLICT = `ON CONFLICT (object_key) DO UPDATE
  * to `storage_cleanup_jobs` (1.5), whose worker deletes it with retries.
  * This happens when the row was deleted during the write, and on `error`,
  * where an earlier write may have succeeded without being recorded.
+ *
+ * Every try writes one audit line (§1.5) with its own duration, except a
+ * `skipped` one: whoever changed the row has already logged the outcome.
  */
 @Injectable()
 export class TransformationSaveWorker implements OnModuleInit {
@@ -89,6 +101,7 @@ export class TransformationSaveWorker implements OnModuleInit {
     private readonly pendingArea: TransformationPendingArea,
     private readonly configService: ConfigService,
     private readonly schedulerRegistry: SchedulerRegistry,
+    private readonly audit: TransformationStorageAuditLogger,
   ) {}
 
   /** Not `@Interval()`: the decorator can't read the config. */
@@ -132,28 +145,47 @@ export class TransformationSaveWorker implements OnModuleInit {
   }
 
   private async process(row: PendingSave): Promise<SaveOutcome> {
+    const startedAt = performance.now();
+    const record = (outcome: Pick<SaveAuditEvent, 'result' | 'reason'>): void =>
+      this.audit.record({
+        action: 'save',
+        userId: row.userId,
+        transformationId: row.id,
+        size: row.size,
+        ...outcome,
+        durationMs: Math.round(performance.now() - startedAt),
+      });
+
     const result = await this.store(row.key);
     if (result === 'written') {
-      return this.finish(row);
+      const outcome = await this.finish(row);
+      if (outcome === 'available') {
+        record({ result: 'success' });
+      }
+      return outcome;
     }
-    if (result === 'copy_missing') {
-      return this.fail(row, TransformationStorageErrorCode.COPY_MISSING);
+    // `tooOld` is checked after the try, so even a row that waited through
+    // a long outage gets one more chance.
+    if (result === 'copy_missing' || row.tooOld) {
+      const reason =
+        result === 'copy_missing'
+          ? TransformationStorageErrorCode.COPY_MISSING
+          : TransformationStorageErrorCode.SAVE_TIMED_OUT;
+      const outcome = await this.fail(row, reason);
+      if (outcome === 'error') {
+        record({ result: 'error', reason });
+      }
+      return outcome;
     }
-    // Checked after the try, so even a row that waited through a long
-    // outage gets one more chance.
-    if (row.tooOld) {
-      return this.fail(row, TransformationStorageErrorCode.SAVE_TIMED_OUT);
-    }
-    this.logger.warn(
-      `Transformation save will retry, transformationId=${row.id}`,
-    );
+    record({ result: 'retry', reason: 'storage_unavailable' });
     return 'retry';
   }
 
   /** The database clock, so all instances agree on the age. */
   private selectPending(): Promise<PendingSave[]> {
     return this.transformationsRepository.query<PendingSave[]>(
-      `SELECT id, stored_file_key AS "key",
+      `SELECT id, user_id AS "userId", stored_file_key AS "key",
+              output_size AS "size",
               completed_at < now() - make_interval(secs => $1::float8 / 1000) AS "tooOld"
        FROM transformations
        WHERE storage_status = 'pending'
@@ -204,11 +236,7 @@ export class TransformationSaveWorker implements OnModuleInit {
       await this.queueCleanupIfUnused(row.key);
     }
     await this.deleteCopy(row);
-    if (updated === 0) {
-      return 'skipped';
-    }
-    this.logger.log(`Transformation saved, transformationId=${row.id}`);
-    return 'available';
+    return updated === 0 ? 'skipped' : 'available';
   }
 
   /**
@@ -241,13 +269,7 @@ export class TransformationSaveWorker implements OnModuleInit {
       ],
     );
     await this.deleteCopy(row);
-    if (jobs.length === 0) {
-      return 'skipped';
-    }
-    this.logger.error(
-      `Transformation save failed, transformationId=${row.id}, error=${code}`,
-    );
-    return 'error';
+    return jobs.length === 0 ? 'skipped' : 'error';
   }
 
   /**

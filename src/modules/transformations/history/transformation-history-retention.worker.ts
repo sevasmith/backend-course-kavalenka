@@ -153,7 +153,7 @@ export class TransformationHistoryRetentionWorker implements OnModuleInit {
         return result;
       }
 
-      if (!(await this.remover.deleteSavedObjects(rows))) {
+      if (!(await this.remover.deleteSavedObjects(rows, 'history_retention'))) {
         // Storage is down: keep the rows, they still point at the objects.
         result.stopped = true;
         this.logger.warn(

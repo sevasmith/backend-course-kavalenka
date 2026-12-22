@@ -126,23 +126,28 @@ describe('TransformationDownloadService', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  // Of these only the inconsistency is logged here; the audit interceptor
+  // logs every outcome with its reason.
   it.each([
-    ['not_found', 'object_missing'],
-    ['unavailable', 'storage'],
+    [
+      'not_found',
+      [
+        [
+          `Saved transformation is inconsistent, transformationId=${ITEM}, reason=object_missing`,
+        ],
+      ],
+    ],
+    ['unavailable', []],
   ])(
-    'answers 503 when storage says %s, and logs %s without the key',
-    async (status, reason) => {
+    'answers 503 when storage says %s, and logs only an inconsistency',
+    async (status, logged) => {
       read.mockResolvedValue({ status });
 
       await expect(failure()).resolves.toEqual({
         status: 503,
         code: 'service_unavailable',
       });
-      expect(logError.mock.calls).toEqual([
-        [
-          `Transformation download failed, transformationId=${ITEM}, reason=${reason}`,
-        ],
-      ]);
+      expect(logError.mock.calls).toEqual(logged);
     },
   );
 
@@ -156,7 +161,7 @@ describe('TransformationDownloadService', () => {
     });
     expect(stream.destroyed).toBe(true);
     expect(logError).toHaveBeenCalledWith(
-      `Transformation download failed, transformationId=${ITEM}, reason=size_mismatch`,
+      `Saved transformation is inconsistent, transformationId=${ITEM}, reason=size_mismatch`,
     );
   });
 
@@ -172,11 +177,7 @@ describe('TransformationDownloadService', () => {
       status: 503,
       code: 'service_unavailable',
     });
-    expect(logError.mock.calls).toEqual([
-      [
-        `Transformation download failed, transformationId=${ITEM}, reason=storage`,
-      ],
-    ]);
+    expect(logError).not.toHaveBeenCalled();
   });
 
   it('answers 503 on a database error and logs only its name', async () => {
@@ -188,7 +189,7 @@ describe('TransformationDownloadService', () => {
     });
     expect(logError.mock.calls).toEqual([
       [
-        `Transformation download failed, transformationId=${ITEM}, reason=database, error=TypeError`,
+        `Transformation download lookup failed, transformationId=${ITEM}, error=TypeError`,
       ],
     ]);
   });

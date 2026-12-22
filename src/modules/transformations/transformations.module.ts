@@ -12,6 +12,7 @@ import { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationSaveWorker } from './transformation-save.worker';
 import { TransformationSavedFileRetentionWorker } from './transformation-saved-file-retention.worker';
 import { TransformationService } from './transformation.service';
+import { TransformationStorageAuditLogger } from './transformation-storage-audit.logger';
 import { TransformationTempArea } from './transformation-temp-area';
 import { TransformationsEraser } from './transformations.eraser';
 import { TransformerRegistry } from './transformer.registry';
@@ -38,12 +39,18 @@ import { TransformerRegistry } from './transformer.registry';
     TransformationPendingArea,
     TransformationRunner,
     TransformationAuditLogger,
+    TransformationStorageAuditLogger,
     TransformationService,
     TransformationRemover,
     TransformationsEraser,
     TransformationSaveWorker,
     TransformationSavedFileRetentionWorker,
   ],
-  exports: [TransformerRegistry, TransformationService, TransformationRemover],
+  exports: [
+    TransformerRegistry,
+    TransformationService,
+    TransformationRemover,
+    TransformationStorageAuditLogger,
+  ],
 })
 export class TransformationsModule {}

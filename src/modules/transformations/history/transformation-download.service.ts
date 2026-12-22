@@ -86,6 +86,10 @@ const OUTPUT_BY_FORMAT = new Map(
  *
  * All 404s are the same, so the answer never tells that someone else's
  * item exists (IDOR).
+ *
+ * Every outcome is logged by `TransformationDownloadAuditInterceptor`. This
+ * service only logs what that line can't say: the class of a database error
+ * and the inconsistency event.
  */
 @Injectable()
 export class TransformationDownloadService {
@@ -121,15 +125,15 @@ export class TransformationDownloadService {
     // Before `read()`: throwing after it would leak the open stream.
     const output = OUTPUT_BY_FORMAT.get(row.targetFormat);
     if (!output) {
-      throw this.unavailable(itemId, 'unknown_format');
+      throw new TransformationDownloadUnavailableError('unknown_format');
     }
 
     const result = await this.storage.read(row.key);
-    if (result.status !== 'found') {
-      throw this.unavailable(
-        itemId,
-        result.status === 'not_found' ? 'object_missing' : 'storage',
-      );
+    if (result.status === 'not_found') {
+      throw this.inconsistent(itemId, 'object_missing');
+    }
+    if (result.status === 'unavailable') {
+      throw new TransformationDownloadUnavailableError('storage');
     }
 
     const { stream, size } = result;
@@ -137,11 +141,11 @@ export class TransformationDownloadService {
     // client would wait for bytes that never come.
     if (size !== undefined && size !== row.outputSize) {
       stream.destroy();
-      throw this.unavailable(itemId, 'size_mismatch');
+      throw this.inconsistent(itemId, 'size_mismatch');
     }
     // The last moment a storage failure can still be a 503.
     if (!(await waitForStreamStart(stream))) {
-      throw this.unavailable(itemId, 'storage');
+      throw new TransformationDownloadUnavailableError('storage');
     }
 
     return { ...output, stream, size: row.outputSize };
@@ -167,25 +171,25 @@ export class TransformationDownloadService {
       );
       return row;
     } catch (error) {
-      throw this.unavailable(itemId, 'database', error);
+      // Only the name: the message may contain the SQL and its values.
+      this.logger.error(
+        `Transformation download lookup failed, transformationId=${itemId}, error=${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      throw new TransformationDownloadUnavailableError('database');
     }
   }
 
   /**
-   * Logs the reason and builds the 503. Never the key; of a database error
-   * only its name, because the message may contain the SQL and its values.
-   *
-   * `object_missing` and `size_mismatch` are the inconsistency events of
-   * theory 2.4 §1.3.2.
+   * The inconsistency event of theory 2.4 §1.3.2: the row and storage
+   * disagree, which no retry fixes. Separate from the audit line, because
+   * it is about the data, not about who asked for it. Never the key.
    */
-  private unavailable(
+  private inconsistent(
     itemId: string,
-    reason: TransformationDownloadFailureReason,
-    error?: unknown,
+    reason: 'object_missing' | 'size_mismatch',
   ): TransformationDownloadUnavailableError {
-    const cause = error instanceof Error ? `, error=${error.name}` : '';
     this.logger.error(
-      `Transformation download failed, transformationId=${itemId}, reason=${reason}${cause}`,
+      `Saved transformation is inconsistent, transformationId=${itemId}, reason=${reason}`,
     );
     return new TransformationDownloadUnavailableError(reason);
   }

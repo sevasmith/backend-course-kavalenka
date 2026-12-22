@@ -31,7 +31,9 @@ describe('TransformationsEraser', () => {
   const seed = (count: number): void => {
     table = Array.from({ length: count }, (_, i) => ({
       id: `id-${i}`,
+      userId,
       key: `key-${i}`,
+      size: 5,
       storageStatus: 'available',
     }));
   };
@@ -73,6 +75,11 @@ describe('TransformationsEraser', () => {
       [userId, ERASER_BATCH_SIZE],
     );
     expect(table).toEqual([]);
+    // The cause that keeps the user id out of the audit lines.
+    expect(deleteSavedObjects).toHaveBeenCalledWith(
+      expect.anything(),
+      'user_deletion',
+    );
     expect(deleteSavedObjects.mock.invocationCallOrder[0]).toBeLessThan(
       deleteRows.mock.invocationCallOrder[0],
     );

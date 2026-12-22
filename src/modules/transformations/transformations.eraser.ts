@@ -49,8 +49,9 @@ export class TransformationsEraser implements UserDataEraser, OnModuleInit {
 
   /**
    * The contract also passes `deletionJobId`; this eraser does not need it.
-   * Nothing is logged here: the worker logs the result code, and the user
-   * id must never reach a log from an eraser.
+   * Nothing is logged here: the worker logs the result code. The remover
+   * writes an audit line per saved file (2.4), but for `user_deletion`
+   * without the user id, which must never reach a log from an eraser.
    *
    * Batches until no row is left. That also picks up a row whose save has
    * just finished. No new rows appear: `TransformationService` adds one
@@ -63,7 +64,7 @@ export class TransformationsEraser implements UserDataEraser, OnModuleInit {
         if (rows.length === 0) {
           return { outcome: 'succeeded' };
         }
-        if (!(await this.remover.deleteSavedObjects(rows))) {
+        if (!(await this.remover.deleteSavedObjects(rows, 'user_deletion'))) {
           // Keep the rows: they still point at the objects.
           return {
             outcome: 'retryable_failure',

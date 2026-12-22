@@ -37,7 +37,9 @@ describe('TransformationHistoryRetentionWorker', () => {
   const rows = (count: number, from = 0): RemovableTransformation[] =>
     Array.from({ length: count }, (_, i) => ({
       id: `id-${from + i}`,
+      userId: 'user-1',
       key: `key-${from + i}`,
+      size: 5,
       storageStatus: 'available',
     }));
 
@@ -184,7 +186,10 @@ describe('TransformationHistoryRetentionWorker', () => {
 
       await worker.runOnce();
 
-      expect(deleteSavedObjects).toHaveBeenCalledWith(rows(2));
+      expect(deleteSavedObjects).toHaveBeenCalledWith(
+        rows(2),
+        'history_retention',
+      );
       expect(deleteSavedObjects.mock.invocationCallOrder[0]).toBeLessThan(
         deleteRows.mock.invocationCallOrder[0],
       );

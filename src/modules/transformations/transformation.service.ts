@@ -14,6 +14,7 @@ import {
   TransformationAuditLogger,
   type TransformationAttempt,
 } from './transformation-audit.logger';
+import { TransformationStorageAuditLogger } from './transformation-storage-audit.logger';
 import { Transformation } from './transformation.entity';
 import {
   errorCodeOf,
@@ -159,6 +160,7 @@ export class TransformationService {
     @InjectRepository(Transformation)
     private readonly history: Repository<Transformation>,
     private readonly audit: TransformationAuditLogger,
+    private readonly storageAudit: TransformationStorageAuditLogger,
   ) {}
 
   async transform<F extends string, P>(
@@ -298,6 +300,19 @@ export class TransformationService {
       if (outcome.status === TransformationStatus.ERROR) {
         throw outcome.error;
       }
+      // This result never reaches the save worker, which logs all the
+      // others. Only now, because the line needs the row's id.
+      if (saving.status === TransformationStorageStatus.ERROR) {
+        this.storageAudit.record({
+          action: 'save',
+          userId: attempt.userId,
+          transformationId: record.id,
+          size: outcome.size,
+          result: 'error',
+          reason: saving.errorCode,
+          durationMs: saving.durationMs,
+        });
+      }
       // Logged, not stored: `transformations` has no columns for them.
       attempt.width = outcome.width;
       attempt.height = outcome.height;
@@ -352,6 +367,7 @@ export class TransformationService {
    */
   private async putSaveCopy(outputPath: string): Promise<SaveRequest> {
     const key = generateSavedResultKey();
+    const startedAt = performance.now();
     try {
       await this.pendingArea.put(key, outputPath);
       return {
@@ -360,13 +376,15 @@ export class TransformationService {
         errorCode: null,
       };
     } catch (error) {
-      // Only the code: the error message holds the path.
+      // The system code (e.g. `ENOSPC`) is the one thing the audit line
+      // can't say. Only the code: the error message holds the path.
       const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
       this.logger.warn(`Transformation save copy failed, code=${code}`);
       return {
         status: TransformationStorageStatus.ERROR,
         key: null,
         errorCode: TransformationStorageErrorCode.COPY_FAILED,
+        durationMs: elapsedMs(startedAt),
       };
     }
   }
@@ -441,6 +459,8 @@ type SaveRequest =
       status: typeof TransformationStorageStatus.ERROR;
       key: null;
       errorCode: TransformationStorageErrorCode;
+      /** Of the failed copy; for the audit log, not stored. */
+      durationMs: number;
     };
 
 const NOT_REQUESTED: SaveRequest = {

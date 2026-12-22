@@ -40,6 +40,7 @@ import {
   TransformationService,
   type TransformationOperation,
 } from './transformation.service';
+import type { TransformationStorageAuditLogger } from './transformation-storage-audit.logger';
 import { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationTempArea } from './transformation-temp-area';
 import type { TransformationJob } from './transformation-process';
@@ -91,6 +92,7 @@ describe('TransformationService', () => {
   let findUser: jest.Mock;
   let service: TransformationService;
   let audit: jest.Mock<void, [TransformationAttempt]>;
+  let storageAudit: jest.Mock;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'transformation-service-'));
@@ -141,6 +143,7 @@ describe('TransformationService', () => {
     };
 
     audit = jest.fn<void, [TransformationAttempt]>();
+    storageAudit = jest.fn();
     service = new TransformationService(
       registry,
       tempArea,
@@ -148,6 +151,7 @@ describe('TransformationService', () => {
       { run } as unknown as TransformationRunner,
       { ...history, manager } as unknown as Repository<Transformation>,
       { attempt: audit } as unknown as TransformationAuditLogger,
+      { record: storageAudit } as unknown as TransformationStorageAuditLogger,
     );
 
     jest
@@ -450,6 +454,8 @@ describe('TransformationService', () => {
       const result = await transform(saving);
 
       expect(result.saveStatus).toBe('pending');
+      // The save worker logs the outcome.
+      expect(storageAudit).not.toHaveBeenCalled();
       const { storedFileKey } = savedRow();
       expect(storedFileKey).toMatch(/^transformations\/[0-9a-f]{32}$/);
       expect(savedRow()).toMatchObject({
@@ -490,6 +496,19 @@ describe('TransformationService', () => {
       });
       expect(await text(result.file)).toBe(OUTPUT);
       expect(auditLine().result).toBe('success');
+      expect(storageAudit.mock.calls).toEqual([
+        [
+          {
+            action: 'save',
+            userId: 'user-1',
+            transformationId: 'transformation-1',
+            size: OUTPUT.length,
+            result: 'error',
+            reason: 'copy_failed',
+            durationMs: expect.any(Number) as number,
+          },
+        ],
+      ]);
     });
 
     it.each([

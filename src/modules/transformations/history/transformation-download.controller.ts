@@ -11,6 +11,8 @@ import { ParamFormat } from '@/core/http/param-format.guard';
 import { ActorUserId, RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { TRANSFORMATION_ID_PATTERN } from '../transformation-id';
 import { convertedFileResponse } from '../transformed-file-response';
+import { ApiTransformationDownloadDocs } from './transformation-download-api-docs';
+import { TransformationDownloadAudit } from './transformation-download-audit.interceptor';
 import { TransformationDownloadService } from './transformation-download.service';
 
 /**
@@ -38,6 +40,8 @@ export class TransformationDownloadController {
   @Get('history/:itemId/download')
   @ParamFormat({ itemId: TRANSFORMATION_ID_PATTERN })
   @RequirePermission('transformations', 'download')
+  @TransformationDownloadAudit('self')
+  @ApiTransformationDownloadDocs()
   async downloadOwn(
     @ActorUserId() actorUserId: string,
     @Param('itemId') itemId: string,

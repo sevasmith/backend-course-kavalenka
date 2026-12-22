@@ -18,8 +18,9 @@ import { INVALID_SESSION_MESSAGE } from '@/modules/auth/auth.types';
 import { TransformerErrorCode } from './transformer.types';
 
 /**
- * Every error a transformation route answers with (2.0 §1.4, task 10), in
- * one place, so the whole table can be read and tested at once.
+ * Every error a convert route answers with (2.0 §1.4, task 10), in one
+ * place, so the whole table can be read and tested at once. The download
+ * routes (2.4) have their own: see `TransformationDownloadService`.
  *
  * | Status | `code`                   | Thrown by                                      |
  * | ------ | ------------------------ | ---------------------------------------------- |

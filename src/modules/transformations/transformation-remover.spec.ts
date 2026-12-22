@@ -5,6 +5,10 @@ import { generateSavedResultKey } from './saved-result-key';
 import type { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationRemover } from './transformation-remover';
 import type { RemovableTransformation } from './transformation-remover';
+import type {
+  DeleteAuditEvent,
+  TransformationStorageAuditLogger,
+} from './transformation-storage-audit.logger';
 import type { Transformation } from './transformation.entity';
 
 /** The `DELETE` itself runs against a real database in the e2e tests. */
@@ -14,18 +18,25 @@ describe('TransformationRemover', () => {
   let deleteCopy: jest.Mock;
   let deleteObject: jest.Mock;
   let remover: TransformationRemover;
+  let events: DeleteAuditEvent[];
+
+  const deleteAll = (rows: RemovableTransformation[]) =>
+    remover.deleteSavedObjects(rows, 'history_retention');
 
   const row = (
     storageStatus: RemovableTransformation['storageStatus'],
     key: string | null = generateSavedResultKey(),
   ): RemovableTransformation => ({
     id: `id-${storageStatus}`,
+    userId: 'user-1',
     key,
+    size: 5,
     storageStatus,
   });
 
   beforeEach(() => {
     calls = [];
+    events = [];
     query = jest.fn().mockResolvedValue([[], 2]);
     deleteCopy = jest.fn((key: string) => {
       calls.push(`copy ${key}`);
@@ -39,6 +50,9 @@ describe('TransformationRemover', () => {
       { query } as unknown as Repository<Transformation>,
       { delete: deleteObject } as unknown as StorageAdapter,
       { delete: deleteCopy } as unknown as TransformationPendingArea,
+      {
+        record: (event: DeleteAuditEvent) => events.push(event),
+      } as unknown as TransformationStorageAuditLogger,
     );
   });
 
@@ -48,7 +62,7 @@ describe('TransformationRemover', () => {
       const available = row('available');
 
       await expect(
-        remover.deleteSavedObjects([
+        deleteAll([
           pending,
           row('not_requested', null),
           row('error', null),
@@ -67,16 +81,14 @@ describe('TransformationRemover', () => {
       deleteCopy.mockResolvedValue({ status: 'not_found' });
       deleteObject.mockResolvedValue({ status: 'not_found' });
 
-      await expect(remover.deleteSavedObjects([row('pending')])).resolves.toBe(
-        true,
-      );
+      await expect(deleteAll([row('pending')])).resolves.toBe(true);
     });
 
     it('stops at the first object storage could not delete', async () => {
       deleteObject.mockResolvedValue({ status: 'unavailable' });
 
       await expect(
-        remover.deleteSavedObjects([row('available'), row('available')]),
+        deleteAll([row('available'), row('available')]),
       ).resolves.toBe(false);
       expect(deleteObject).toHaveBeenCalledTimes(1);
     });
@@ -84,24 +96,61 @@ describe('TransformationRemover', () => {
     it('fails when the waiting copy could not be deleted', async () => {
       deleteCopy.mockResolvedValue({ status: 'unavailable' });
 
-      await expect(remover.deleteSavedObjects([row('pending')])).resolves.toBe(
-        false,
-      );
+      await expect(deleteAll([row('pending')])).resolves.toBe(false);
     });
 
     it('treats a throwing adapter as unavailable', async () => {
       deleteObject.mockRejectedValue(new Error('secret-key'));
 
-      await expect(
-        remover.deleteSavedObjects([row('available')]),
-      ).resolves.toBe(false);
+      await expect(deleteAll([row('available')])).resolves.toBe(false);
     });
 
     it('never asks the waiting area about a key it would refuse', async () => {
-      await expect(
-        remover.deleteSavedObjects([row('available', 'other/key')]),
-      ).resolves.toBe(true);
+      await expect(deleteAll([row('available', 'other/key')])).resolves.toBe(
+        true,
+      );
       expect(calls).toEqual(['object other/key']);
+    });
+  });
+
+  describe('audit', () => {
+    it('logs one event per saved file, without its key', async () => {
+      await deleteAll([row('available'), row('not_requested', null)]);
+
+      expect(events).toEqual([
+        {
+          action: 'delete',
+          cause: 'history_retention',
+          userId: 'user-1',
+          transformationId: 'id-available',
+          size: 5,
+          result: 'success',
+          durationMs: expect.any(Number) as number,
+        },
+      ]);
+    });
+
+    it.each([
+      ['found', 'not_found', { result: 'success' }],
+      ['not_found', 'found', { result: 'success' }],
+      [
+        'not_found',
+        'not_found',
+        { result: 'success', reason: 'already_missing' },
+      ],
+      [
+        'found',
+        'unavailable',
+        { result: 'retry', reason: 'storage_unavailable' },
+      ],
+    ])('copy %s, object %s → %j', async (copy, object, expected) => {
+      deleteCopy.mockResolvedValue({ status: copy });
+      deleteObject.mockResolvedValue({ status: object });
+
+      await deleteAll([row('pending')]);
+
+      const [{ result, reason }] = events;
+      expect({ result, reason }).toEqual({ reason: undefined, ...expected });
     });
   });
 

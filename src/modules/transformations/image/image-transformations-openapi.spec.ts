@@ -81,7 +81,7 @@ describe('Image transformations OpenAPI document', () => {
         file: { type: 'string', format: 'binary' },
         targetFormat: { type: 'string', enum: ['png', 'jpeg'] },
         options: { type: 'string' },
-        save: { type: 'string', enum: ['true', 'false'] },
+        save: { type: 'string', enum: ['true', 'false'], default: 'false' },
       });
     });
 
@@ -100,6 +100,8 @@ describe('Image transformations OpenAPI document', () => {
           'Cache-Control',
           'Content-Disposition',
           'X-Content-Type-Options',
+          'X-Save-Status',
+          'X-Transformation-Id',
         ].sort(),
       );
       expect(JSON.stringify(ok.headers)).toContain('converted.jpeg');

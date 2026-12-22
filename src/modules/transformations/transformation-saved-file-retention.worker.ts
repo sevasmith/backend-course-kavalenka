@@ -4,7 +4,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
-import { TransformationRemover } from './transformation-remover';
+import {
+  SAVED_FILE_COLUMNS,
+  TransformationRemover,
+} from './transformation-remover';
+import type { SavedFile } from './transformation-remover';
 import { Transformation } from './transformation.entity';
 import {
   TransformationStorageErrorCode,
@@ -25,12 +29,6 @@ export const SAVED_FILE_RETENTION_STARTUP_TIMEOUT_NAME =
  * history retention (60 s), so the two don't start together.
  */
 export const SAVED_FILE_RETENTION_STARTUP_DELAY_MS = 90 * 1000;
-
-/** What the worker needs from an expired row. */
-interface ExpiredFile {
-  id: string;
-  key: string;
-}
 
 /** What one run did, for logs and tests. Counts only, never ids or keys. */
 export interface SavedFileRetentionResult {
@@ -161,9 +159,9 @@ export class TransformationSavedFileRetentionWorker implements OnModuleInit {
    * with it too, the same way as in the download. Only `available` rows
    * have a deadline (`CHK_transformations_storage_state`).
    */
-  private selectExpiredBatch(batchSize: number): Promise<ExpiredFile[]> {
-    return this.transformationsRepository.query<ExpiredFile[]>(
-      `SELECT id, stored_file_key AS "key"
+  private selectExpiredBatch(batchSize: number): Promise<SavedFile[]> {
+    return this.transformationsRepository.query<SavedFile[]>(
+      `SELECT ${SAVED_FILE_COLUMNS}
        FROM transformations
        WHERE stored_file_until <= now()
        ORDER BY stored_file_until
@@ -176,13 +174,13 @@ export class TransformationSavedFileRetentionWorker implements OnModuleInit {
    * Step 2, one at a time. Returns the ids whose object is gone, and stops
    * at the first failure: the next calls would most likely fail too.
    */
-  private async deleteObjects(files: ExpiredFile[]): Promise<string[]> {
+  private async deleteObjects(files: SavedFile[]): Promise<string[]> {
     const deletedIds: string[] = [];
-    for (const { id, key } of files) {
-      if (!(await this.remover.deleteSavedObject(key))) {
+    for (const file of files) {
+      if (!(await this.remover.deleteSavedObject(file, 'file_retention'))) {
         break;
       }
-      deletedIds.push(id);
+      deletedIds.push(file.id);
     }
     return deletedIds;
   }

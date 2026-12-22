@@ -15,6 +15,8 @@ import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import { UsersService } from '@/modules/users/users.service';
 import { TRANSFORMATION_ID_PATTERN } from '../transformation-id';
 import { convertedFileResponse } from '../transformed-file-response';
+import { ApiAdminTransformationDownloadDocs } from './transformation-download-api-docs';
+import { TransformationDownloadAudit } from './transformation-download-audit.interceptor';
 import { TransformationDownloadService } from './transformation-download.service';
 
 /**
@@ -48,6 +50,8 @@ export class AdminTransformationDownloadController {
   @Get(':userId/transformations/history/:itemId/download')
   @ParamFormat({ userId: USER_ID_PATTERN, itemId: TRANSFORMATION_ID_PATTERN })
   @RequirePermission('transformations', 'download_any')
+  @TransformationDownloadAudit('admin')
+  @ApiAdminTransformationDownloadDocs()
   async downloadOfUser(
     @Param('userId') userId: string,
     @Param('itemId') itemId: string,
