@@ -22,7 +22,8 @@ import { TransformationHistoryService } from './transformation-history.service';
  * (2.4).
  *
  * - `TransformationsModule` gives the shared `TransformerRegistry`: the
- *   query pipe checks `sourceFormat` / `targetFormat` against it.
+ *   query pipe checks `sourceFormat` / `targetFormat` against it. It also
+ *   gives the `TransformationRemover` of the retention worker.
  * - `TransformationsReadinessModule` gives the cursor key ring. It is the
  *   same instance the readiness check reads, so "ready" means the keys
  *   this module signs with are ready.

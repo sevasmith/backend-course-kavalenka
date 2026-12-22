@@ -6,6 +6,7 @@ import { StorageModule } from '@/core/storage/storage.module';
 
 import { TransformationAuditLogger } from './transformation-audit.logger';
 import { Transformation } from './transformation.entity';
+import { TransformationRemover } from './transformation-remover';
 import { TransformationRunner } from './transformation-runner';
 import { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationSaveWorker } from './transformation-save.worker';
@@ -38,10 +39,11 @@ import { TransformerRegistry } from './transformer.registry';
     TransformationRunner,
     TransformationAuditLogger,
     TransformationService,
+    TransformationRemover,
     TransformationsEraser,
     TransformationSaveWorker,
     TransformationSavedFileRetentionWorker,
   ],
-  exports: [TransformerRegistry, TransformationService],
+  exports: [TransformerRegistry, TransformationService, TransformationRemover],
 })
 export class TransformationsModule {}

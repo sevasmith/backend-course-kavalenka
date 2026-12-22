@@ -4,6 +4,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
+import {
+  REMOVABLE_COLUMNS,
+  TransformationRemover,
+} from '../transformation-remover';
+import type { RemovableTransformation } from '../transformation-remover';
 import { Transformation } from '../transformation.entity';
 
 /** The name of the interval in the `SchedulerRegistry`. */
@@ -40,15 +45,13 @@ export interface HistoryRetentionResult {
  *
  * Each run repeats one batch until a batch comes back short:
  *
- * 1. Select up to `TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE` ids with
+ * 1. Select up to `TRANSFORMATION_HISTORY_CLEANUP_BATCH_SIZE` rows with
  *    `created_at < now() - TRANSFORMATION_HISTORY_RETENTION_DAYS`, oldest
  *    first. The database clock, not the app clock, so all instances agree
  *    on what is old.
- * 2. Delete their saved objects first (2.4 fills this in), the same order
- *    as `TransformationsEraser`: the row is the only record of the object
- *    key, so deleting the row first and then failing on the object would
- *    leave a file no retry could find.
- * 3. Delete the rows by id.
+ * 2. Delete their saved objects (2.4) first: the row is the only record of
+ *    the object key (see `TransformationRemover`).
+ * 3. Delete the rows.
  *
  * Several instances: each runs its own timer, and two may select the same
  * batch. That is safe because every step is idempotent: a missing object
@@ -77,6 +80,7 @@ export class TransformationHistoryRetentionWorker implements OnModuleInit {
   constructor(
     @InjectRepository(Transformation)
     private readonly transformationsRepository: Repository<Transformation>,
+    private readonly remover: TransformationRemover,
     private readonly configService: ConfigService,
     private readonly schedulerRegistry: SchedulerRegistry,
   ) {}
@@ -143,13 +147,13 @@ export class TransformationHistoryRetentionWorker implements OnModuleInit {
     };
 
     for (;;) {
-      const ids = await this.selectExpiredBatch(batchSize);
+      const rows = await this.selectExpiredBatch(batchSize);
       result.batches += 1;
-      if (ids.length === 0) {
+      if (rows.length === 0) {
         return result;
       }
 
-      if (!(await this.deleteSavedObjects(ids))) {
+      if (!(await this.remover.deleteSavedObjects(rows))) {
         // Storage is down: keep the rows, they still point at the objects.
         result.stopped = true;
         this.logger.warn(
@@ -158,18 +162,18 @@ export class TransformationHistoryRetentionWorker implements OnModuleInit {
         return result;
       }
 
-      result.deleted += await this.deleteRows(ids);
+      result.deleted += await this.remover.deleteRows(rows);
 
       // A short batch was the last one. Rows that only now got old are
       // left for the next run, so a run always ends.
-      if (ids.length < batchSize) {
+      if (rows.length < batchSize) {
         return result;
       }
     }
   }
 
   /**
-   * The ids of the oldest rows past the retention period. `make_interval`
+   * The oldest rows past the retention period. `make_interval`
    * keeps the number of days a parameter, not part of the SQL text.
    *
    * Ordered by `created_at` only: the `IDX_transformations_created_at`
@@ -177,41 +181,18 @@ export class TransformationHistoryRetentionWorker implements OnModuleInit {
    * Adding `id` would force a sort of every old row, and the order of rows
    * with the same time does not matter for a deletion.
    */
-  private async selectExpiredBatch(batchSize: number): Promise<string[]> {
+  private selectExpiredBatch(
+    batchSize: number,
+  ): Promise<RemovableTransformation[]> {
     const retentionDays = this.configService.get(
       'TRANSFORMATION_HISTORY_RETENTION_DAYS',
     );
-    const rows = await this.transformationsRepository.query<{ id: string }[]>(
-      `SELECT id FROM transformations
+    return this.transformationsRepository.query<RemovableTransformation[]>(
+      `SELECT ${REMOVABLE_COLUMNS} FROM transformations
        WHERE created_at < now() - make_interval(days => $1)
        ORDER BY created_at
        LIMIT $2`,
       [retentionDays, batchSize],
     );
-    return rows.map((row) => row.id);
-  }
-
-  /**
-   * Step 2: delete the saved objects of these rows. `true` when they are
-   * all gone.
-   *
-   * 2.3 has no saved results: `save=true` and the storage columns come
-   * with 2.4. 2.4 fills this in: read the stored keys of these rows, call
-   * `StorageAdapter.delete()` for each, treat `not_found` as deleted
-   * (theory 2.3: "the absence of the object is considered an already
-   * completed cleanup") and `unavailable` as `false`.
-   */
-  private deleteSavedObjects(ids: string[]): Promise<boolean> {
-    void ids;
-    return Promise.resolve(true);
-  }
-
-  /** Step 3. Returns the rows this instance actually deleted. */
-  private async deleteRows(ids: string[]): Promise<number> {
-    // TypeORM returns `[rows, affectedCount]` for a raw `DELETE`.
-    const [, deleted] = await this.transformationsRepository.query<
-      [unknown[], number]
-    >(`DELETE FROM transformations WHERE id = ANY($1::uuid[])`, [ids]);
-    return deleted;
   }
 }
