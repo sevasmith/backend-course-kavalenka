@@ -194,7 +194,9 @@ describe('TransformationSavedFileRetentionWorker', () => {
 
       await worker.tick();
 
-      const lines = [...log.mock.calls, ...warn.mock.calls].flat().join('\n');
+      const lines = [log, warn]
+        .flatMap((spy) => spy.mock.calls as string[][])
+        .join('\n');
       expect(lines).toContain('expired=1, batches=1, stopped=true');
       expect(lines).toContain('reason=storage_unavailable');
       expect(lines).not.toMatch(/id-\d|key-\d/);
