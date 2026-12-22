@@ -9,9 +9,26 @@ export const STORAGE_ADAPTER = Symbol('STORAGE_ADAPTER');
 /**
  * The S3 client waits for a slow server with no limit by default. Fail fast
  * instead, so the API can answer 503 while the client is still waiting.
- * Applies to connecting and to waiting for the response headers.
+ * Applies to connecting and, separately, to the time from the start of a
+ * request to its response headers. For an upload that includes sending the
+ * body, so `write()` uses `s3WriteTimeoutMs` instead.
  */
 export const S3_TIMEOUT_MS = 5000;
+
+/** The slowest upload we still wait for: 1 MiB/s, about 8 Mbit/s. */
+export const S3_MIN_UPLOAD_BYTES_PER_SECOND = 1024 * 1024;
+
+/**
+ * Time limit of one upload try: the usual limit plus the time the body needs
+ * at the slowest accepted speed. A small avatar still fails after about 5 s,
+ * because a user waits for it (1.5); a 50 MiB transformation result, saved
+ * in the background (2.4), gets 55 s.
+ */
+export function s3WriteTimeoutMs(bytes: number): number {
+  return (
+    S3_TIMEOUT_MS + Math.ceil((bytes / S3_MIN_UPLOAD_BYTES_PER_SECOND) * 1000)
+  );
+}
 
 /**
  * Tries per S3 call, the first one included. The SDK default is 3, which
@@ -25,6 +42,8 @@ export const S3_MAX_ATTEMPTS = 2;
  *
  * - `found`: the object exists; `stream` yields its bytes. The caller must
  *   consume or destroy the stream, or the file handle / connection leaks.
+ *   `size` is the object's real size in bytes, when the storage reports it,
+ *   so a caller that knows the expected size can spot a broken object.
  * - `not_found`: there is no object under this key.
  * - `unavailable`: storage could not answer (disk error, network, auth).
  *
@@ -32,7 +51,7 @@ export const S3_MAX_ATTEMPTS = 2;
  * three cases, and none of them can leak a path or bucket name in an error.
  */
 export type StorageReadResult =
-  | { status: 'found'; stream: Readable }
+  | { status: 'found'; stream: Readable; size?: number }
   | { status: 'not_found' }
   | { status: 'unavailable' };
 

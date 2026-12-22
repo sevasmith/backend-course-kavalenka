@@ -12,6 +12,7 @@ import { ACCESS_TOKEN_COOKIE, buildOpenApiDocument } from '@/core/http/openapi';
 import {
   ApiTransformationErrors,
   ApiTransformationFileBody,
+  ApiTransformedFileResponse,
 } from './transformations-api-docs';
 
 /** A test-only route shaped like the 2.1 and 2.2 endpoints. */
@@ -30,6 +31,10 @@ class TransformationDocsTestController {
     maxFileBytes: 10 * 1024 * 1024,
     badRequest: 'an invalid `targetFormat`',
     supported: 'CSV → JSON, CSV → XML',
+  })
+  @ApiTransformedFileResponse({
+    contentTypes: ['application/json'],
+    exampleFileName: 'converted.json',
   })
   convert() {}
 
@@ -75,6 +80,18 @@ describe('Transformation OpenAPI decorators', () => {
       file: { type: 'string', format: 'binary' },
       targetFormat: { type: 'string', enum: ['json', 'xml'] },
       save: { type: 'boolean' },
+    });
+  });
+
+  it('documents the id and save status headers on the 200 (2.4)', () => {
+    const { headers } = op.responses['200'] as ResponseObject;
+
+    expect(headers?.['X-Transformation-Id']).toMatchObject({
+      schema: { type: 'string', format: 'uuid' },
+    });
+    // Never `available`: the background save finishes after the response.
+    expect(headers?.['X-Save-Status']).toMatchObject({
+      schema: { type: 'string', enum: ['not_requested', 'pending', 'error'] },
     });
   });
 

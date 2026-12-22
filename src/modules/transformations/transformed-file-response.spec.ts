@@ -3,13 +3,15 @@ import { Readable } from 'node:stream';
 import { StreamableFile } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 
+import type { TransformedFile } from './transformation.service';
 import { transformedFileResponse } from './transformed-file-response';
 
 describe('transformedFileResponse', () => {
   const header = jest.fn();
   const reply = { header } as unknown as FastifyReply;
-  const result = {
+  const result: TransformedFile = {
     transformationId: 'a1b2',
+    saveStatus: 'pending',
     contentType: 'image/jpeg',
     extension: 'jpeg',
     size: 3,
@@ -30,12 +32,23 @@ describe('transformedFileResponse', () => {
     });
   });
 
-  it('forbids sniffing and caching', () => {
+  it('forbids sniffing and caching, and names the attempt and its save status', () => {
     transformedFileResponse(reply, result);
 
     expect(header.mock.calls).toEqual([
       ['X-Content-Type-Options', 'nosniff'],
       ['Cache-Control', 'no-store'],
+      ['X-Transformation-Id', 'a1b2'],
+      ['X-Save-Status', 'pending'],
     ]);
   });
+
+  it.each(['not_requested', 'error'] as const)(
+    'sends X-Save-Status: %s as the service reported it',
+    (saveStatus) => {
+      transformedFileResponse(reply, { ...result, saveStatus });
+
+      expect(header).toHaveBeenCalledWith('X-Save-Status', saveStatus);
+    },
+  );
 });

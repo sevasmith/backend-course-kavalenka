@@ -4,6 +4,7 @@ import {
   HttpException,
   PayloadTooLargeException,
   ServiceUnavailableException,
+  UnauthorizedException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 
@@ -13,16 +14,18 @@ import {
   ErrorCode,
   isErrorCode,
 } from '@/core/http/api-error';
+import { INVALID_SESSION_MESSAGE } from '@/modules/auth/auth.types';
 import { TransformerErrorCode } from './transformer.types';
 
 /**
- * Every error a transformation route answers with (2.0 §1.4, task 10), in
- * one place, so the whole table can be read and tested at once.
+ * Every error a convert route answers with (2.0 §1.4, task 10), in one
+ * place, so the whole table can be read and tested at once. The download
+ * routes (2.4) have their own: see `TransformationDownloadService`.
  *
  * | Status | `code`                   | Thrown by                                      |
  * | ------ | ------------------------ | ---------------------------------------------- |
  * | 400    | `bad_request`            | upload reader, the operation's checks, a transformer's `bad_request` |
- * | 401    | `invalid_session`        | `AccessCheckGuard`, before the body is read    |
+ * | 401    | `invalid_session`        | `AccessCheckGuard`, before the body is read; history write, if the user stopped being `active` meanwhile |
  * | 403    | `csrf_rejected`          | `CsrfGuard`, before the body is read           |
  * | 403    | `permission_denied`      | `RbacGuard`, before the body is read           |
  * | 413    | `payload_too_large`      | upload reader (input), runner/temp area (result) |
@@ -31,7 +34,7 @@ import { TransformerErrorCode } from './transformer.types';
  * | 504    | `gateway_timeout`        | runner                                         |
  * | 500    | `internal_error`         | a crashed transformer or a bug (Note 5)        |
  *
- * The 401 and 403 rows come from the global guards in `AppModule`; they run
+ * Apart from that late 401, the 401 and 403 rows come from the global guards in `AppModule`; they run
  * before the handler, and the multipart body is read only in the handler,
  * so a refused request is never parsed.
  *
@@ -42,6 +45,13 @@ import { TransformerErrorCode } from './transformer.types';
 export const TransformationErrors = {
   badRequest(message: string): BadRequestException {
     return new BadRequestException(apiError(ErrorCode.BAD_REQUEST, message));
+  },
+
+  /** The same answer as `AccessCheckGuard` gives. */
+  invalidSession(): UnauthorizedException {
+    return new UnauthorizedException(
+      apiError(ErrorCode.INVALID_SESSION, INVALID_SESSION_MESSAGE),
+    );
   },
 
   payloadTooLarge(message: string): PayloadTooLargeException {

@@ -1,4 +1,11 @@
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -11,6 +18,7 @@ import {
   HttpStatus,
   PayloadTooLargeException,
   ServiceUnavailableException,
+  UnauthorizedException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
@@ -23,6 +31,7 @@ import {
   type TransformationAttempt,
 } from './transformation-audit.logger';
 import type { Transformation } from './transformation.entity';
+import { errorCodeOf } from './transformation-errors';
 import {
   TransformationRunner,
   TransformerCrashedError,
@@ -31,6 +40,8 @@ import {
   TransformationService,
   type TransformationOperation,
 } from './transformation.service';
+import type { TransformationStorageAuditLogger } from './transformation-storage-audit.logger';
+import { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationTempArea } from './transformation-temp-area';
 import type { TransformationJob } from './transformation-process';
 import { TransformationType } from './transformation.types';
@@ -67,6 +78,8 @@ const operation: TransformationOperation<
 
 describe('TransformationService', () => {
   let root: string;
+  let pendingRoot: string;
+  let pendingArea: TransformationPendingArea;
   let registry: TransformerRegistry;
   let run: jest.Mock<Promise<TransformerResult>, [TransformationJob]>;
   let history: {
@@ -76,14 +89,23 @@ describe('TransformationService', () => {
       [Partial<Transformation>]
     >;
   };
+  let findUser: jest.Mock;
   let service: TransformationService;
   let audit: jest.Mock<void, [TransformationAttempt]>;
+  let storageAudit: jest.Mock;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'transformation-service-'));
     const tempArea = new TransformationTempArea({
       get: () => root,
     } as unknown as ConfigService);
+    pendingRoot = await mkdtemp(
+      path.join(os.tmpdir(), 'transformation-service-pending-'),
+    );
+    pendingArea = new TransformationPendingArea({
+      get: () => pendingRoot,
+    } as unknown as ConfigService);
+    await pendingArea.onModuleInit();
 
     registry = new TransformerRegistry();
     registry.register({
@@ -113,13 +135,23 @@ describe('TransformationService', () => {
       ),
     };
 
+    findUser = jest.fn().mockResolvedValue({ id: 'user-1', status: 'active' });
+    // The insert runs in a transaction, on its manager.
+    const manager = {
+      transaction: (work: (tx: unknown) => Promise<unknown>) =>
+        work({ findOne: findUser, save: history.save }),
+    };
+
     audit = jest.fn<void, [TransformationAttempt]>();
+    storageAudit = jest.fn();
     service = new TransformationService(
       registry,
       tempArea,
+      pendingArea,
       { run } as unknown as TransformationRunner,
-      history as unknown as Repository<Transformation>,
+      { ...history, manager } as unknown as Repository<Transformation>,
       { attempt: audit } as unknown as TransformationAuditLogger,
+      { record: storageAudit } as unknown as TransformationStorageAuditLogger,
     );
 
     jest
@@ -135,7 +167,15 @@ describe('TransformationService', () => {
 
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+    await chmod(path.join(pendingRoot, 'transformations'), 0o700).catch(
+      () => undefined,
+    );
+    await rm(pendingRoot, { recursive: true, force: true });
   });
+
+  /** The copies waiting in the save area (2.4), as file names. */
+  const pendingCopies = () =>
+    readdir(path.join(pendingRoot, 'transformations'));
 
   const transform = (op = operation) =>
     service.transform({} as FastifyRequest, 'user-1', op);
@@ -384,6 +424,145 @@ describe('TransformationService', () => {
       ServiceUnavailableException,
     );
     await expectNoTempFiles();
+  });
+
+  describe('saving the result (2.4)', () => {
+    const saving: typeof operation = {
+      ...operation,
+      prepare: ({ upload }) => ({
+        source: upload.extension ?? '',
+        target: upload.fields.targetFormat ?? '',
+        params: {},
+        save: true,
+      }),
+    };
+
+    it('with save=false records not_requested and makes no copy', async () => {
+      const result = await transform();
+
+      expect(result.saveStatus).toBe('not_requested');
+      expect(savedRow()).toMatchObject({
+        storageStatus: 'not_requested',
+        storedFileKey: null,
+        storageErrorCode: null,
+      });
+      expect(await text(result.file)).toBe(OUTPUT);
+      expect(await pendingCopies()).toEqual([]);
+    });
+
+    it('with save=true copies the result under a new key and records pending', async () => {
+      const result = await transform(saving);
+
+      expect(result.saveStatus).toBe('pending');
+      // The save worker logs the outcome.
+      expect(storageAudit).not.toHaveBeenCalled();
+      const { storedFileKey } = savedRow();
+      expect(storedFileKey).toMatch(/^transformations\/[0-9a-f]{32}$/);
+      expect(savedRow()).toMatchObject({
+        status: 'success',
+        storageStatus: 'pending',
+        storageErrorCode: null,
+      });
+      // The client still gets the whole file at once.
+      expect(await text(result.file)).toBe(OUTPUT);
+      // The copy outlives the workspace, for the background write.
+      await expectNoTempFiles();
+      expect(
+        await readFile(path.join(pendingRoot, storedFileKey!), 'utf8'),
+      ).toBe(OUTPUT);
+    });
+
+    it('gives every saved attempt its own key', async () => {
+      (await transform(saving)).file.destroy();
+      (await transform(saving)).file.destroy();
+
+      const keys = history.save.mock.calls.map(([row]) => row.storedFileKey);
+      expect(new Set(keys).size).toBe(2);
+      expect(await pendingCopies()).toHaveLength(2);
+    });
+
+    it('still returns the file and records error when the copy fails', async () => {
+      // A read-only waiting area: the copy can't be written.
+      await chmod(path.join(pendingRoot, 'transformations'), 0o500);
+
+      const result = await transform(saving);
+
+      expect(result.saveStatus).toBe('error');
+      expect(savedRow()).toMatchObject({
+        status: 'success',
+        storageStatus: 'error',
+        storedFileKey: null,
+        storageErrorCode: 'copy_failed',
+      });
+      expect(await text(result.file)).toBe(OUTPUT);
+      expect(auditLine().result).toBe('success');
+      expect(storageAudit.mock.calls).toEqual([
+        [
+          {
+            action: 'save',
+            userId: 'user-1',
+            transformationId: 'transformation-1',
+            size: OUTPUT.length,
+            result: 'error',
+            reason: 'copy_failed',
+            durationMs: expect.any(Number) as number,
+          },
+        ],
+      ]);
+    });
+
+    it.each([
+      ['is being deleted', { id: 'user-1', status: 'deleting' }],
+      ['is gone', null],
+    ])(
+      'answers 401 and keeps neither row nor copy when the user %s',
+      async (_name, user) => {
+        findUser.mockResolvedValue(user);
+
+        const error = await transform(saving).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(UnauthorizedException);
+        expect(errorCodeOf(error)).toBe('invalid_session');
+        expect(findUser).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            where: { id: 'user-1' },
+            lock: { mode: 'pessimistic_read' },
+          }),
+        );
+        expect(history.save).not.toHaveBeenCalled();
+        expect(await pendingCopies()).toEqual([]);
+        await expectNoTempFiles();
+      },
+    );
+
+    it('deletes the copy when the history write fails (503)', async () => {
+      history.save.mockRejectedValue(new Error('connection lost'));
+
+      await expect(transform(saving)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(await pendingCopies()).toEqual([]);
+      await expectNoTempFiles();
+    });
+
+    it('makes no copy of a failed attempt and records not_requested', async () => {
+      run.mockResolvedValue({
+        outcome: 'error',
+        code: TransformerErrorCode.BAD_REQUEST,
+      });
+
+      await expect(transform(saving)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(savedRow()).toMatchObject({
+        status: 'error',
+        storageStatus: 'not_requested',
+        storedFileKey: null,
+        storageErrorCode: null,
+      });
+      expect(await pendingCopies()).toEqual([]);
+    });
   });
 
   describe('audit log', () => {

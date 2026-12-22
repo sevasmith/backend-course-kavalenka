@@ -51,6 +51,7 @@ describe('ImageTransformationsController', () => {
     it('runs the common flow with the image operation and the actor', async () => {
       const result: TransformedFile = {
         transformationId: 'a1b2',
+        saveStatus: 'not_requested',
         contentType: 'image/png',
         extension: 'png',
         size: 2,

@@ -11,15 +11,23 @@ import type {
   ErasureResult,
   UserDataEraser,
 } from '@/core/erasure/user-data-eraser.types';
+import {
+  REMOVABLE_COLUMNS,
+  TransformationRemover,
+} from './transformation-remover';
+import type { RemovableTransformation } from './transformation-remover';
 import { Transformation } from './transformation.entity';
+
+/** Rows deleted per batch, so a long history is never loaded at once. */
+export const ERASER_BATCH_SIZE = 100;
 
 /**
  * Deletes a user's transformation data when the user is deleted (2.0,
  * "User Deletion"; 1.6, "The Module Cleanup Contract").
  *
- * Order matters: saved objects first, then the history rows. The rows are
- * the only record of which objects exist, so deleting them first and then
- * failing on an object would leave a file no retry could find.
+ * Order matters: saved results first, both the stored objects and the
+ * copies still waiting to be saved, then the history rows (see
+ * `TransformationRemover`).
  *
  * Idempotent: deleting zero rows (no history, or an earlier run already
  * removed it) is still `succeeded`.
@@ -31,6 +39,7 @@ export class TransformationsEraser implements UserDataEraser, OnModuleInit {
   constructor(
     @InjectRepository(Transformation)
     private readonly transformationsRepository: Repository<Transformation>,
+    private readonly remover: TransformationRemover,
     private readonly registry: UserDataEraserRegistry,
   ) {}
 
@@ -40,17 +49,30 @@ export class TransformationsEraser implements UserDataEraser, OnModuleInit {
 
   /**
    * The contract also passes `deletionJobId`; this eraser does not need it.
-   * Nothing is logged here: the worker logs the result code, and the user
-   * id must never reach a log from an eraser.
+   * Nothing is logged here: the worker logs the result code. The remover
+   * writes an audit line per saved file (2.4), but for `user_deletion`
+   * without the user id, which must never reach a log from an eraser.
+   *
+   * Batches until no row is left. That also picks up a row whose save has
+   * just finished. No new rows appear: `TransformationService` adds one
+   * only while the user is `active`.
    */
   async eraseUserData(userId: string): Promise<ErasureResult> {
-    const objects = await this.eraseSavedObjects();
-    if (objects.outcome !== 'succeeded') {
-      return objects;
-    }
-
     try {
-      await this.transformationsRepository.delete({ userId });
+      for (;;) {
+        const rows = await this.selectBatch(userId);
+        if (rows.length === 0) {
+          return { outcome: 'succeeded' };
+        }
+        if (!(await this.remover.deleteSavedObjects(rows, 'user_deletion'))) {
+          // Keep the rows: they still point at the objects.
+          return {
+            outcome: 'retryable_failure',
+            code: ErasureFailureCode.STORAGE_UNAVAILABLE,
+          };
+        }
+        await this.remover.deleteRows(rows);
+      }
     } catch {
       // The driver error may contain the SQL and the user id: drop it.
       return {
@@ -58,19 +80,14 @@ export class TransformationsEraser implements UserDataEraser, OnModuleInit {
         code: ErasureFailureCode.DATABASE_UNAVAILABLE,
       };
     }
-    return { outcome: 'succeeded' };
   }
 
-  /**
-   * Step 1: delete the user's saved results from storage.
-   *
-   * 2.0 has no saved results yet: `save=true` and the storage columns
-   * (`stored_file_key`, ...) come with 2.4 (plan 2.0, Note 4). 2.4 fills
-   * this in: read the user's stored keys, call `StorageAdapter.delete()`
-   * for each, treat `not_found` as deleted and `unavailable` as
-   * `retryable_failure` / `storage_unavailable`. It then takes `userId`.
-   */
-  private eraseSavedObjects(): Promise<ErasureResult> {
-    return Promise.resolve({ outcome: 'succeeded' });
+  private selectBatch(userId: string): Promise<RemovableTransformation[]> {
+    return this.transformationsRepository.query<RemovableTransformation[]>(
+      `SELECT ${REMOVABLE_COLUMNS} FROM transformations
+       WHERE user_id = $1
+       LIMIT $2`,
+      [userId, ERASER_BATCH_SIZE],
+    );
   }
 }

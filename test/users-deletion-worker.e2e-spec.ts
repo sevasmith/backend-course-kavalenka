@@ -1,4 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -18,6 +24,8 @@ import {
   StorageWriteResult,
 } from '../src/core/storage/storage.types';
 import { TokenService } from '../src/modules/auth/token.service';
+import { generateSavedResultKey } from '../src/modules/transformations/saved-result-key';
+import { TransformationPendingArea } from '../src/modules/transformations/transformation-pending-area';
 import { DeletionWorker } from '../src/modules/users/deletion.worker';
 import { ProfilePhotoEraser } from '../src/modules/users/profile-photo.eraser';
 import { createTestApp, FakeMailService } from './create-test-app';
@@ -89,6 +97,8 @@ describe('Users deletion worker (e2e)', () => {
   let mail: FakeMailService;
   let db: DataSource;
   let storageDir: string;
+  /** Copies of saved results waiting for the save worker (2.4). */
+  let pendingDir: string;
   let storage: SwitchableStorage;
   let worker: DeletionWorker;
 
@@ -109,10 +119,11 @@ describe('Users deletion worker (e2e)', () => {
 
   beforeAll(async () => {
     storageDir = mkdtempSync(join(tmpdir(), 'users-deletion-e2e-'));
+    pendingDir = mkdtempSync(join(tmpdir(), 'users-deletion-pending-e2e-'));
     storage = new SwitchableStorage(new LocalStorageAdapter(storageDir));
     db = await createTestDatabase(DB_NAME);
     adminId = await insertUser();
-    for (let i = 0; i < 5; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       targets.push(await insertUser());
     }
 
@@ -125,6 +136,7 @@ describe('Users deletion worker (e2e)', () => {
         DELETION_CONFIRMATION_METHOD: 'otp',
         STORAGE_DRIVER: 'local',
         STORAGE_LOCAL_DIR: storageDir,
+        TRANSFORMATION_SAVE_PENDING_DIR: pendingDir,
         THROTTLE_GLOBAL_LIMIT: '1000',
         THROTTLE_REGISTRATION_LIMIT: '1000',
         THROTTLE_LOGIN_LIMIT: '1000',
@@ -153,6 +165,7 @@ describe('Users deletion worker (e2e)', () => {
     await db?.destroy();
     await dropTestDatabase(DB_NAME);
     rmSync(storageDir, { recursive: true, force: true });
+    rmSync(pendingDir, { recursive: true, force: true });
   });
 
   // --- helpers --------------------------------------------------------------
@@ -335,6 +348,126 @@ describe('Users deletion worker (e2e)', () => {
       .send({ email, password: PASSWORD })
       .expect(201);
     expect((again.body as { id: string }).id).not.toBe(userId);
+  });
+
+  describe('saved transformation results (2.4)', () => {
+    const insertTransformation = (
+      userId: string,
+      storageStatus: string,
+      key: string | null,
+    ) =>
+      db.query(
+        `INSERT INTO transformations
+           (user_id, type, source_format, target_format, status, input_size,
+            output_size, duration_ms, created_at, completed_at,
+            storage_status, stored_file_key, stored_file_until)
+         VALUES ($1, 'file', 'csv', 'json', 'success', 1, 5, 1, now(), now(),
+                 $2, $3, $4)`,
+        [
+          userId,
+          storageStatus,
+          key,
+          storageStatus === 'available' ? new Date(Date.now() + 60_000) : null,
+        ],
+      );
+
+    const givePending = async (userId: string): Promise<string> => {
+      const key = generateSavedResultKey();
+      const source = join(pendingDir, `source-${randomUUID()}`);
+      writeFileSync(source, 'saved');
+      await app.get(TransformationPendingArea).put(key, source);
+      await insertTransformation(userId, 'pending', key);
+      return key;
+    };
+
+    const countRows = async (userId: string): Promise<number> => {
+      const rows: unknown[] = await db.query(
+        `SELECT id FROM transformations WHERE user_id = $1`,
+        [userId],
+      );
+      return rows.length;
+    };
+
+    it('storage down: the rows stay; then objects, waiting copies and rows are gone', async () => {
+      const userId = nextTarget();
+      const storedKey = generateSavedResultKey();
+      await storage.write(storedKey, Buffer.from('saved'));
+      await insertTransformation(userId, 'available', storedKey);
+      const pendingKey = await givePending(userId);
+      await insertTransformation(userId, 'not_requested', null);
+      const jobId = newKey();
+      await adminDelete(userId, jobId).expect(202);
+
+      storage.deleteAnswer = 'unavailable';
+      expect(await worker.runOnce()).toBe('retry');
+      expect((await jobRow(jobId)).last_error_code).toBe('storage_unavailable');
+      expect(await countRows(userId)).toBe(3);
+      expect(existsSync(join(storageDir, storedKey))).toBe(true);
+
+      storage.deleteAnswer = null;
+      await makeDue(jobId);
+      expect(await worker.runOnce()).toBe('succeeded');
+      expect(await countRows(userId)).toBe(0);
+      expect(existsSync(join(storageDir, storedKey))).toBe(false);
+      expect(existsSync(join(pendingDir, pendingKey))).toBe(false);
+    });
+
+    it('a transformation still running when its user is deleted: 401, no row, no copy', async () => {
+      const userId = nextTarget();
+      const area = app.get(TransformationPendingArea);
+      const put = area.put.bind(area) as TransformationPendingArea['put'];
+      // The whole deletion happens between the guard and the history write.
+      jest.spyOn(area, 'put').mockImplementationOnce(async (key, source) => {
+        await adminDelete(userId, newKey()).expect(202);
+        expect(await worker.runOnce()).toBe('succeeded');
+        await put(key, source);
+      });
+      const copiesBefore = readdirSync(join(pendingDir, 'transformations'));
+
+      const res = await http()
+        .post('/convert')
+        .set('Cookie', cookieOf(userId))
+        .field('targetFormat', 'json')
+        .field('save', 'true')
+        .attach('file', Buffer.from('a,b\n1,2\n'), {
+          filename: 'data.csv',
+          contentType: 'text/csv',
+        });
+
+      expectError(res, 401, 'invalid_session');
+      expect((await userRow(userId)).status).toBe('deleted');
+      expect(await countRows(userId)).toBe(0);
+      expect(readdirSync(join(pendingDir, 'transformations'))).toEqual(
+        copiesBefore,
+      );
+    });
+
+    it('a save that finishes during the deletion leaves no object behind', async () => {
+      const userId = nextTarget();
+      const key = await givePending(userId);
+      await adminDelete(userId, newKey()).expect(202);
+
+      // The save worker writes the object and records it right after the
+      // eraser found nothing under the key.
+      const remove = jest
+        .spyOn(storage, 'delete')
+        .mockImplementationOnce(async () => {
+          await storage.write(key, Buffer.from('saved'));
+          await db.query(
+            `UPDATE transformations
+             SET storage_status = 'available',
+                 stored_file_until = now() + interval '1 day'
+             WHERE stored_file_key = $1`,
+            [key],
+          );
+          return { status: 'not_found' };
+        });
+
+      expect(await worker.runOnce()).toBe('succeeded');
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(await countRows(userId)).toBe(0);
+      expect(existsSync(join(storageDir, key))).toBe(false);
+    });
   });
 
   it('a retryable eraser failure: queued again after a pause, then succeeds', async () => {

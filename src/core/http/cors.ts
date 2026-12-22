@@ -17,6 +17,10 @@ import { CSRF_HEADER } from './csrf.guard';
  *   browser asks for. `Idempotency-Key` (deletion confirm and the admin
  *   DELETE) and `Deletion-Receipt` (the Self deletion status) are written
  *   out here, not imported, so `core` doesn't depend on the users module.
+ * - `exposedHeaders`: response headers a page on another origin may read.
+ *   A browser shows such a page only a few basic ones, so without this the
+ *   download name (`Content-Disposition`) and the transformation headers
+ *   (2.4) would be invisible to it. Written out for the same reason.
  *
  * CORS only decides which pages may read responses and send these headers.
  * It doesn't block requests on the server: `CsrfGuard` does that.
@@ -32,6 +36,11 @@ export function setupCors(app: NestFastifyApplication): void {
       CSRF_HEADER,
       'Idempotency-Key',
       'Deletion-Receipt',
+    ],
+    exposedHeaders: [
+      'Content-Disposition',
+      'X-Transformation-Id',
+      'X-Save-Status',
     ],
     credentials: true,
     preflightContinue: false,

@@ -12,7 +12,7 @@ import {
   createStorageAdapter,
   StorageModule,
 } from './storage.module';
-import { STORAGE_ADAPTER } from './storage.types';
+import { s3WriteTimeoutMs, STORAGE_ADAPTER } from './storage.types';
 
 const fakeConfig = (values: Partial<Config>): ConfigService =>
   ({
@@ -104,6 +104,49 @@ describe('createS3Client', () => {
     expect(result).toEqual({ status: 'unavailable' });
     expect(Date.now() - started).toBeLessThan(2000);
     client.destroy();
+  });
+
+  it('lets a slow upload finish: its limit grows with the size', async () => {
+    // Answers only after the whole body arrived, 400 ms later than the
+    // client's own 200 ms limit allows.
+    let received = 0;
+    const slowServer = createServer((req, res) => {
+      req.on('data', (chunk: Buffer) => (received += chunk.length));
+      req.on('end', () => setTimeout(() => res.end(), 600));
+    });
+    await new Promise<void>((resolve) => slowServer.listen(0, resolve));
+    const { port } = slowServer.address() as AddressInfo;
+    const client = createS3Client(
+      fakeConfig({
+        ...s3Config,
+        STORAGE_S3_ENDPOINT: `http://127.0.0.1:${port}`,
+      }),
+      200,
+    );
+
+    try {
+      const data = Buffer.alloc(1024 * 1024);
+      await expect(
+        new S3StorageAdapter(client, 'results').write('a', data),
+      ).resolves.toEqual({ status: 'written' });
+      // One try, not a retry after a timeout.
+      expect(received).toBeGreaterThanOrEqual(data.length);
+      expect(received).toBeLessThan(2 * data.length);
+    } finally {
+      client.destroy();
+      slowServer.closeAllConnections();
+      await new Promise((resolve) => slowServer.close(resolve));
+    }
+  });
+});
+
+describe('s3WriteTimeoutMs', () => {
+  it.each([
+    ['an empty body', 0, 5000],
+    ['a 100 KiB avatar', 100 * 1024, 5098],
+    ['a 50 MiB result', 50 * 1024 * 1024, 55_000],
+  ])('gives %s its limit', (_name, bytes, expected) => {
+    expect(s3WriteTimeoutMs(bytes)).toBe(expected);
   });
 });
 

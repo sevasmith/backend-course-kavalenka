@@ -21,6 +21,11 @@ export const ErrorCode = {
   CSRF_REJECTED: 'csrf_rejected',
   NOT_FOUND: 'not_found',
   CONFLICT: 'conflict',
+  /**
+   * Not in `task.md` (theory 2.4 §1.3.2): the saved transformation result
+   * is still `pending`. A 409 the client can solve by trying again later.
+   */
+  FILE_NOT_READY: 'file_not_ready',
   PAYLOAD_TOO_LARGE: 'payload_too_large',
   UNSUPPORTED_MEDIA_TYPE: 'unsupported_media_type',
   RATE_LIMIT_EXCEEDED: 'rate_limit_exceeded',

@@ -43,7 +43,7 @@ describe('buildTransformationHistorySql', () => {
     expect(sql).not.toContain('(t.created_at, t.id) <');
   });
 
-  it('selects only the item columns, never user_id or *', () => {
+  it('selects only the item columns, never user_id, the storage key or *', () => {
     const { sql } = build();
     const select = sql.slice(0, sql.indexOf('FROM'));
 
@@ -58,11 +58,15 @@ describe('buildTransformationHistorySql', () => {
       't.duration_ms',
       't.error_code',
       't.created_at',
+      't.storage_status',
+      't.stored_file_until',
     ]) {
       expect(select).toContain(column);
     }
     expect(select).not.toContain('user_id');
     expect(select).not.toContain('completed_at');
+    expect(select).not.toContain('stored_file_key');
+    expect(select).not.toContain('storage_error_code');
     expect(select).not.toContain('*');
   });
 

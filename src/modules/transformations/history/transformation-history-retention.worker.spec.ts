@@ -3,6 +3,10 @@ import type { SchedulerRegistry } from '@nestjs/schedule';
 import type { Repository } from 'typeorm';
 
 import type { ConfigService } from '@/core/config/config.service';
+import type {
+  RemovableTransformation,
+  TransformationRemover,
+} from '../transformation-remover';
 import type { Transformation } from '../transformation.entity';
 import {
   HISTORY_RETENTION_INTERVAL_NAME,
@@ -24,41 +28,36 @@ describe('TransformationHistoryRetentionWorker', () => {
   };
 
   let query: jest.Mock;
+  let deleteSavedObjects: jest.Mock;
+  let deleteRows: jest.Mock;
   let addInterval: jest.Mock;
   let addTimeout: jest.Mock;
   let worker: TransformationHistoryRetentionWorker;
 
-  const ids = (count: number, from = 0): string[] =>
-    Array.from(
-      { length: count },
-      (_, i) => `00000000-0000-4000-8000-${String(from + i).padStart(12, '0')}`,
-    );
+  const rows = (count: number, from = 0): RemovableTransformation[] =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `id-${from + i}`,
+      userId: 'user-1',
+      key: `key-${from + i}`,
+      size: 5,
+      storageStatus: 'available',
+    }));
 
-  /**
-   * Answers `SELECT` with the next batch from `batches` and `DELETE` with
-   * `[[], number of ids]`, like TypeORM does for a raw `DELETE`.
-   */
-  const serveBatches = (batches: string[][]): void => {
+  /** Each `SELECT` answers with the next batch, then with no rows. */
+  const serveBatches = (batches: RemovableTransformation[][]): void => {
     const queue = [...batches];
-    query.mockImplementation((sql: string, params: unknown[]) => {
-      if (sql.trimStart().startsWith('SELECT')) {
-        return Promise.resolve((queue.shift() ?? []).map((id) => ({ id })));
-      }
-      return Promise.resolve([[], (params[0] as string[]).length]);
-    });
+    query.mockImplementation(() => Promise.resolve(queue.shift() ?? []));
   };
-
-  const sqlCalls = (verb: string) =>
-    (query.mock.calls as [string, unknown[]][]).filter(([sql]) =>
-      sql.trimStart().startsWith(verb),
-    );
 
   beforeEach(() => {
     query = jest.fn();
+    deleteSavedObjects = jest.fn().mockResolvedValue(true);
+    deleteRows = jest.fn((batch: unknown[]) => Promise.resolve(batch.length));
     addInterval = jest.fn();
     addTimeout = jest.fn();
     worker = new TransformationHistoryRetentionWorker(
       { query } as unknown as Repository<Transformation>,
+      { deleteSavedObjects, deleteRows } as unknown as TransformationRemover,
       {
         get: (key: keyof typeof config) => config[key],
       } as unknown as ConfigService,
@@ -133,7 +132,8 @@ describe('TransformationHistoryRetentionWorker', () => {
         batches: 1,
         stopped: false,
       });
-      expect(sqlCalls('DELETE')).toHaveLength(0);
+      expect(deleteSavedObjects).not.toHaveBeenCalled();
+      expect(deleteRows).not.toHaveBeenCalled();
     });
 
     it('passes the retention days and the batch size as parameters', async () => {
@@ -141,33 +141,27 @@ describe('TransformationHistoryRetentionWorker', () => {
 
       await worker.runOnce();
 
-      const [sql, params] = sqlCalls('SELECT')[0];
+      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
       expect(sql).toContain('created_at < now() - make_interval(days => $1)');
       expect(sql).toContain('ORDER BY created_at');
       expect(params).toEqual([90, 3]);
     });
 
     it('repeats full batches and stops after a short one', async () => {
-      const first = ids(3);
-      const second = ids(3, 3);
-      const last = ids(1, 6);
-      serveBatches([first, second, last]);
+      const batches = [rows(3), rows(3, 3), rows(1, 6)];
+      serveBatches(batches);
 
       await expect(worker.runOnce()).resolves.toEqual({
         deleted: 7,
         batches: 3,
         stopped: false,
       });
-      expect(sqlCalls('SELECT')).toHaveLength(3);
-      expect(sqlCalls('DELETE').map(([, params]) => params[0])).toEqual([
-        first,
-        second,
-        last,
-      ]);
+      expect(query).toHaveBeenCalledTimes(3);
+      expect(deleteRows.mock.calls).toEqual(batches.map((batch) => [batch]));
     });
 
     it('makes one more select after a full last batch and stops on an empty one', async () => {
-      serveBatches([ids(3)]);
+      serveBatches([rows(3)]);
 
       await expect(worker.runOnce()).resolves.toEqual({
         deleted: 3,
@@ -177,14 +171,8 @@ describe('TransformationHistoryRetentionWorker', () => {
     });
 
     it('counts only the rows it deleted (another instance took the rest)', async () => {
-      // Two old rows, both already deleted by another instance.
-      query.mockImplementation((sql: string) =>
-        Promise.resolve(
-          sql.trimStart().startsWith('SELECT')
-            ? ids(2).map((id) => ({ id }))
-            : [[], 0],
-        ),
-      );
+      serveBatches([rows(2)]);
+      deleteRows.mockResolvedValue(0);
 
       await expect(worker.runOnce()).resolves.toEqual({
         deleted: 0,
@@ -194,63 +182,34 @@ describe('TransformationHistoryRetentionWorker', () => {
     });
 
     it('deletes the saved objects before the rows', async () => {
-      serveBatches([ids(2)]);
-      const order: string[] = [];
-      const objects = jest
-        .spyOn(
-          worker as unknown as {
-            deleteSavedObjects: (ids: string[]) => Promise<boolean>;
-          },
-          'deleteSavedObjects',
-        )
-        .mockImplementation(() => {
-          order.push('objects');
-          return Promise.resolve(true);
-        });
-      const sqlImpl = query.getMockImplementation() as (
-        sql: string,
-        params: unknown[],
-      ) => Promise<unknown>;
-      query.mockImplementation((sql: string, params: unknown[]) => {
-        if (sql.trimStart().startsWith('DELETE')) {
-          order.push('rows');
-        }
-        return sqlImpl(sql, params);
-      });
+      serveBatches([rows(2)]);
 
       await worker.runOnce();
 
-      expect(objects).toHaveBeenCalledWith(ids(2));
-      expect(order).toEqual(['objects', 'rows']);
+      expect(deleteSavedObjects).toHaveBeenCalledWith(
+        rows(2),
+        'history_retention',
+      );
+      expect(deleteSavedObjects.mock.invocationCallOrder[0]).toBeLessThan(
+        deleteRows.mock.invocationCallOrder[0],
+      );
     });
 
     it('keeps the rows and stops when the saved objects could not be deleted', async () => {
-      serveBatches([ids(3), ids(3, 3)]);
-      jest
-        .spyOn(
-          worker as unknown as {
-            deleteSavedObjects: (ids: string[]) => Promise<boolean>;
-          },
-          'deleteSavedObjects',
-        )
-        .mockResolvedValue(false);
+      serveBatches([rows(3), rows(3, 3)]);
+      deleteSavedObjects.mockResolvedValue(false);
 
       await expect(worker.runOnce()).resolves.toEqual({
         deleted: 0,
         batches: 1,
         stopped: true,
       });
-      expect(sqlCalls('DELETE')).toHaveLength(0);
+      expect(deleteRows).not.toHaveBeenCalled();
     });
+
     it('keeps what earlier batches deleted when storage fails on a later one', async () => {
-      serveBatches([ids(3), ids(3, 3)]);
-      jest
-        .spyOn(
-          worker as unknown as {
-            deleteSavedObjects: (ids: string[]) => Promise<boolean>;
-          },
-          'deleteSavedObjects',
-        )
+      serveBatches([rows(3), rows(3, 3)]);
+      deleteSavedObjects
         .mockResolvedValueOnce(true)
         .mockResolvedValueOnce(false);
 
@@ -259,30 +218,13 @@ describe('TransformationHistoryRetentionWorker', () => {
         batches: 2,
         stopped: true,
       });
-      expect(sqlCalls('DELETE').map(([, params]) => params[0])).toEqual([
-        ids(3),
-      ]);
-    });
-
-    it('deletes a batch by its ids as one parameter, never in the SQL text', async () => {
-      const batch = ids(2);
-      serveBatches([batch]);
-
-      await worker.runOnce();
-
-      const [[sql, params]] = sqlCalls('DELETE');
-      expect(sql).toContain('id = ANY($1::uuid[])');
-      expect(params).toEqual([batch]);
-      for (const id of batch) {
-        expect(sql).not.toContain(id);
-      }
+      expect(deleteRows.mock.calls).toEqual([[rows(3)]]);
     });
   });
 
   describe('tick', () => {
-    it('logs counts only', async () => {
-      const oldIds = ids(2);
-      serveBatches([oldIds]);
+    it('logs counts only, never ids or keys', async () => {
+      serveBatches([rows(2)]);
       const log = jest.spyOn(Logger.prototype, 'log');
 
       await worker.tick();
@@ -290,9 +232,7 @@ describe('TransformationHistoryRetentionWorker', () => {
       const line = String(log.mock.calls[0][0]);
       expect(line).toContain('deleted=2');
       expect(line).toContain('batches=1');
-      for (const id of oldIds) {
-        expect(line).not.toContain(id);
-      }
+      expect(line).not.toMatch(/id-\d|key-\d/);
     });
 
     it('never throws and logs only the error class', async () => {

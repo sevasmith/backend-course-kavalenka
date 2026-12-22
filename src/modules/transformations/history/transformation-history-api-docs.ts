@@ -27,8 +27,23 @@ import {
   HISTORY_MAX_LIMIT,
 } from './transformation-history-query';
 
-/** The Swagger UI tag of the 2.1, 2.2 and 2.3 routes, so they show together. */
-const TAG = 'Transformations';
+/** The Swagger UI tag of the 2.1–2.4 routes, so they show together. */
+export const TAG = 'Transformations';
+
+/** The `userId` of the admin history and download (2.4) routes. */
+export const ApiTargetUserIdParam = () =>
+  ApiParam({
+    name: 'userId',
+    description:
+      'The target user id (a UUID). Any other id of the allowed format ' +
+      'passes the format check and returns 404 after the rights checks.',
+    schema: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: USER_ID_PATTERN.source,
+    },
+  });
 
 /**
  * Every direction the text (2.1) and image (2.2) registrars put into the
@@ -198,18 +213,7 @@ export const ApiAdminTransformationHistoryDocs = () =>
         'Returned before the target user is looked up, whether they exist ' +
         'or not.',
     }),
-    ApiParam({
-      name: 'userId',
-      description:
-        'The target user id (a UUID). Any other id of the allowed format ' +
-        'passes the format check and returns 404 after the rights checks.',
-      schema: {
-        type: 'string',
-        minLength: 1,
-        maxLength: 128,
-        pattern: USER_ID_PATTERN.source,
-      },
-    }),
+    ApiTargetUserIdParam(),
     ApiTransformationHistoryQuery(),
     pageResponse(
       "One page of the user's history, newest first. A `deleted` user " +

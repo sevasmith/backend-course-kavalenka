@@ -1,14 +1,28 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
+import { STORAGE_ADAPTER } from '../src/core/storage/storage.types';
+import type { StorageAdapter } from '../src/core/storage/storage.types';
 import { TokenService } from '../src/modules/auth/token.service';
 import { TransformationHistoryRetentionWorker } from '../src/modules/transformations/history/transformation-history-retention.worker';
 import { TransformationHistoryService } from '../src/modules/transformations/history/transformation-history.service';
 import type { TransformationHistoryPage } from '../src/modules/transformations/history/transformation-history-item';
+import { generateSavedResultKey } from '../src/modules/transformations/saved-result-key';
+import { TransformationPendingArea } from '../src/modules/transformations/transformation-pending-area';
+import { TransformationSavedFileRetentionWorker } from '../src/modules/transformations/transformation-saved-file-retention.worker';
 import { UsersService } from '../src/modules/users/users.service';
 import { createTestApp } from './create-test-app';
 import { createTestDatabase, dropTestDatabase } from './test-database';
@@ -98,6 +112,8 @@ const newestFirst = (a: Seed, b: Seed): number =>
 describe('Transformation history (e2e)', () => {
   let app: NestFastifyApplication;
   let db: DataSource;
+  /** `storage/` and `pending/` of the saved results (2.4). */
+  let filesDir: string;
 
   /** Bootstrap admin: every `transformations` action, `history_any` too. */
   let adminId: string;
@@ -113,6 +129,8 @@ describe('Transformation history (e2e)', () => {
   let ginaId: string;
   /** The `user` role, the owner of the rows the retention test deletes. */
   let hankId: string;
+  /** The `user` role, one row in each save state (2.4). */
+  let judyId: string;
   /** The `user` role, blocked later for the 401. */
   let ivyId: string;
   /** Inserted after the bootstrap: no role at all. */
@@ -243,6 +261,7 @@ describe('Transformation history (e2e)', () => {
     ginaId = await insertUser();
     hankId = await insertUser();
     ivyId = await insertUser();
+    judyId = await insertUser();
 
     // Alice: one row of each kind over ten days, and six rows within one
     // millisecond, five of them in the very same microsecond.
@@ -312,8 +331,14 @@ describe('Transformation history (e2e)', () => {
       carolRows.push(await insertRow(carolId, csvToJson(createdAt)));
     }
 
+    filesDir = mkdtempSync(join(tmpdir(), 'transformation-history-e2e-'));
+    mkdirSync(join(filesDir, 'storage'));
+
     ({ app } = await createTestApp({
       POSTGRES_DB: DB_NAME,
+      STORAGE_DRIVER: 'local',
+      STORAGE_LOCAL_DIR: join(filesDir, 'storage'),
+      TRANSFORMATION_SAVE_PENDING_DIR: join(filesDir, 'pending'),
       RBAC_BOOTSTRAP_ADMIN_USER_ID: adminId,
       // The values from the theory, set here so `.env` can't change them.
       THROTTLE_TRANSFORMATION_HISTORY_TTL: '60000',
@@ -345,6 +370,7 @@ describe('Transformation history (e2e)', () => {
 
   afterAll(async () => {
     await app?.close();
+    if (filesDir) rmSync(filesDir, { recursive: true, force: true });
     await db?.destroy();
     await dropTestDatabase(DB_NAME);
   });
@@ -397,6 +423,46 @@ describe('Transformation history (e2e)', () => {
         outputSize: null,
         errorCode: 'bad_request',
       });
+    });
+
+    it('shows the save state of each row, never the key or the error code', async () => {
+      const until = '2027-03-01T09:00:00.000Z';
+      const states: [string, string | null, string | null, string | null][] = [
+        ['not_requested', null, null, null],
+        ['pending', 'transformations/secret-pending', null, null],
+        ['available', 'transformations/secret-available', until, null],
+        ['error', null, null, 'copy_missing'],
+      ];
+      for (const [i, state] of states.entries()) {
+        const { id } = await insertRow(judyId, csvToJson(at((i + 1) * 1000)));
+        await db.query(
+          `UPDATE transformations
+           SET storage_status = $2, stored_file_key = $3,
+               stored_file_until = $4, storage_error_code = $5
+           WHERE id = $1`,
+          [id, ...state],
+        );
+      }
+
+      const forSelf = ok(await self(judyId));
+      const forAdmin = ok(await admin(adminId, judyId));
+
+      expect(
+        forSelf.items.map((item) => [
+          item.storageStatus,
+          item.hasStoredFile,
+          item.fileExpiresAt,
+        ]),
+      ).toEqual([
+        ['not_requested', false, null],
+        ['pending', false, null],
+        ['available', true, until],
+        ['error', false, null],
+      ]);
+      expect(forAdmin.items).toEqual(forSelf.items);
+      expect(JSON.stringify([forSelf, forAdmin])).not.toMatch(
+        /secret|copy_missing/,
+      );
     });
 
     it("never returns another user's rows", async () => {
@@ -851,6 +917,61 @@ describe('Transformation history (e2e)', () => {
         batches: 1,
         stopped: false,
       });
+    });
+
+    it('an expired saved file: the object and a leftover waiting copy are deleted, the row stays', async () => {
+      const save = async (until: string) => {
+        const { id } = await insertRow(hankId, csvToJson(daysAgo(1)));
+        const key = generateSavedResultKey();
+        const source = join(filesDir, 'source');
+        writeFileSync(source, 'saved');
+        // As after a crash of the save worker: stored, the copy not deleted.
+        await app.get(TransformationPendingArea).put(key, source);
+        await app
+          .get<StorageAdapter>(STORAGE_ADAPTER)
+          .write(key, Buffer.from('saved'));
+        await db.query(
+          `UPDATE transformations
+           SET storage_status = 'available', stored_file_key = $2,
+               stored_file_until = now() + $3::interval
+           WHERE id = $1`,
+          [id, key, until],
+        );
+        return {
+          id,
+          files: [
+            join(filesDir, 'storage', key),
+            join(filesDir, 'pending', key),
+          ],
+        };
+      };
+      const expired = await save('-1 second');
+      const fresh = await save('1 day');
+      expect([...expired.files, ...fresh.files].every(existsSync)).toBe(true);
+
+      expect(
+        await app.get(TransformationSavedFileRetentionWorker).runOnce(),
+      ).toEqual({ expired: 1, batches: 1, stopped: false });
+
+      expect(expired.files.map((file) => existsSync(file))).toEqual([
+        false,
+        false,
+      ]);
+      expect(fresh.files.map((file) => existsSync(file))).toEqual([true, true]);
+      const rows: unknown[] = await db.query(
+        `SELECT storage_status, stored_file_key, stored_file_until,
+                storage_error_code
+         FROM transformations WHERE id = $1`,
+        [expired.id],
+      );
+      expect(rows).toEqual([
+        {
+          storage_status: 'error',
+          stored_file_key: null,
+          stored_file_until: null,
+          storage_error_code: 'expired',
+        },
+      ]);
     });
   });
 });

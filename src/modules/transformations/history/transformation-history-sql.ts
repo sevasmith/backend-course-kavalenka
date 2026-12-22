@@ -1,5 +1,6 @@
 import {
   TransformationStatus,
+  TransformationStorageStatus,
   TransformationType,
 } from '../transformation.types';
 import type { TransformationHistoryCursorPosition } from './transformation-history-cursor';
@@ -30,7 +31,9 @@ export const HISTORY_SNAPSHOT_SQL = `SELECT to_char(now() AT TIME ZONE 'UTC', ${
 /**
  * One row of a page: only the columns of `TransformationHistoryItem`
  * (theory 2.3 §1.3.4), plus `created_at` as exact text for the next
- * cursor. Never `user_id` or `completed_at`.
+ * cursor. Never `user_id` or `completed_at`, and never `stored_file_key` or
+ * `storage_error_code` (theory 2.4 §1.3.4): a value that is not read can't
+ * leak.
  */
 export interface TransformationHistoryRow {
   id: string;
@@ -45,6 +48,9 @@ export interface TransformationHistoryRow {
   createdAt: Date;
   /** `created_at` with microseconds, for the next cursor position. */
   createdAtExact: string;
+  storageStatus: TransformationStorageStatus;
+  /** Set only when `available` (`CHK_transformations_storage_state`). */
+  storedFileUntil: Date | null;
 }
 
 const SELECT_COLUMNS = `t.id AS "id",
@@ -57,7 +63,9 @@ const SELECT_COLUMNS = `t.id AS "id",
   t.duration_ms AS "durationMs",
   t.error_code AS "errorCode",
   t.created_at AS "createdAt",
-  to_char(t.created_at AT TIME ZONE 'UTC', ${RFC3339_UTC_MICROS}) AS "createdAtExact"`;
+  to_char(t.created_at AT TIME ZONE 'UTC', ${RFC3339_UTC_MICROS}) AS "createdAtExact",
+  t.storage_status AS "storageStatus",
+  t.stored_file_until AS "storedFileUntil"`;
 
 export interface TransformationHistorySql {
   sql: string;

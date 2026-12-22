@@ -2,11 +2,10 @@
 
 The tables known so far: users, the two email-confirmation challenge tables, the 7 RBAC tables and the `transformations` history.
 
-Sources: `task.md` (sections 2, 3 and 5), theory `1.0`, `1.2`, `1.4`, `1.5`, `2.0`.
+Sources: `task.md` (sections 2, 3 and 5), theory `1.0`, `1.2`, `1.4`, `1.5`, `2.0`, `2.4`.
 
 Other tables exist but are not drawn yet:
 `email_change_challenges`, `storage_cleanup_jobs` (stage 8), `deletion_challenges`, `deletion_jobs` (stage 9).
-The storage fields of `transformations` are added with `2.4`.
 
 ```mermaid
 erDiagram
@@ -116,6 +115,10 @@ erDiagram
     text error_code "nullable; set only on error"
     timestamptz created_at "start of the attempt"
     timestamptz completed_at "set for every attempt"
+    transformation_storage_status storage_status "not_requested | pending | available | error"
+    text stored_file_key UK "nullable; random, only when pending or available"
+    timestamptz stored_file_until "nullable; only when available"
+    text storage_error_code "nullable; only when storage_status is error"
   }
 ```
 
@@ -126,8 +129,10 @@ erDiagram
 - `grant_actions` and `user_roles` are **junction tables** for many-to-many links. Their primary key is the pair of foreign keys.
 - `rbac_policy_state` has no relationships. It is a single-row version counter: any RBAC change increments `version`, and every app instance reloads its policy snapshot when it sees a newer one.
 - `consumed_reason` values: `confirmed`, `replaced`, `attempts_exhausted`, `user_inactive`.
+- The `transformations` storage fields (`2.4`) describe the saved copy of a successful result. Only `success` rows can leave `not_requested`, and each `storage_status` allows only its own fields (checks in the database). They depend only on the row's `id`, so the table stays in BCNF.
 
 ## Open points
 
 - **`registration_challenges.expires_at`.** Theory `1.0` allows either storing it or computing it as `last_sent_at + 10 minutes`. Storing it is a deliberate denormalization (the table drops from BCNF to 2NF). Pick one and be ready to justify it.
+- **`transformations` after a saved file expires.** Theory `2.4` says retention clears the storage fields but not which `storage_status` the row gets. The project uses `error` with `storage_error_code = expired` (plan 2.4, Note 3); to be confirmed with the mentor.
 - **`users.id` type.** `task.md` uses UUIDs for the RBAC tables, and `user_roles.user_id` is a UUID, so `users.id` is drawn as a UUID too.

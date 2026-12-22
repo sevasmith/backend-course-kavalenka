@@ -23,8 +23,8 @@ export type TransformationStatus =
   (typeof TransformationStatus)[keyof typeof TransformationStatus];
 
 /**
- * Where the saved result of an attempt is (theory 2.3 §1.3.4). Saving comes
- * with 2.4; until then every history item is `not_requested`.
+ * Where the saved result of an attempt is (theory 2.4). Public: the history
+ * returns it as `storageStatus`.
  */
 export const TransformationStorageStatus = {
   NOT_REQUESTED: 'not_requested',
@@ -35,3 +35,30 @@ export const TransformationStorageStatus = {
 
 export type TransformationStorageStatus =
   (typeof TransformationStorageStatus)[keyof typeof TransformationStorageStatus];
+
+/**
+ * The storage state a successful response can report in `X-Save-Status`
+ * (2.4): `available` comes later, from the background save worker.
+ */
+export type TransformationSaveStatus = Exclude<
+  TransformationStorageStatus,
+  typeof TransformationStorageStatus.AVAILABLE
+>;
+
+/**
+ * Safe codes in `storage_error_code` (2.4). Internal: never returned by the
+ * API, so they may name the step that failed.
+ */
+export const TransformationStorageErrorCode = {
+  /** The copy for saving could not be put in the waiting area. */
+  COPY_FAILED: 'copy_failed',
+  /** The waiting copy was gone when the save worker came for it. */
+  COPY_MISSING: 'copy_missing',
+  /** Storage kept failing until the row was too old to try again. */
+  SAVE_TIMED_OUT: 'save_timed_out',
+  /** Saved, then deleted by the retention: its deadline passed. */
+  EXPIRED: 'expired',
+} as const;
+
+export type TransformationStorageErrorCode =
+  (typeof TransformationStorageErrorCode)[keyof typeof TransformationStorageErrorCode];
