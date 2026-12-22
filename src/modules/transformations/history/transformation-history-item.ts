@@ -76,7 +76,7 @@ export class TransformationHistoryItem {
     description:
       'Where the saved result is: `not_requested` without `save=true`, ' +
       '`pending` until the background write is done, then `available`, or ' +
-      '`error` if the result could not be saved.',
+      '`error` if the result could not be saved or its file has expired.',
   })
   storageStatus: TransformationStorageStatus;
 

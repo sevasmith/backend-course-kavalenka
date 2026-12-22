@@ -56,6 +56,8 @@ export const TransformationStorageErrorCode = {
   COPY_MISSING: 'copy_missing',
   /** Storage kept failing until the row was too old to try again. */
   SAVE_TIMED_OUT: 'save_timed_out',
+  /** Saved, then deleted by the retention: its deadline passed. */
+  EXPIRED: 'expired',
 } as const;
 
 export type TransformationStorageErrorCode =

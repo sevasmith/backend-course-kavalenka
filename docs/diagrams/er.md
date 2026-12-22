@@ -118,7 +118,7 @@ erDiagram
     transformation_storage_status storage_status "not_requested | pending | available | error"
     text stored_file_key UK "nullable; random, only when pending or available"
     timestamptz stored_file_until "nullable; only when available"
-    text storage_error_code "nullable; only on storage error"
+    text storage_error_code "nullable; only when storage_status is error"
   }
 ```
 
@@ -134,5 +134,5 @@ erDiagram
 ## Open points
 
 - **`registration_challenges.expires_at`.** Theory `1.0` allows either storing it or computing it as `last_sent_at + 10 minutes`. Storing it is a deliberate denormalization (the table drops from BCNF to 2NF). Pick one and be ready to justify it.
-- **`transformations` after a saved file expires.** Theory `2.4` says retention clears the storage fields but not which `storage_status` the row gets. The checks forbid `available` without a key, so this must be decided before the retention worker (plan 2.4, Note 3).
+- **`transformations` after a saved file expires.** Theory `2.4` says retention clears the storage fields but not which `storage_status` the row gets. The project uses `error` with `storage_error_code = expired` (plan 2.4, Note 3); to be confirmed with the mentor.
 - **`users.id` type.** `task.md` uses UUIDs for the RBAC tables, and `user_roles.user_id` is a UUID, so `users.id` is drawn as a UUID too.

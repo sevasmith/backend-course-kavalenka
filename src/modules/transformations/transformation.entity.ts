@@ -173,7 +173,7 @@ export class Transformation {
   @Column({ name: 'stored_file_until', type: 'timestamptz', nullable: true })
   storedFileUntil: Date | null;
 
-  /** Safe code of why saving failed; set only on `error`. Internal. */
+  /** Safe code of why there is no saved file; set only on `error`. Internal. */
   @Column({ name: 'storage_error_code', type: 'text', nullable: true })
   storageErrorCode: string | null;
 }

@@ -9,6 +9,7 @@ import { Transformation } from './transformation.entity';
 import { TransformationRunner } from './transformation-runner';
 import { TransformationPendingArea } from './transformation-pending-area';
 import { TransformationSaveWorker } from './transformation-save.worker';
+import { TransformationSavedFileRetentionWorker } from './transformation-saved-file-retention.worker';
 import { TransformationService } from './transformation.service';
 import { TransformationTempArea } from './transformation-temp-area';
 import { TransformationsEraser } from './transformations.eraser';
@@ -20,7 +21,8 @@ import { TransformerRegistry } from './transformer.registry';
  * creates one instance of a module, so all importers share the registry.
  *
  * `TransformationSaveWorker` (2.4) writes saved results to storage on a
- * timer; `ScheduleModule.forRoot()` in `AppModule` gives its
+ * timer, `TransformationSavedFileRetentionWorker` (2.4) deletes them after
+ * their deadline; `ScheduleModule.forRoot()` in `AppModule` gives their
  * `SchedulerRegistry`.
  */
 @Module({
@@ -38,6 +40,7 @@ import { TransformerRegistry } from './transformer.registry';
     TransformationService,
     TransformationsEraser,
     TransformationSaveWorker,
+    TransformationSavedFileRetentionWorker,
   ],
   exports: [TransformerRegistry, TransformationService],
 })
