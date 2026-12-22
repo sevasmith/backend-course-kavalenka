@@ -7,6 +7,7 @@ import { UsersModule } from '@/modules/users/users.module';
 import { Transformation } from '../transformation.entity';
 import { TransformationsModule } from '../transformations.module';
 import { TransformationsReadinessModule } from '../transformations-readiness.module';
+import { AdminTransformationDownloadController } from './admin-transformation-download.controller';
 import { AdminTransformationHistoryController } from './admin-transformation-history.controller';
 import { TransformationDownloadController } from './transformation-download.controller';
 import { TransformationDownloadService } from './transformation-download.service';
@@ -25,7 +26,7 @@ import { TransformationHistoryService } from './transformation-history.service';
  * - `TransformationsReadinessModule` gives the cursor key ring. It is the
  *   same instance the readiness check reads, so "ready" means the keys
  *   this module signs with are ready.
- * - `UsersModule` gives `UsersService`: the admin route looks up its
+ * - `UsersModule` gives `UsersService`: the admin routes look up their
  *   target user (404).
  * - `StorageModule` gives the `StorageAdapter`: `TransformationDownloadService`
  *   reads saved results (2.4) from it.
@@ -49,6 +50,7 @@ import { TransformationHistoryService } from './transformation-history.service';
     TransformationHistoryController,
     AdminTransformationHistoryController,
     TransformationDownloadController,
+    AdminTransformationDownloadController,
   ],
   providers: [
     TransformationDownloadService,
