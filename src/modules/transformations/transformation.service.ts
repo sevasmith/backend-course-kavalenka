@@ -8,6 +8,8 @@ import type { FastifyRequest } from 'fastify';
 import { Repository } from 'typeorm';
 
 import type { ErrorCode } from '@/core/http/api-error';
+import { User } from '@/modules/users/user.entity';
+import { UserStatus } from '@/modules/users/user.types';
 import {
   TransformationAuditLogger,
   type TransformationAttempt,
@@ -133,7 +135,8 @@ type Outcome =
  * 3. Pick the transformer of the pair (unknown → 415).
  * 4. Run it in its own process with the time limit, measure the duration.
  * 5. Record `success` or `error` in `transformations`.
- * 6. Only then return the file; if the record failed → 503, no file.
+ * 6. Only then return the file; if the record failed → 503, no file. If
+ *    the user stopped being `active` meanwhile → 401, no record, no file.
  * 7. Delete the temporary data in every outcome.
  * 8. Write one audit line per attempt, whatever the outcome (§1.5); an
  *    image success also logs its final width and height (2.2 §1.5).
@@ -240,9 +243,20 @@ export class TransformationService {
           ? await this.putSaveCopy(workspace.outputPath)
           : NOT_REQUESTED;
 
-      let record: Transformation;
+      // An attempt that is not in the history is not returned (§1.3.2),
+      // and no worker would ever find its waiting copy.
+      const discard = async (): Promise<void> => {
+        if (outcome.status === TransformationStatus.SUCCESS) {
+          await outcome.result.close().catch(() => undefined);
+        }
+        if (saving.key !== null) {
+          await this.pendingArea.delete(saving.key);
+        }
+      };
+
+      let record: Transformation | null;
       try {
-        record = await this.history.save(
+        record = await this.record(
           this.history.create({
             userId: attempt.userId,
             type: transformer.type,
@@ -267,19 +281,16 @@ export class TransformationService {
           }),
         );
       } catch (error) {
-        // An attempt that is not in the history is not returned (§1.3.2).
-        if (outcome.status === TransformationStatus.SUCCESS) {
-          await outcome.result.close().catch(() => undefined);
-        }
-        // No row points at the copy, so no worker would ever delete it.
-        if (saving.key !== null) {
-          await this.pendingArea.delete(saving.key);
-        }
+        await discard();
         // Only the name: a failed query's message can hold its values.
         this.logger.error(
           `Transformation history write failed, name=${errorName(error)}`,
         );
         throw TransformationErrors.unavailable();
+      }
+      if (record === null) {
+        await discard();
+        throw TransformationErrors.invalidSession();
       }
 
       attempt.transformationId = record.id;
@@ -308,6 +319,30 @@ export class TransformationService {
         await workspace.cleanup();
       }
     }
+  }
+
+  /**
+   * Inserts the history row, or returns `null` if the user is no longer
+   * `active`.
+   *
+   * The guard checked the status before the upload, but the user may be
+   * deleted while the transformation runs. A row inserted after the eraser
+   * finished (1.6) would never be erased, and neither would its saved file.
+   *
+   * `FOR SHARE` on the user row closes the gap: accepting a deletion
+   * updates that row, so it waits for this insert and the eraser then sees
+   * the new row, or it goes first and this reads `deleting`. Parallel
+   * transformations of one user don't block each other.
+   */
+  private record(row: Transformation): Promise<Transformation | null> {
+    return this.history.manager.transaction(async (manager) => {
+      const user = await manager.findOne(User, {
+        select: { id: true, status: true },
+        where: { id: row.userId },
+        lock: { mode: 'pessimistic_read' },
+      });
+      return user?.status === UserStatus.ACTIVE ? manager.save(row) : null;
+    });
   }
 
   /**

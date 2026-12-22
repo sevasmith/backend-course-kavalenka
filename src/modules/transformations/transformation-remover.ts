@@ -24,7 +24,8 @@ export const REMOVABLE_COLUMNS = `id, stored_file_key AS "key", storage_status A
  * Deletes history rows together with their saved results (2.4 §1.3.5).
  * Shared by the user deletion (`TransformationsEraser`) and the history
  * retention (`TransformationHistoryRetentionWorker`), which differ only in
- * the rows they select.
+ * the rows they select. The saved-file retention keeps the rows and uses
+ * only `deleteSavedObject`.
  *
  * Call `deleteSavedObjects` first and `deleteRows` only if it returned
  * `true`: the row is the only record of the key, so deleting it first and
@@ -46,7 +47,7 @@ export class TransformationRemover {
    */
   async deleteSavedObjects(rows: RemovableTransformation[]): Promise<boolean> {
     for (const { key } of rows) {
-      if (key !== null && !(await this.deleteResult(key))) {
+      if (key !== null && !(await this.deleteSavedObject(key))) {
         return false;
       }
     }
@@ -78,12 +79,15 @@ export class TransformationRemover {
   }
 
   /**
+   * Deletes one saved result; `true` when nothing is left of it. A missing
+   * file counts as deleted.
+   *
    * Both places are cleaned whatever the status is: the object of a
    * `pending` row may already be written but not recorded, and the copy of
    * an `available` one may have survived a failed delete. The copy goes
    * first, so the save worker can't start writing it again in between.
    */
-  private async deleteResult(key: string): Promise<boolean> {
+  async deleteSavedObject(key: string): Promise<boolean> {
     try {
       if (isSavedResultKey(key)) {
         const copy = await this.pendingArea.delete(key);

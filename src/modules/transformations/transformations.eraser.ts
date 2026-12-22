@@ -52,9 +52,9 @@ export class TransformationsEraser implements UserDataEraser, OnModuleInit {
    * Nothing is logged here: the worker logs the result code, and the user
    * id must never reach a log from an eraser.
    *
-   * Batches until no row is left. That also picks up rows that changed or
-   * appeared meanwhile: a save that has just finished, or a transformation
-   * that was still running when the deletion was accepted.
+   * Batches until no row is left. That also picks up a row whose save has
+   * just finished. No new rows appear: `TransformationService` adds one
+   * only while the user is `active`.
    */
   async eraseUserData(userId: string): Promise<ErasureResult> {
     try {

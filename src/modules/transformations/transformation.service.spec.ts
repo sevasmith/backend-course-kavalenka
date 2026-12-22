@@ -18,6 +18,7 @@ import {
   HttpStatus,
   PayloadTooLargeException,
   ServiceUnavailableException,
+  UnauthorizedException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
@@ -30,6 +31,7 @@ import {
   type TransformationAttempt,
 } from './transformation-audit.logger';
 import type { Transformation } from './transformation.entity';
+import { errorCodeOf } from './transformation-errors';
 import {
   TransformationRunner,
   TransformerCrashedError,
@@ -86,6 +88,7 @@ describe('TransformationService', () => {
       [Partial<Transformation>]
     >;
   };
+  let findUser: jest.Mock;
   let service: TransformationService;
   let audit: jest.Mock<void, [TransformationAttempt]>;
 
@@ -130,13 +133,20 @@ describe('TransformationService', () => {
       ),
     };
 
+    findUser = jest.fn().mockResolvedValue({ id: 'user-1', status: 'active' });
+    // The insert runs in a transaction, on its manager.
+    const manager = {
+      transaction: (work: (tx: unknown) => Promise<unknown>) =>
+        work({ findOne: findUser, save: history.save }),
+    };
+
     audit = jest.fn<void, [TransformationAttempt]>();
     service = new TransformationService(
       registry,
       tempArea,
       pendingArea,
       { run } as unknown as TransformationRunner,
-      history as unknown as Repository<Transformation>,
+      { ...history, manager } as unknown as Repository<Transformation>,
       { attempt: audit } as unknown as TransformationAuditLogger,
     );
 
@@ -481,6 +491,31 @@ describe('TransformationService', () => {
       expect(await text(result.file)).toBe(OUTPUT);
       expect(auditLine().result).toBe('success');
     });
+
+    it.each([
+      ['is being deleted', { id: 'user-1', status: 'deleting' }],
+      ['is gone', null],
+    ])(
+      'answers 401 and keeps neither row nor copy when the user %s',
+      async (_name, user) => {
+        findUser.mockResolvedValue(user);
+
+        const error = await transform(saving).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(UnauthorizedException);
+        expect(errorCodeOf(error)).toBe('invalid_session');
+        expect(findUser).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            where: { id: 'user-1' },
+            lock: { mode: 'pessimistic_read' },
+          }),
+        );
+        expect(history.save).not.toHaveBeenCalled();
+        expect(await pendingCopies()).toEqual([]);
+        await expectNoTempFiles();
+      },
+    );
 
     it('deletes the copy when the history write fails (503)', async () => {
       history.save.mockRejectedValue(new Error('connection lost'));

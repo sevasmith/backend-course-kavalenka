@@ -3,7 +3,7 @@ import type { SchedulerRegistry } from '@nestjs/schedule';
 import type { Repository } from 'typeorm';
 
 import type { ConfigService } from '@/core/config/config.service';
-import type { StorageAdapter } from '@/core/storage/storage.types';
+import type { TransformationRemover } from './transformation-remover';
 import {
   SAVED_FILE_RETENTION_INTERVAL_NAME,
   SAVED_FILE_RETENTION_STARTUP_DELAY_MS,
@@ -56,13 +56,13 @@ describe('TransformationSavedFileRetentionWorker', () => {
     });
     deleteObject = jest.fn((key: string) => {
       calls.push(`delete ${key}`);
-      return Promise.resolve({ status: 'found' });
+      return Promise.resolve(true);
     });
     addInterval = jest.fn();
     addTimeout = jest.fn();
     worker = new TransformationSavedFileRetentionWorker(
       { query } as unknown as Repository<Transformation>,
-      { delete: deleteObject } as unknown as StorageAdapter,
+      { deleteSavedObject: deleteObject } as unknown as TransformationRemover,
       {
         get: (key: keyof typeof config) => config[key],
       } as unknown as ConfigService,
@@ -147,22 +147,9 @@ describe('TransformationSavedFileRetentionWorker', () => {
       expect(expired).toEqual([]);
     });
 
-    it('counts a missing object as deleted', async () => {
-      seed(1);
-      deleteObject.mockResolvedValue({ status: 'not_found' });
-
-      await expect(worker.runOnce()).resolves.toMatchObject({
-        expired: 1,
-        stopped: false,
-      });
-      expect(expired).toEqual([]);
-    });
-
     it('stops on unavailable storage and keeps the rows not yet deleted', async () => {
       seed(5);
-      deleteObject
-        .mockResolvedValueOnce({ status: 'found' })
-        .mockResolvedValueOnce({ status: 'unavailable' });
+      deleteObject.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
 
       await expect(worker.runOnce()).resolves.toEqual({
         expired: 1,
@@ -188,9 +175,7 @@ describe('TransformationSavedFileRetentionWorker', () => {
   describe('tick', () => {
     it('logs counts, never ids or keys', async () => {
       seed(3);
-      deleteObject
-        .mockResolvedValueOnce({ status: 'found' })
-        .mockResolvedValueOnce({ status: 'unavailable' });
+      deleteObject.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
 
       await worker.tick();
 

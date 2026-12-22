@@ -1,4 +1,10 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -117,7 +123,7 @@ describe('Users deletion worker (e2e)', () => {
     storage = new SwitchableStorage(new LocalStorageAdapter(storageDir));
     db = await createTestDatabase(DB_NAME);
     adminId = await insertUser();
-    for (let i = 0; i < 7; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       targets.push(await insertUser());
     }
 
@@ -404,6 +410,36 @@ describe('Users deletion worker (e2e)', () => {
       expect(await countRows(userId)).toBe(0);
       expect(existsSync(join(storageDir, storedKey))).toBe(false);
       expect(existsSync(join(pendingDir, pendingKey))).toBe(false);
+    });
+
+    it('a transformation still running when its user is deleted: 401, no row, no copy', async () => {
+      const userId = nextTarget();
+      const area = app.get(TransformationPendingArea);
+      const put = area.put.bind(area) as TransformationPendingArea['put'];
+      // The whole deletion happens between the guard and the history write.
+      jest.spyOn(area, 'put').mockImplementationOnce(async (key, source) => {
+        await adminDelete(userId, newKey()).expect(202);
+        expect(await worker.runOnce()).toBe('succeeded');
+        await put(key, source);
+      });
+      const copiesBefore = readdirSync(join(pendingDir, 'transformations'));
+
+      const res = await http()
+        .post('/convert')
+        .set('Cookie', cookieOf(userId))
+        .field('targetFormat', 'json')
+        .field('save', 'true')
+        .attach('file', Buffer.from('a,b\n1,2\n'), {
+          filename: 'data.csv',
+          contentType: 'text/csv',
+        });
+
+      expectError(res, 401, 'invalid_session');
+      expect((await userRow(userId)).status).toBe('deleted');
+      expect(await countRows(userId)).toBe(0);
+      expect(readdirSync(join(pendingDir, 'transformations'))).toEqual(
+        copiesBefore,
+      );
     });
 
     it('a save that finishes during the deletion leaves no object behind', async () => {

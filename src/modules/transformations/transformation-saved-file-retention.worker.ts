@@ -1,11 +1,10 @@
-import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
-import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
-import type { StorageAdapter } from '@/core/storage/storage.types';
+import { TransformationRemover } from './transformation-remover';
 import { Transformation } from './transformation.entity';
 import {
   TransformationStorageErrorCode,
@@ -51,7 +50,9 @@ export interface SavedFileRetentionResult {
  * Each run repeats one batch until a batch comes back short:
  *
  * 1. Select expired files, oldest deadline first.
- * 2. Delete each object from storage. A missing one counts as deleted.
+ * 2. Delete each object from storage, and its waiting copy if one is still
+ *    there: the save worker may have crashed before deleting it, and after
+ *    step 3 nothing knows the key. A missing file counts as deleted.
  * 3. Clear the storage fields of the rows whose object is gone.
  *
  * The order matters: the row is the only record of the key, so clearing it
@@ -78,7 +79,7 @@ export class TransformationSavedFileRetentionWorker implements OnModuleInit {
   constructor(
     @InjectRepository(Transformation)
     private readonly transformationsRepository: Repository<Transformation>,
-    @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
+    private readonly remover: TransformationRemover,
     private readonly configService: ConfigService,
     private readonly schedulerRegistry: SchedulerRegistry,
   ) {}
@@ -173,13 +174,12 @@ export class TransformationSavedFileRetentionWorker implements OnModuleInit {
 
   /**
    * Step 2, one at a time. Returns the ids whose object is gone, and stops
-   * at the first `unavailable`: the next calls would most likely fail too.
+   * at the first failure: the next calls would most likely fail too.
    */
   private async deleteObjects(files: ExpiredFile[]): Promise<string[]> {
     const deletedIds: string[] = [];
     for (const { id, key } of files) {
-      const { status } = await this.storage.delete(key);
-      if (status === 'unavailable') {
+      if (!(await this.remover.deleteSavedObject(key))) {
         break;
       }
       deletedIds.push(id);
