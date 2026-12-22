@@ -207,6 +207,25 @@ describe('TransformationSaveWorker', () => {
       expect(keys).toEqual([row().key, row().key]);
     });
 
+    it('repeats a write whose result was not recorded, under the same key', async () => {
+      const answer = query.getMockImplementation() as (sql: string) => unknown;
+      let databaseDown = true;
+      query.mockImplementation((sql: string) =>
+        databaseDown && sql.startsWith('UPDATE')
+          ? Promise.reject(new Error('connection lost'))
+          : answer(sql),
+      );
+
+      await expect(worker.runOnce()).rejects.toThrow('connection lost');
+      databaseDown = false;
+      await expect(worker.runOnce()).resolves.toEqual(['available']);
+
+      // The copy survives the first run, and nothing is queued for cleanup.
+      expect(steps).toEqual(['write', 'write', 'available', 'delete copy']);
+      const write = [row().key, Buffer.from('a,b')];
+      expect(storage.write.mock.calls).toEqual([write, write]);
+    });
+
     it('tries the rest of the batch after a failed row', async () => {
       pending = [row(1), row(2)];
       storage.write.mockResolvedValueOnce({ status: 'unavailable' });

@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { SchedulerRegistry } from '@nestjs/schedule';
+import sharp from 'sharp';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
@@ -15,21 +22,28 @@ import type {
   StorageWriteResult,
 } from '../src/core/storage/storage.types';
 import { TokenService } from '../src/modules/auth/token.service';
+import type { TransformationHistoryPage } from '../src/modules/transformations/history/transformation-history-item';
 import { generateSavedResultKey } from '../src/modules/transformations/saved-result-key';
 import { TransformationSaveWorker } from '../src/modules/transformations/transformation-save.worker';
 import { createTestApp } from './create-test-app';
 import { createTestDatabase, dropTestDatabase } from './test-database';
 
 /**
- * The error mapping of the two download routes (2.4 §1.4, plan task 12) in
- * the real app, and what a storage outage does to `POST /convert`: nothing.
+ * Saving a transformation result (2.4, plan tasks 12 and 16) in the real
+ * app:
+ * - the error mapping of the two download routes (§1.4);
+ * - the life of a saved file over HTTP: `pending` in the history, the save
+ *   worker, `available`, the download by Self and Admin, the deadline;
+ * - `X-Save-Status` for every `save` value and for a failed copy;
+ * - what a storage outage does to `POST /convert`: nothing.
  *
- * The convert routes' own errors (a bad `save`, 401, 403) are covered by
- * `text-transformations` and `image-transformations`; the row states that
- * end in the same 404 (`error`, expired) by the download service's unit
- * tests.
+ * Covered elsewhere: the convert routes' own errors (a bad `save`, 401,
+ * 403) by `text-transformations` and `image-transformations`, the deletion
+ * of expired files by `transformation-history`.
  */
 const DB_NAME = 'app_e2e_transformation_save_errors';
+const RETENTION_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Real local storage that can be `down` or never answer (`hanging`). */
 class SwitchableStorage extends LocalStorageAdapter {
@@ -64,7 +78,7 @@ class SwitchableStorage extends LocalStorageAdapter {
   }
 }
 
-describe('Saved transformation errors (e2e)', () => {
+describe('Saved transformations (e2e)', () => {
   let app: NestFastifyApplication;
   let db: DataSource;
   let filesDir: string;
@@ -133,6 +147,8 @@ describe('Saved transformation errors (e2e)', () => {
         STORAGE_LOCAL_DIR: join(filesDir, 'storage'),
         TRANSFORMATION_TMP_DIR: join(filesDir, 'tmp'),
         TRANSFORMATION_SAVE_PENDING_DIR: join(filesDir, 'pending'),
+        // Set here so `.env` can't change it.
+        TRANSFORMATION_SAVED_FILE_RETENTION_DAYS: String(RETENTION_DAYS),
         THROTTLE_GLOBAL_LIMIT: '1000',
       },
       [],
@@ -171,16 +187,30 @@ describe('Saved transformation errors (e2e)', () => {
       ? http().get(url).set('Cookie', cookieOf(actorId))
       : http().get(url);
 
-  const convert = (save: 'true' | 'false') =>
+  /** Alice converts a CSV to JSON; without `save` the field is not sent. */
+  const convert = (save?: 'true' | 'false') =>
     http()
       .post('/convert')
       .set('Cookie', cookieOf(aliceId))
-      .field('targetFormat', 'json')
-      .field('save', save)
+      .field({ targetFormat: 'json', ...(save && { save }) })
       .attach('file', Buffer.from('a,b\n1,2\n'), {
         filename: 'data.csv',
         contentType: 'text/csv',
       });
+
+  /** The save state of Alice's item, as her history shows it. */
+  const saveStateOf = async (itemId: string) => {
+    const res = await get('/transformations/history', aliceId);
+    expect(res.status).toBe(200);
+    const item = (res.body as TransformationHistoryPage).items.find(
+      ({ id }) => id === itemId,
+    );
+    return {
+      storageStatus: item?.storageStatus,
+      hasStoredFile: item?.hasStoredFile,
+      fileExpiresAt: item?.fileExpiresAt,
+    };
+  };
 
   /** A JSON error, sent without any header of the file. */
   const expectError = (res: request.Response, status: number, code: string) => {
@@ -288,12 +318,141 @@ describe('Saved transformation errors (e2e)', () => {
     });
   });
 
+  describe('the life of a saved file', () => {
+    beforeEach(async () => {
+      await db.query('DELETE FROM transformations');
+    });
+
+    /** Alice converts a PNG to JPEG: a result that is not text. */
+    const convertImage = async () =>
+      http()
+        .post('/images/convert')
+        .set('Cookie', cookieOf(aliceId))
+        .field({ targetFormat: 'jpeg', save: 'true' })
+        .attach(
+          'file',
+          await sharp({
+            create: { width: 8, height: 8, channels: 3, background: '#ff0000' },
+          })
+            .png()
+            .toBuffer(),
+          { filename: 'picture.png', contentType: 'image/png' },
+        )
+        .responseType('blob');
+
+    it.each([
+      {
+        route: 'POST /convert',
+        save: async () => convert('true').responseType('blob'),
+        contentType: 'application/json',
+        filename: 'converted.json',
+      },
+      {
+        route: 'POST /images/convert',
+        save: convertImage,
+        contentType: 'image/jpeg',
+        filename: 'converted.jpeg',
+      },
+    ])(
+      '$route: pending, available, then the same bytes for Self and Admin',
+      async ({ save, contentType, filename }) => {
+        const converted = await save();
+        expect(converted.status).toBe(200);
+        expect(converted.headers['x-save-status']).toBe('pending');
+        const result = converted.body as Buffer;
+        expect(result.length).toBeGreaterThan(0);
+        const itemId = converted.headers['x-transformation-id'];
+
+        expect(await saveStateOf(itemId)).toEqual({
+          storageStatus: 'pending',
+          hasStoredFile: false,
+          fileExpiresAt: null,
+        });
+
+        expect(await worker.runOnce()).toEqual(['available']);
+
+        const state = await saveStateOf(itemId);
+        expect(state).toMatchObject({
+          storageStatus: 'available',
+          hasStoredFile: true,
+        });
+        const keptForMs = Date.parse(state.fileExpiresAt ?? '') - Date.now();
+        // Within a minute of the retention period.
+        expect(Math.abs(keptForMs - RETENTION_DAYS * DAY_MS)).toBeLessThan(
+          60_000,
+        );
+
+        for (const [url, actorId] of [
+          [selfUrl(itemId), aliceId],
+          [adminUrl(aliceId, itemId), adminId],
+        ]) {
+          const res = await get(url, actorId).responseType('blob');
+          expect(res.status).toBe(200);
+          expect(res.headers).toMatchObject({
+            'content-type': contentType,
+            'content-disposition': `attachment; filename="${filename}"`,
+            'x-content-type-options': 'nosniff',
+            'content-length': String(result.length),
+          });
+          expect(result.equals(res.body as Buffer)).toBe(true);
+        }
+      },
+    );
+
+    it('404 not_found after the deadline, even before the cleanup ran', async () => {
+      const itemId = (await convert('true')).headers['x-transformation-id'];
+      expect(await worker.runOnce()).toEqual(['available']);
+      expect((await get(selfUrl(itemId), aliceId)).status).toBe(200);
+
+      const [[{ key }]] = await db.query<[{ key: string }[], number]>(
+        `UPDATE transformations
+         SET stored_file_until = now() - interval '1 second'
+         WHERE id = $1 RETURNING stored_file_key AS "key"`,
+        [itemId],
+      );
+
+      for (const res of [
+        await get(selfUrl(itemId), aliceId),
+        await get(adminUrl(aliceId, itemId), adminId),
+      ]) {
+        expectError(res, 404, 'not_found');
+      }
+      // The deadline refused it, not a missing object.
+      expect(existsSync(join(filesDir, 'storage', key))).toBe(true);
+    });
+
+    it('a failed copy: still 200 with the file, X-Save-Status error, nothing to download', async () => {
+      const copies = join(filesDir, 'pending', 'transformations');
+      renameSync(copies, `${copies}-away`);
+      let converted: request.Response;
+      try {
+        converted = await convert('true');
+      } finally {
+        renameSync(`${copies}-away`, copies);
+      }
+
+      expect(converted.status).toBe(200);
+      expect(converted.body).toEqual([{ a: '1', b: '2' }]);
+      expect(converted.headers['x-save-status']).toBe('error');
+
+      const itemId = converted.headers['x-transformation-id'];
+      expect(await saveStateOf(itemId)).toEqual({
+        storageStatus: 'error',
+        hasStoredFile: false,
+        fileExpiresAt: null,
+      });
+      expect(await worker.runOnce()).toEqual([]);
+      expectError(await get(selfUrl(itemId), aliceId), 404, 'not_found');
+    });
+  });
+
   describe('POST /convert while storage does not answer', () => {
     beforeEach(async () => {
       await db.query('DELETE FROM transformations');
     });
 
     it.each([
+      [undefined, 'not_requested'],
       ['false', 'not_requested'],
       ['true', 'pending'],
     ] as const)(
@@ -308,6 +467,9 @@ describe('Saved transformation errors (e2e)', () => {
         expect(res.body).toEqual([{ a: '1', b: '2' }]);
         expect(res.headers['x-save-status']).toBe(saveStatus);
         expect(storage.calls).toBe(before);
+        expect(
+          await saveStateOf(res.headers['x-transformation-id']),
+        ).toMatchObject({ storageStatus: saveStatus, hasStoredFile: false });
       },
     );
 
