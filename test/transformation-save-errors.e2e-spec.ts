@@ -35,6 +35,7 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  * - the life of a saved file over HTTP: `pending` in the history, the save
  *   worker, `available`, the download by Self and Admin, the deadline;
  * - `X-Save-Status` for every `save` value and for a failed copy;
+ * - a waiting copy lost before the save worker ran: `error`;
  * - what a storage outage does to `POST /convert`: nothing.
  *
  * Covered elsewhere: the convert routes' own errors (a bad `save`, 401,
@@ -443,6 +444,47 @@ describe('Saved transformations (e2e)', () => {
       });
       expect(await worker.runOnce()).toEqual([]);
       expectError(await get(selfUrl(itemId), aliceId), 404, 'not_found');
+    });
+
+    it('a copy lost before the save: error in the history, nothing to download', async () => {
+      const converted = await convert('true');
+      expect(converted.headers['x-save-status']).toBe('pending');
+      const itemId = converted.headers['x-transformation-id'];
+      const [{ key }] = await db.query<{ key: string }[]>(
+        `SELECT stored_file_key AS "key" FROM transformations WHERE id = $1`,
+        [itemId],
+      );
+      // Without `force`: fails if the copy is not where the test expects it.
+      rmSync(join(filesDir, 'pending', key));
+
+      expect(await worker.runOnce()).toEqual(['error']);
+
+      expect(await saveStateOf(itemId)).toEqual({
+        storageStatus: 'error',
+        hasStoredFile: false,
+        fileExpiresAt: null,
+      });
+      expectError(await get(selfUrl(itemId), aliceId), 404, 'not_found');
+      // The row forgets the key and the cleanup job takes it over: an
+      // earlier try may have written the object without recording it.
+      expect(
+        await db.query(
+          `SELECT stored_file_key, storage_error_code
+           FROM transformations WHERE id = $1`,
+          [itemId],
+        ),
+      ).toEqual([
+        { stored_file_key: null, storage_error_code: 'copy_missing' },
+      ]);
+      expect(
+        await db.query(
+          `SELECT status, reason FROM storage_cleanup_jobs
+           WHERE object_key = $1`,
+          [key],
+        ),
+      ).toEqual([{ status: 'queued', reason: 'orphan_upload' }]);
+      // `error` is final: the next run does not take the row again.
+      expect(await worker.runOnce()).toEqual([]);
     });
   });
 
