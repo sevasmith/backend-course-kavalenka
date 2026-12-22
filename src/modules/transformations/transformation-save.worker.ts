@@ -46,7 +46,11 @@ export interface PendingSave {
  */
 export type SaveOutcome = 'available' | 'retry' | 'error' | 'skipped';
 
-type StoreResult = 'written' | 'copy_missing' | 'unavailable';
+type StoreResult =
+  | 'written'
+  | 'copy_missing'
+  | 'copy_unreadable'
+  | 'storage_unavailable';
 
 /** A new job, or the finished job of the same key put back in the queue. */
 const REQUEUE_ON_CONFLICT = `ON CONFLICT (object_key) DO UPDATE
@@ -85,7 +89,9 @@ const REQUEUE_ON_CONFLICT = `ON CONFLICT (object_key) DO UPDATE
  * where an earlier write may have succeeded without being recorded.
  *
  * Every try writes one audit line (§1.5) with its own duration, except a
- * `skipped` one: whoever changed the row has already logged the outcome.
+ * `skipped` one: whoever changed the row has already logged the outcome. If
+ * the outcome can't be recorded in the row, the line says `retry` and the
+ * run stops: the row is still `pending`, and the database is likely down.
  */
 @Injectable()
 export class TransformationSaveWorker implements OnModuleInit {
@@ -156,9 +162,12 @@ export class TransformationSaveWorker implements OnModuleInit {
         durationMs: Math.round(performance.now() - startedAt),
       });
 
+    const onDatabaseError = (): void =>
+      record({ result: 'retry', reason: 'database_unavailable' });
+
     const result = await this.store(row.key);
     if (result === 'written') {
-      const outcome = await this.finish(row);
+      const outcome = await this.finish(row, onDatabaseError);
       if (outcome === 'available') {
         record({ result: 'success' });
       }
@@ -171,13 +180,13 @@ export class TransformationSaveWorker implements OnModuleInit {
         result === 'copy_missing'
           ? TransformationStorageErrorCode.COPY_MISSING
           : TransformationStorageErrorCode.SAVE_TIMED_OUT;
-      const outcome = await this.fail(row, reason);
+      const outcome = await this.fail(row, reason, onDatabaseError);
       if (outcome === 'error') {
         record({ result: 'error', reason });
       }
       return outcome;
     }
-    record({ result: 'retry', reason: 'storage_unavailable' });
+    record({ result: 'retry', reason: result });
     return 'retry';
   }
 
@@ -200,38 +209,55 @@ export class TransformationSaveWorker implements OnModuleInit {
 
   /**
    * Step 1. A throw (a read error in the middle of the copy, a bug in an
-   * adapter) counts as `unavailable`, so it can't stop the batch.
+   * adapter) counts as "can't answer now", so it can't stop the batch. Two
+   * `try` blocks, so the log tells the local disk from the storage.
    */
   private async store(key: string): Promise<StoreResult> {
+    let data: Buffer;
     try {
       const copy = await this.pendingArea.read(key);
       if (copy.status !== 'found') {
-        return copy.status === 'not_found' ? 'copy_missing' : 'unavailable';
+        return copy.status === 'not_found' ? 'copy_missing' : 'copy_unreadable';
       }
-      const result = await this.storage.write(key, await buffer(copy.stream));
-      return result.status;
+      data = await buffer(copy.stream);
     } catch {
-      return 'unavailable';
+      return 'copy_unreadable';
+    }
+
+    try {
+      const { status } = await this.storage.write(key, data);
+      return status === 'written' ? 'written' : 'storage_unavailable';
+    } catch {
+      return 'storage_unavailable';
     }
   }
 
-  /** Steps 2 and 3. */
-  private async finish(row: PendingSave): Promise<SaveOutcome> {
+  /**
+   * Steps 2 and 3. `onDatabaseError` is called only when step 2 itself
+   * fails, i.e. the row is still `pending`; the error is thrown on.
+   */
+  private async finish(
+    row: PendingSave,
+    onDatabaseError: () => void,
+  ): Promise<SaveOutcome> {
     // TypeORM returns `[rows, affectedCount]` for a raw `UPDATE`.
-    const [, updated] = await this.transformationsRepository.query<
-      [unknown[], number]
-    >(
-      `UPDATE transformations
+    const [, updated] = await this.transformationsRepository
+      .query<[unknown[], number]>(
+        `UPDATE transformations
        SET storage_status = $3,
            stored_file_until = now() + make_interval(days => $4)
        WHERE id = $1 AND stored_file_key = $2 AND storage_status = 'pending'`,
-      [
-        row.id,
-        row.key,
-        TransformationStorageStatus.AVAILABLE,
-        this.configService.get('TRANSFORMATION_SAVED_FILE_RETENTION_DAYS'),
-      ],
-    );
+        [
+          row.id,
+          row.key,
+          TransformationStorageStatus.AVAILABLE,
+          this.configService.get('TRANSFORMATION_SAVED_FILE_RETENTION_DAYS'),
+        ],
+      )
+      .catch((error: unknown) => {
+        onDatabaseError();
+        throw error;
+      });
     if (updated === 0) {
       await this.queueCleanupIfUnused(row.key);
     }
@@ -242,14 +268,17 @@ export class TransformationSaveWorker implements OnModuleInit {
   /**
    * Gives up on a row. One statement, because the update clears the key:
    * without the cleanup job nothing would remember the object any more.
+   * `onDatabaseError`: as in `finish`.
    */
   private async fail(
     row: PendingSave,
     code: TransformationStorageErrorCode,
+    onDatabaseError: () => void,
   ): Promise<SaveOutcome> {
     // Rows, not `[rows, count]`: the statement itself is an `INSERT`.
-    const jobs = await this.transformationsRepository.query<unknown[]>(
-      `WITH failed AS (
+    const jobs = await this.transformationsRepository
+      .query<unknown[]>(
+        `WITH failed AS (
          UPDATE transformations
          SET storage_status = $3, stored_file_key = NULL,
              storage_error_code = $4
@@ -260,14 +289,18 @@ export class TransformationSaveWorker implements OnModuleInit {
        SELECT $2, $5::storage_cleanup_job_reason FROM failed
        ${REQUEUE_ON_CONFLICT}
        RETURNING id`,
-      [
-        row.id,
-        row.key,
-        TransformationStorageStatus.ERROR,
-        code,
-        StorageCleanupJobReason.ORPHAN_UPLOAD,
-      ],
-    );
+        [
+          row.id,
+          row.key,
+          TransformationStorageStatus.ERROR,
+          code,
+          StorageCleanupJobReason.ORPHAN_UPLOAD,
+        ],
+      )
+      .catch((error: unknown) => {
+        onDatabaseError();
+        throw error;
+      });
     await this.deleteCopy(row);
     return jobs.length === 0 ? 'skipped' : 'error';
   }

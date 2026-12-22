@@ -265,6 +265,11 @@ describe('TransformationSaveWorker', () => {
         () => storage.write.mockResolvedValue({ status: 'unavailable' }),
       ],
       [
+        'retry',
+        ' reason=copy_unreadable',
+        () => area.read.mockResolvedValue({ status: 'unavailable' }),
+      ],
+      [
         'error',
         ' reason=copy_missing',
         () => area.read.mockResolvedValue({ status: 'not_found' }),
@@ -290,6 +295,38 @@ describe('TransformationSaveWorker', () => {
         ),
       ]);
     });
+
+    it.each([
+      ['a written file', 'UPDATE', () => undefined],
+      [
+        'a missing copy',
+        'WITH',
+        () => area.read.mockResolvedValue({ status: 'not_found' }),
+      ],
+    ])(
+      'logs a retry when the database fails to record %s',
+      async (_name, statement, arrange) => {
+        arrange();
+        query.mockImplementation((sql: string) =>
+          sql.startsWith(statement)
+            ? Promise.reject(new Error(`key ${row().key}`))
+            : Promise.resolve(pending),
+        );
+
+        await worker.tick();
+
+        expect(lines).toEqual([
+          expect.stringMatching(
+            new RegExp(
+              `^transformation\\.storage action=save userId=user-1 transformationId=${row().id} size=3 result=retry reason=database_unavailable durationMs=\\d+$`,
+            ),
+          ),
+          'Transformation save run failed, error=Error',
+        ]);
+        // The next run needs the copy.
+        expect(area.delete).not.toHaveBeenCalled();
+      },
+    );
 
     it('writes no audit line when the row was already finished', async () => {
       stillPending = false;

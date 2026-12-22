@@ -7,7 +7,7 @@ import type { TransformationStorageErrorCode } from './transformation.types';
 /**
  * How an action on a saved result ended:
  * - `success`: saved, sent completely, or deleted;
- * - `retry`: storage could not answer; a later background run tries again;
+ * - `retry`: something could not answer; a later background run tries again;
  * - `refused`: the client got a 4xx, there was nothing to download;
  * - `aborted`: the client disconnected before it had the whole file;
  * - `error`: it failed for good.
@@ -27,12 +27,23 @@ interface StorageAuditBase {
   durationMs?: number;
 }
 
+/**
+ * Why a save has to be tried again:
+ * - `storage_unavailable`: storage did not take the file;
+ * - `copy_unreadable`: the waiting copy on the local disk can't be read now;
+ * - `database_unavailable`: the outcome could not be recorded in the row.
+ */
+export type SaveRetryReason =
+  | 'storage_unavailable'
+  | 'copy_unreadable'
+  | 'database_unavailable';
+
 /** One try to move a result into storage. */
 export interface SaveAuditEvent extends StorageAuditBase {
   action: 'save';
   userId: string;
   result: Extract<TransformationStorageResult, 'success' | 'retry' | 'error'>;
-  reason?: TransformationStorageErrorCode | 'storage_unavailable';
+  reason?: TransformationStorageErrorCode | SaveRetryReason;
 }
 
 /**
