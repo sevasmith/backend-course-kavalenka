@@ -74,22 +74,25 @@ export class TransformationHistoryItem {
     enum: Object.values(TransformationStorageStatus),
     enumName: 'TransformationStorageStatus',
     description:
-      'Where the saved result is. Always `not_requested` until saving (2.4) ' +
-      'is implemented.',
+      'Where the saved result is: `not_requested` without `save=true`, ' +
+      '`pending` until the background write is done, then `available`, or ' +
+      '`error` if the result could not be saved.',
   })
   storageStatus: TransformationStorageStatus;
 
-  @ApiProperty({ description: 'Always `false` until 2.4.' })
+  @ApiProperty({
+    description: '`true` only when `storageStatus` is `available`.',
+  })
   hasStoredFile: boolean;
 
-  /** When the saved file is deleted, RFC 3339 UTC; `null` without one. */
+  /** When the saved file expires, RFC 3339 UTC; `null` without one. */
   @ApiProperty({
     type: String,
     format: 'date-time',
     nullable: true,
     description:
-      'When the saved file is deleted, UTC; `null` without one (always ' +
-      'until 2.4).',
+      'When the saved file expires, UTC; `null` unless `storageStatus` is ' +
+      '`available`.',
     example: null,
   })
   fileExpiresAt: string | null;
@@ -125,7 +128,10 @@ export class TransformationHistoryPage {
  * response.
  *
  * `createdAt` goes out like every other date of the API (`toISOString`).
- * The storage fields are fixed until 2.4 adds saving (plan 2.3, Note 4).
+ *
+ * `hasStoredFile` follows `storageStatus` alone (theory 2.4 §1.3.4). An
+ * expired file therefore stays `true` until the cleanup removes it;
+ * `fileExpiresAt` tells the client, and the download checks the deadline.
  */
 export function toTransformationHistoryItem(
   row: TransformationHistoryRow,
@@ -141,8 +147,8 @@ export function toTransformationHistoryItem(
     durationMs: row.durationMs,
     errorCode: row.errorCode,
     createdAt: row.createdAt.toISOString(),
-    storageStatus: TransformationStorageStatus.NOT_REQUESTED,
-    hasStoredFile: false,
-    fileExpiresAt: null,
+    storageStatus: row.storageStatus,
+    hasStoredFile: row.storageStatus === TransformationStorageStatus.AVAILABLE,
+    fileExpiresAt: row.storedFileUntil?.toISOString() ?? null,
   };
 }

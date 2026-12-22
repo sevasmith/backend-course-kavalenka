@@ -113,6 +113,8 @@ describe('Transformation history (e2e)', () => {
   let ginaId: string;
   /** The `user` role, the owner of the rows the retention test deletes. */
   let hankId: string;
+  /** The `user` role, one row in each save state (2.4). */
+  let judyId: string;
   /** The `user` role, blocked later for the 401. */
   let ivyId: string;
   /** Inserted after the bootstrap: no role at all. */
@@ -243,6 +245,7 @@ describe('Transformation history (e2e)', () => {
     ginaId = await insertUser();
     hankId = await insertUser();
     ivyId = await insertUser();
+    judyId = await insertUser();
 
     // Alice: one row of each kind over ten days, and six rows within one
     // millisecond, five of them in the very same microsecond.
@@ -397,6 +400,46 @@ describe('Transformation history (e2e)', () => {
         outputSize: null,
         errorCode: 'bad_request',
       });
+    });
+
+    it('shows the save state of each row, never the key or the error code', async () => {
+      const until = '2027-03-01T09:00:00.000Z';
+      const states: [string, string | null, string | null, string | null][] = [
+        ['not_requested', null, null, null],
+        ['pending', 'transformations/secret-pending', null, null],
+        ['available', 'transformations/secret-available', until, null],
+        ['error', null, null, 'copy_missing'],
+      ];
+      for (const [i, state] of states.entries()) {
+        const { id } = await insertRow(judyId, csvToJson(at((i + 1) * 1000)));
+        await db.query(
+          `UPDATE transformations
+           SET storage_status = $2, stored_file_key = $3,
+               stored_file_until = $4, storage_error_code = $5
+           WHERE id = $1`,
+          [id, ...state],
+        );
+      }
+
+      const forSelf = ok(await self(judyId));
+      const forAdmin = ok(await admin(adminId, judyId));
+
+      expect(
+        forSelf.items.map((item) => [
+          item.storageStatus,
+          item.hasStoredFile,
+          item.fileExpiresAt,
+        ]),
+      ).toEqual([
+        ['not_requested', false, null],
+        ['pending', false, null],
+        ['available', true, until],
+        ['error', false, null],
+      ]);
+      expect(forAdmin.items).toEqual(forSelf.items);
+      expect(JSON.stringify([forSelf, forAdmin])).not.toMatch(
+        /secret|copy_missing/,
+      );
     });
 
     it("never returns another user's rows", async () => {

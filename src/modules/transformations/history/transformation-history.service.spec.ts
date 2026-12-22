@@ -6,6 +6,7 @@ import { Config } from '@/core/config/config.types';
 import { Transformation } from '../transformation.entity';
 import {
   TransformationStatus,
+  TransformationStorageStatus,
   TransformationType,
 } from '../transformation.types';
 import {
@@ -48,6 +49,8 @@ const ROW = {
   errorCode: null,
   createdAt: new Date('2026-12-01T09:00:00.000Z'),
   createdAtExact: '2026-12-01T09:00:00.000001Z',
+  storageStatus: TransformationStorageStatus.NOT_REQUESTED,
+  storedFileUntil: null,
 };
 const SET_TIMEOUT_SQL = `SET LOCAL statement_timeout = '2s'`;
 
@@ -316,7 +319,7 @@ describe('TransformationHistoryService.readPage', () => {
     expect(secondCursor.lastId).toBe(rows[0].id);
   });
 
-  it('returns safe items: no userId and the fixed storage fields', async () => {
+  it('returns safe items: no userId, storage fields from the row', async () => {
     rows = makeRows(1);
 
     const { items } = await service.readPage(OWNER, params());

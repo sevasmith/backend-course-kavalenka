@@ -1,5 +1,6 @@
 import {
   TransformationStatus,
+  TransformationStorageStatus,
   TransformationType,
 } from '../transformation.types';
 import { toTransformationHistoryItem } from './transformation-history-item';
@@ -17,10 +18,12 @@ const ROW: TransformationHistoryRow = {
   errorCode: 'image_decode_failed',
   createdAt: new Date('2026-12-01T09:00:00.123Z'),
   createdAtExact: '2026-12-01T09:00:00.123456Z',
+  storageStatus: TransformationStorageStatus.NOT_REQUESTED,
+  storedFileUntil: null,
 };
 
 describe('toTransformationHistoryItem', () => {
-  it('copies the metadata and fills the storage fields until 2.4', () => {
+  it('copies the metadata of a row without a saved file', () => {
     expect(toTransformationHistoryItem(ROW)).toEqual({
       id: ROW.id,
       type: 'image',
@@ -62,12 +65,32 @@ describe('toTransformationHistoryItem', () => {
     });
   });
 
+  it.each([
+    [TransformationStorageStatus.NOT_REQUESTED, null, false, null],
+    [TransformationStorageStatus.PENDING, null, false, null],
+    [
+      TransformationStorageStatus.AVAILABLE,
+      new Date('2027-03-01T09:00:00.000Z'),
+      true,
+      '2027-03-01T09:00:00.000Z',
+    ],
+    [TransformationStorageStatus.ERROR, null, false, null],
+  ])(
+    'maps the save state %s',
+    (storageStatus, storedFileUntil, hasStoredFile, fileExpiresAt) => {
+      expect(
+        toTransformationHistoryItem({ ...ROW, storageStatus, storedFileUntil }),
+      ).toMatchObject({ storageStatus, hasStoredFile, fileExpiresAt });
+    },
+  );
+
   it('returns exactly the public fields, never createdAtExact or extra columns', () => {
     // A column selected by mistake must not leak through the projector.
     const rowWithExtras = {
       ...ROW,
       userId: '11111111-2222-4333-8444-555555555555',
-      storageKey: 'results/secret.webp',
+      storedFileKey: 'transformations/secret',
+      storageErrorCode: 'copy_missing',
     } as TransformationHistoryRow;
 
     expect(
