@@ -48,6 +48,7 @@ describe('LocalStorageAdapter', () => {
 
       expect(result.status).toBe('found');
       if (result.status === 'found') {
+        expect(result.size).toBe(bytes.length);
         expect(await readAll(result.stream)).toEqual(bytes);
       }
     });

@@ -52,7 +52,7 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
     }
 
     try {
-      const { Body } = await this.client.send(
+      const { Body, ContentLength } = await this.client.send(
         new GetObjectCommand({ Bucket: this.bucket, Key: key }),
       );
       // In Node.js the body is a `Readable` (an HTTP response stream).
@@ -60,7 +60,7 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
       if (!(Body instanceof Readable)) {
         return { status: 'unavailable' };
       }
-      return { status: 'found', stream: Body };
+      return { status: 'found', stream: Body, size: ContentLength };
     } catch (error) {
       return isNotFound(error)
         ? { status: 'not_found' }

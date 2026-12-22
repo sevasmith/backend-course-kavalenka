@@ -43,12 +43,14 @@ describe('S3StorageAdapter', () => {
       const bytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x00, 0xff]);
       s3.on(GetObjectCommand, { Bucket: BUCKET, Key: 'a.webp' }).resolves({
         Body: Readable.from([bytes]) as GetObjectCommandOutput['Body'],
+        ContentLength: bytes.length,
       });
 
       const result = await adapter.read('a.webp');
 
       expect(result.status).toBe('found');
       if (result.status === 'found') {
+        expect(result.size).toBe(bytes.length);
         expect(await readAll(result.stream)).toEqual(bytes);
       }
     });

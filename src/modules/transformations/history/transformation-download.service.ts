@@ -12,6 +12,7 @@ import { Repository } from 'typeorm';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
+import { waitForStreamStart } from '@/core/storage/stream-start';
 import { IMAGE_OUTPUT } from '../image/image-output';
 import { TEXT_OUTPUT } from '../text/text-transformers';
 import { Transformation } from '../transformation.entity';
@@ -21,9 +22,11 @@ import type { ConvertedFile } from '../transformed-file-response';
 /**
  * Why a download failed with a 503. Fixed names only, for logs:
  * - `database`: the row could not be read;
- * - `storage`: storage could not answer;
+ * - `storage`: storage could not answer, or failed before the first byte;
  * - `object_missing`: the row has a key but storage has no object, so the
  *   two disagree;
+ * - `size_mismatch`: the object is not as long as the saved result, so it
+ *   is damaged;
  * - `unknown_format`: the row's `target_format` has no content type (a
  *   format that was removed from the app).
  */
@@ -31,6 +34,7 @@ export type TransformationDownloadFailureReason =
   | 'database'
   | 'storage'
   | 'object_missing'
+  | 'size_mismatch'
   | 'unknown_format';
 
 /** A 503 that knows its reason; the body is the neutral `service_unavailable`. */
@@ -77,7 +81,7 @@ const OUTPUT_BY_FORMAT = new Map(
  * | missing, or another user's                          | 404 `not_found`      |
  * | `not_requested`, `error`, or past the deadline      | 404 `not_found`      |
  * | `pending`                                           | 409 `file_not_ready` |
- * | `available`, but the object is missing              | 503, logged as error |
+ * | `available`, but the object is missing or damaged   | 503, logged as error |
  * | `available`, but storage (or the database) is down  | 503                  |
  *
  * All 404s are the same, so the answer never tells that someone else's
@@ -128,7 +132,19 @@ export class TransformationDownloadService {
       );
     }
 
-    return { ...output, stream: result.stream, size: row.outputSize };
+    const { stream, size } = result;
+    // `outputSize` becomes the `Content-Length`: with a shorter object the
+    // client would wait for bytes that never come.
+    if (size !== undefined && size !== row.outputSize) {
+      stream.destroy();
+      throw this.unavailable(itemId, 'size_mismatch');
+    }
+    // The last moment a storage failure can still be a 503.
+    if (!(await waitForStreamStart(stream))) {
+      throw this.unavailable(itemId, 'storage');
+    }
+
+    return { ...output, stream, size: row.outputSize };
   }
 
   /**
@@ -159,7 +175,8 @@ export class TransformationDownloadService {
    * Logs the reason and builds the 503. Never the key; of a database error
    * only its name, because the message may contain the SQL and its values.
    *
-   * `object_missing` is the inconsistency event of theory 2.4 §1.3.2.
+   * `object_missing` and `size_mismatch` are the inconsistency events of
+   * theory 2.4 §1.3.2.
    */
   private unavailable(
     itemId: string,

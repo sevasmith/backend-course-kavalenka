@@ -37,6 +37,7 @@ describe('TransformationDownloadService', () => {
       Promise.resolve({
         status: 'found',
         stream: Readable.from([Buffer.from('{}')]),
+        size: 2,
       }),
     );
     logError = jest.spyOn(Logger.prototype, 'error').mockImplementation();
@@ -144,6 +145,39 @@ describe('TransformationDownloadService', () => {
       ]);
     },
   );
+
+  it('answers 503 for an object of the wrong size and closes it', async () => {
+    const stream = Readable.from([Buffer.from('{')]);
+    read.mockResolvedValue({ status: 'found', stream, size: 1 });
+
+    await expect(failure()).resolves.toEqual({
+      status: 503,
+      code: 'service_unavailable',
+    });
+    expect(stream.destroyed).toBe(true);
+    expect(logError).toHaveBeenCalledWith(
+      `Transformation download failed, transformationId=${ITEM}, reason=size_mismatch`,
+    );
+  });
+
+  it('answers 503 when the stream fails before the first byte', async () => {
+    const stream = new Readable({
+      read() {
+        this.destroy(new Error(KEY));
+      },
+    });
+    read.mockResolvedValue({ status: 'found', stream, size: 2 });
+
+    await expect(failure()).resolves.toEqual({
+      status: 503,
+      code: 'service_unavailable',
+    });
+    expect(logError.mock.calls).toEqual([
+      [
+        `Transformation download failed, transformationId=${ITEM}, reason=storage`,
+      ],
+    ]);
+  });
 
   it('answers 503 on a database error and logs only its name', async () => {
     query.mockRejectedValue(new TypeError(`SELECT ... ${KEY}`));

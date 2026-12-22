@@ -42,6 +42,8 @@ export const S3_MAX_ATTEMPTS = 2;
  *
  * - `found`: the object exists; `stream` yields its bytes. The caller must
  *   consume or destroy the stream, or the file handle / connection leaks.
+ *   `size` is the object's real size in bytes, when the storage reports it,
+ *   so a caller that knows the expected size can spot a broken object.
  * - `not_found`: there is no object under this key.
  * - `unavailable`: storage could not answer (disk error, network, auth).
  *
@@ -49,7 +51,7 @@ export const S3_MAX_ATTEMPTS = 2;
  * three cases, and none of them can leak a path or bucket name in an error.
  */
 export type StorageReadResult =
-  | { status: 'found'; stream: Readable }
+  | { status: 'found'; stream: Readable; size?: number }
   | { status: 'not_found' }
   | { status: 'unavailable' };
 

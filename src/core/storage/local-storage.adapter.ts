@@ -54,17 +54,20 @@ export class LocalStorageAdapter implements StorageAdapter {
       // opens the file lazily and reports a missing file only later, as a
       // stream error, when the HTTP response may have already started.
       const handle = await open(filePath, 'r');
+      let size: number;
       try {
-        if (!(await handle.stat()).isFile()) {
+        const info = await handle.stat();
+        if (!info.isFile()) {
           await handle.close();
           return { status: 'not_found' };
         }
+        size = info.size;
       } catch {
         await handle.close();
         return { status: 'unavailable' };
       }
       // The stream closes the handle when it ends, fails or is destroyed.
-      return { status: 'found', stream: handle.createReadStream() };
+      return { status: 'found', stream: handle.createReadStream(), size };
     } catch (error) {
       return this.missingOrUnavailable(error);
     }
