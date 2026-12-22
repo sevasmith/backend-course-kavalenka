@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { StorageModule } from '@/core/storage/storage.module';
 import { ThrottlerModule } from '@/core/throttler/throttler.module';
 import { UsersModule } from '@/modules/users/users.module';
 import { Transformation } from '../transformation.entity';
 import { TransformationsModule } from '../transformations.module';
 import { TransformationsReadinessModule } from '../transformations-readiness.module';
 import { AdminTransformationHistoryController } from './admin-transformation-history.controller';
+import { TransformationDownloadService } from './transformation-download.service';
 import { TransformationHistoryAuditLogger } from './transformation-history-audit';
 import { TransformationHistoryCursorCodec } from './transformation-history-cursor';
 import { TransformationHistoryRetentionWorker } from './transformation-history-retention.worker';
@@ -23,6 +25,8 @@ import { TransformationHistoryService } from './transformation-history.service';
  *   this module signs with are ready.
  * - `UsersModule` gives `UsersService`: the admin route looks up its
  *   target user (404).
+ * - `StorageModule` gives the `StorageAdapter`: `TransformationDownloadService`
+ *   reads saved results (2.4) from it.
  * - `ThrottlerModule` gives the shared counter storage for the history
  *   rate limit.
  * - `TransformationHistoryAuditLogger`: one audit line per request, used
@@ -36,6 +40,7 @@ import { TransformationHistoryService } from './transformation-history.service';
     TransformationsModule,
     TransformationsReadinessModule,
     UsersModule,
+    StorageModule,
     ThrottlerModule,
   ],
   controllers: [
@@ -43,6 +48,7 @@ import { TransformationHistoryService } from './transformation-history.service';
     AdminTransformationHistoryController,
   ],
   providers: [
+    TransformationDownloadService,
     TransformationHistoryAuditLogger,
     TransformationHistoryCursorCodec,
     TransformationHistoryService,

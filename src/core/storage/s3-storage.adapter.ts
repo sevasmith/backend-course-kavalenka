@@ -9,6 +9,7 @@ import {
 import { OnModuleDestroy } from '@nestjs/common';
 import { Readable } from 'node:stream';
 
+import { s3WriteTimeoutMs } from './storage.types';
 import type {
   StorageAdapter,
   StorageDeleteResult,
@@ -71,6 +72,8 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
    * One `PutObject` with the whole buffer. S3 stores an object only when all
    * of its bytes arrived, so a failed upload never leaves a partial object.
    * `ContentLength` is sent so the SDK doesn't need to measure the body.
+   * The timeout grows with the size: the client's own one would cut off a
+   * large upload that is still making progress.
    */
   async write(key: string, data: Buffer): Promise<StorageWriteResult> {
     if (!key) {
@@ -85,6 +88,7 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
           Body: data,
           ContentLength: data.length,
         }),
+        { requestTimeout: s3WriteTimeoutMs(data.length) },
       );
       return { status: 'written' };
     } catch {
