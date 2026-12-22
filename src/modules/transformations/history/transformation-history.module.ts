@@ -8,6 +8,7 @@ import { Transformation } from '../transformation.entity';
 import { TransformationsModule } from '../transformations.module';
 import { TransformationsReadinessModule } from '../transformations-readiness.module';
 import { AdminTransformationHistoryController } from './admin-transformation-history.controller';
+import { TransformationDownloadController } from './transformation-download.controller';
 import { TransformationDownloadService } from './transformation-download.service';
 import { TransformationHistoryAuditLogger } from './transformation-history-audit';
 import { TransformationHistoryCursorCodec } from './transformation-history-cursor';
@@ -16,7 +17,8 @@ import { TransformationHistoryController } from './transformation-history.contro
 import { TransformationHistoryService } from './transformation-history.service';
 
 /**
- * Viewing the transformation history (2.3).
+ * Viewing the transformation history (2.3) and downloading saved results
+ * (2.4).
  *
  * - `TransformationsModule` gives the shared `TransformerRegistry`: the
  *   query pipe checks `sourceFormat` / `targetFormat` against it.
@@ -46,6 +48,7 @@ import { TransformationHistoryService } from './transformation-history.service';
   controllers: [
     TransformationHistoryController,
     AdminTransformationHistoryController,
+    TransformationDownloadController,
   ],
   providers: [
     TransformationDownloadService,

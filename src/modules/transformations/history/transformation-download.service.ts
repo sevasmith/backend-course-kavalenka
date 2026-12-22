@@ -1,5 +1,3 @@
-import type { Readable } from 'node:stream';
-
 import {
   ConflictException,
   Inject,
@@ -18,6 +16,7 @@ import { IMAGE_OUTPUT } from '../image/image-output';
 import { TEXT_OUTPUT } from '../text/text-transformers';
 import { Transformation } from '../transformation.entity';
 import { TransformationStorageStatus } from '../transformation.types';
+import type { ConvertedFile } from '../transformed-file-response';
 
 /**
  * Why a download failed with a 503. Fixed names only, for logs:
@@ -44,17 +43,6 @@ export class TransformationDownloadUnavailableError extends ServiceUnavailableEx
       ),
     );
   }
-}
-
-/** A saved result, ready to send. */
-export interface SavedTransformationFile {
-  /** The caller must consume or destroy it, or the file handle leaks. */
-  stream: Readable;
-  contentType: string;
-  /** Without the dot, e.g. `json`. */
-  extension: string;
-  /** Bytes. */
-  size: number;
 }
 
 /** What the download needs from the row. The key stays in this service. */
@@ -105,11 +93,11 @@ export class TransformationDownloadService {
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
   ) {}
 
-  /** `itemId` must already be a valid UUID (the routes check it, 400). */
-  async open(
-    ownerId: string,
-    itemId: string,
-  ): Promise<SavedTransformationFile> {
+  /**
+   * `itemId` must already be a valid UUID (the routes check it, 400). The
+   * caller must send or destroy the stream, or the file handle leaks.
+   */
+  async open(ownerId: string, itemId: string): Promise<ConvertedFile> {
     const row = await this.findRow(ownerId, itemId);
 
     if (row?.storageStatus === TransformationStorageStatus.PENDING) {
