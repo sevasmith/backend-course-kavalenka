@@ -104,6 +104,7 @@ describe('AuthService', () => {
     verifyRefresh: jest.Mock;
     verifyAccess: jest.Mock;
   };
+  const slot = { key: 'slot', expiresAt: '2026-11-21 10:15:00+00' };
   let limiter: { reserve: jest.Mock; reset: jest.Mock; release: jest.Mock };
 
   let logs: string[];
@@ -198,9 +199,9 @@ describe('AuthService', () => {
     };
 
     limiter = {
-      reserve: jest.fn().mockReturnValue({ key: 'slot', at: 1 }),
-      reset: jest.fn(),
-      release: jest.fn(),
+      reserve: jest.fn().mockResolvedValue(slot),
+      reset: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -1325,7 +1326,7 @@ describe('AuthService', () => {
       it('resets the pair after a successful login', async () => {
         await service.login(dto, ip);
 
-        expect(limiter.reset).toHaveBeenCalledWith({ key: 'slot', at: 1 });
+        expect(limiter.reset).toHaveBeenCalledWith(slot);
         expect(limiter.release).not.toHaveBeenCalled();
       });
 
@@ -1353,16 +1354,56 @@ describe('AuthService', () => {
           code: ErrorCode.SERVICE_UNAVAILABLE,
           message: 'Login is temporarily unavailable',
         });
-        expect(limiter.release).toHaveBeenCalledWith({ key: 'slot', at: 1 });
+        expect(limiter.release).toHaveBeenCalledWith(slot);
         // The error name only: the message can describe the infrastructure.
         expect(logs).toEqual(['Login failed, reason=database: Error']);
       });
 
+      const unavailable = {
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+        message: 'Login is temporarily unavailable',
+      };
+      const loginError = async () => {
+        const error: unknown = await service
+          .login(dto, ip)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        return (error as ServiceUnavailableException).getResponse();
+      };
+
+      it('answers 503 and checks no password when failures cannot be counted', async () => {
+        limiter.reserve.mockRejectedValue(
+          new Error('connect ECONNREFUSED 10.0.0.5:5432'),
+        );
+
+        expect(await loginError()).toEqual(unavailable);
+        expect(usersService.findByEmail).not.toHaveBeenCalled();
+        expect(passwordService.verify).not.toHaveBeenCalled();
+        expect(passwordService.verifyDummy).not.toHaveBeenCalled();
+        expect(logs).toEqual(['Login failed, reason=database: Error']);
+      });
+
+      it('answers 503 without tokens when the failures cannot be cleared', async () => {
+        limiter.reset.mockRejectedValue(new Error('timeout'));
+
+        expect(await loginError()).toEqual(unavailable);
+        expect(tokenService.signAccess).not.toHaveBeenCalled();
+      });
+
+      it('still answers 503 when the slot cannot be given back', async () => {
+        usersService.findByEmail.mockRejectedValue(new Error('down'));
+        limiter.release.mockRejectedValue(new Error('down too'));
+
+        expect(await loginError()).toEqual(unavailable);
+        expect(logs).toEqual([
+          'Login attempt slot not released: Error',
+          'Login failed, reason=database: Error',
+        ]);
+      });
+
       it('checks no password when the pair is over the limit', async () => {
         const tooMany = new HttpException('Too many', 429);
-        limiter.reserve.mockImplementation(() => {
-          throw tooMany;
-        });
+        limiter.reserve.mockRejectedValue(tooMany);
 
         await expect(service.login(dto, ip)).rejects.toBe(tooMany);
         expect(usersService.findByEmail).not.toHaveBeenCalled();

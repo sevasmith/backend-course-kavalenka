@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { MailModule } from '@/core/mail/mail.module';
+import { RateLimitCountersModule } from '@/core/throttler/rate-limit-counters.module';
 import { AuthController } from './auth.controller';
 import { PasswordService } from './password.service';
 import { AuthService } from './auth.service';
@@ -20,6 +21,8 @@ import { RbacModule } from '../rbac/rbac.module';
     UsersModule,
     RbacModule,
     MailModule,
+    // The connection pool of `LoginAttemptLimiter`.
+    RateLimitCountersModule,
     TypeOrmModule.forFeature([RegistrationChallenge, LoginChallenge]),
   ],
   controllers: [AuthController],

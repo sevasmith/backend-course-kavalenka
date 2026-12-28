@@ -8,7 +8,7 @@ The work from [`audit-compliance.md`](audit-compliance.md), split into tasks tha
 | :-: | --- | --- | :-: |
 | 1 | A1, A2 | S + M | [x] |
 | 2 | A3, A4 | M + M | [x] |
-| 3 | A5, A6 | L + M | [ ] |
+| 3 | A5, A6 | L + M | [x] |
 | 4 | A7 | M | [ ] |
 | 5 | A8 | L | [ ] |
 | 6 | A9, A10 | M + M | [ ] |
@@ -19,7 +19,7 @@ To start a session, write: **"Do session 1 from `audit-fixes-plan.md`"**. Sessio
 
 ## Current state
 
-Sessions 1–2 are done.
+Sessions 1–3 are done.
 
 ## Rules for every session
 
@@ -99,7 +99,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 **Check:** a fake `X-Forwarded-For` doesn't change `req.ip` unless a trusted proxy sent it. The 11th quick login is not `429`, the 31st is. Bootstrap with a blocked user assigns nothing and logs why.
 
-### [ ] A5. Shared rate limits in PostgreSQL (L)
+### [x] A5. Shared rate limits in PostgreSQL (L)
 
 **Audit:** ARCH-01 (limiters in process memory)
 
@@ -117,7 +117,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 **Check:** two storage instances share one limit; parallel hits are all counted.
 
-### [ ] A6. Shared failed-login counter (M)
+### [x] A6. Shared failed-login counter (M)
 
 **Audit:** ARCH-01 (`LoginAttemptLimiter`). Do it right after A5.
 
@@ -241,3 +241,4 @@ Rule: where both documents can be met at once, do that. Where they exclude each 
 - 2026-12-28: plan written, nothing started.
 - 2026-12-28: session 1 (A1, A2) done: `/api` prefix on the transformation routes; `ParamFormatPipe` puts `400` after `401`/`403`; a bad history cursor is `bad_request`. For A12: `docs/plans/` 2.3 and 2.4 still describe the old behavior.
 - 2026-12-28: session 2 (A3, A4) done: `/health` can't be switched off; no `/docs` in production (checked inside `setupOpenApi()`, so a test covers it); CSRF compares with `PUBLIC_API_BASE_URL`; `TRUST_PROXY` (at most 10 hops, our choice); login and refresh have only their own limit; bootstrap needs an `active` admin. For A12: `docs/plans/1.1_rbac.md` still says the admin only has to exist.
+- 2026-12-28: session 3 (A5, A6) done: all rate limits and the failed-login counter live in one table, `rate_limit_counters`, with a sliding window, their own small connection pool and keys hashed with `AUDIT_LOG_HMAC_KEY` (must be the same on all instances). Database down: throttlers count in memory, login is `503`. For A12: the open question about in-memory counters in `docs/plans/1.2_authentication.md`.

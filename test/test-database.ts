@@ -74,3 +74,22 @@ export async function dropTestDatabase(name: string): Promise<void> {
   assertSafeName(name);
   await onMaintenanceDb(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
 }
+
+/**
+ * Makes the database unreachable, like an outage: new connections are refused
+ * and the open ones are cut. Only for this database, so other e2e files keep
+ * working. Undo with `startTestDatabase`.
+ */
+export async function stopTestDatabase(name: string): Promise<void> {
+  assertSafeName(name);
+  await onMaintenanceDb(`ALTER DATABASE "${name}" ALLOW_CONNECTIONS false`);
+  await onMaintenanceDb(
+    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${name}'`,
+  );
+}
+
+/** Accepts connections again after `stopTestDatabase`. */
+export async function startTestDatabase(name: string): Promise<void> {
+  assertSafeName(name);
+  await onMaintenanceDb(`ALTER DATABASE "${name}" ALLOW_CONNECTIONS true`);
+}

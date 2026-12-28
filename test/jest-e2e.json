@@ -3,6 +3,7 @@
   "rootDir": ".",
   "testEnvironment": "node",
   "testTimeout": 30000,
+  "setupFiles": ["<rootDir>/isolate-rate-limits.ts"],
   "testRegex": ".e2e-spec.ts$",
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"

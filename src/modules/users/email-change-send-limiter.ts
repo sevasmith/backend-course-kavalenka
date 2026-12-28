@@ -20,7 +20,8 @@ export const EMAIL_CHANGE_THROTTLER = 'email_change';
  *
  * Called before any write in the transaction, so a 429 rolls back nothing.
  * A slot is spent even if the commit or SMTP then fails: the safe side for
- * a limit that protects other people's mailboxes.
+ * a limit that protects other people's mailboxes. The storage has its own
+ * connections, so the count is not part of the transaction.
  */
 @Injectable()
 export class EmailChangeSendLimiter {

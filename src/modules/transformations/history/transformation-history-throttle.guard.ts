@@ -42,8 +42,8 @@ export const TRANSFORMATION_HISTORY_THROTTLER = 'transformation_history';
  * It runs before the pipes, so a request with a bad query or `userId` is
  * counted too (like a bad query in 1.7).
  *
- * The counters live in the shared throttler storage (process memory): with
- * several instances each one counts on its own.
+ * The counters live in the shared throttler storage (PostgreSQL), so all
+ * instances count together.
  *
  * A 429 never reaches `TransformationHistoryAuditInterceptor` (guards run
  * first), so this guard writes its audit line itself.

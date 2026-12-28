@@ -34,7 +34,7 @@ export const USERS_WRITE_THROTTLER = 'users_write';
  *   the verified actor; the key is the actor's id, never the IP or a client
  *   value, and never the target (an admin editing ten users uses one budget);
  * - it counts after `users@update` passed, so refused requests don't count;
- * - the counters live in the shared throttler storage (process memory).
+ * - the counters live in the shared throttler storage (PostgreSQL).
  *
  * Unlike the read guard it keeps the global per-IP limit: 10 per 10 s never
  * cuts a user off before 30 an hour, and it still slows a flood.

@@ -92,7 +92,9 @@ export interface Config {
   LOGIN_CHALLENGE_HMAC_KEY: string;
   /**
    * HMAC-SHA256 key for the log identifier of an unknown email, so attacks
-   * can be correlated without logging the address. At least 32 bytes.
+   * can be correlated without logging the address. Also hashes the keys of
+   * the shared rate-limit counters, so all instances need the same value.
+   * At least 32 bytes.
    */
   AUDIT_LOG_HMAC_KEY: string;
   /** Page the login magic link opens; the token goes after `#`. */

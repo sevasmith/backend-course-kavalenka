@@ -1,40 +1,39 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 
+import type { ConfigService } from '@/core/config/config.service';
+import type { RateLimitDatabase } from '@/core/throttler/rate-limit-database';
+import { RateLimitKeyHasher } from '@/core/throttler/rate-limit-key-hasher';
 import {
-  LOGIN_FAILURE_LIMIT,
-  LOGIN_FAILURE_WINDOW_MS,
   LOGIN_FAILURES_EXCEEDED_MESSAGE,
   LoginAttemptLimiter,
 } from './login-attempt-limiter';
 
+/**
+ * What happens around the queries. The rules of the limit itself (5 failures,
+ * a sliding window, `reset`, `release`, parallel requests) are counted by
+ * PostgreSQL, so they are tested in `test/login-attempt-limiter.e2e-spec.ts`.
+ */
 describe('LoginAttemptLimiter', () => {
   const email = 'user@example.com';
   const ip = '203.0.113.7';
 
+  let query: jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
   let limiter: LoginAttemptLimiter;
 
   beforeEach(() => {
-    jest.useFakeTimers({ now: new Date('2026-11-21T10:00:00Z') });
-    limiter = new LoginAttemptLimiter();
+    query = jest.fn<Promise<unknown[]>, [string, unknown[]]>();
+    limiter = new LoginAttemptLimiter(
+      { query } as unknown as RateLimitDatabase,
+      new RateLimitKeyHasher({
+        get: () => 'k'.repeat(32),
+      } as unknown as ConfigService),
+    );
   });
 
-  afterEach(() => {
-    limiter.onModuleDestroy();
-    jest.useRealTimers();
-  });
-
-  /** Reserves `count` slots and leaves them counted as failures. */
-  const fail = (count: number, forEmail = email, forIp = ip) => {
-    for (let i = 0; i < count; i++) limiter.reserve(forEmail, forIp);
-  };
-
-  const expect429 = (forEmail = email, forIp = ip) => {
-    let error: unknown;
-    try {
-      limiter.reserve(forEmail, forIp);
-    } catch (e) {
-      error = e;
-    }
+  const refusal = async () => {
+    const error: unknown = await limiter
+      .reserve(email, ip)
+      .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HttpException);
     expect((error as HttpException).getStatus()).toBe(
       HttpStatus.TOO_MANY_REQUESTS,
@@ -42,81 +41,45 @@ describe('LoginAttemptLimiter', () => {
     return (error as HttpException).getResponse();
   };
 
-  it('allows 5 failures, then refuses the 6th attempt', () => {
-    fail(LOGIN_FAILURE_LIMIT);
+  it('returns the reserved slot and sends no email or IP to the database', async () => {
+    query.mockResolvedValue([{ expiresAt: '2026-11-21 10:15:00.123456+00' }]);
 
-    expect429();
+    const slot = await limiter.reserve(email, ip);
+
+    expect(slot).toEqual({
+      key: expect.stringMatching(/^[0-9a-f]{64}$/) as string,
+      expiresAt: '2026-11-21 10:15:00.123456+00',
+    });
+    const sent = JSON.stringify(query.mock.calls);
+    expect(sent).not.toContain(email);
+    expect(sent).not.toContain(ip);
   });
 
-  it('counts each email and IP pair on its own', () => {
-    fail(LOGIN_FAILURE_LIMIT);
+  it('answers 429 with the wait when no slot was free', async () => {
+    query.mockResolvedValueOnce([]).mockResolvedValueOnce([{ seconds: 840 }]);
 
-    expect(() => limiter.reserve('other@example.com', ip)).not.toThrow();
-    expect(() => limiter.reserve(email, '198.51.100.1')).not.toThrow();
-  });
-
-  it('forgets failures older than 15 minutes', () => {
-    fail(LOGIN_FAILURE_LIMIT);
-
-    jest.advanceTimersByTime(LOGIN_FAILURE_WINDOW_MS + 1);
-
-    expect(() => limiter.reserve(email, ip)).not.toThrow();
-  });
-
-  it('uses a sliding window, not a fixed one', () => {
-    fail(1);
-    jest.advanceTimersByTime(10 * 60 * 1000);
-    fail(LOGIN_FAILURE_LIMIT - 1);
-
-    // 14 minutes after the first failure: all 5 still count.
-    jest.advanceTimersByTime(4 * 60 * 1000);
-    expect429();
-
-    // The first failure has left the window: one more attempt is allowed.
-    jest.advanceTimersByTime(60 * 1000 + 1);
-    expect(() => limiter.reserve(email, ip)).not.toThrow();
-    expect429();
-  });
-
-  it('clears the pair after a successful login', () => {
-    fail(LOGIN_FAILURE_LIMIT - 1);
-    const slot = limiter.reserve(email, ip);
-
-    limiter.reset(slot);
-
-    fail(LOGIN_FAILURE_LIMIT);
-    expect429();
-  });
-
-  it('gives back only the released slot', () => {
-    fail(LOGIN_FAILURE_LIMIT - 1);
-    const slot = limiter.reserve(email, ip);
-
-    limiter.release(slot);
-
-    expect(() => limiter.reserve(email, ip)).not.toThrow();
-    expect429();
-  });
-
-  it('does not count a refused attempt as a failure', () => {
-    fail(LOGIN_FAILURE_LIMIT);
-    expect429();
-    expect429();
-
-    // Still only 5 failures: once they expire, the pair is free again.
-    jest.advanceTimersByTime(LOGIN_FAILURE_WINDOW_MS + 1);
-    fail(LOGIN_FAILURE_LIMIT);
-    expect429();
-  });
-
-  it('names the code and when the oldest failure leaves the window', () => {
-    fail(LOGIN_FAILURE_LIMIT);
-    jest.advanceTimersByTime(60_000);
-
-    expect(expect429()).toEqual({
+    expect(await refusal()).toEqual({
       code: 'rate_limit_exceeded',
       message: LOGIN_FAILURES_EXCEEDED_MESSAGE,
-      details: { retryAfterSeconds: LOGIN_FAILURE_WINDOW_MS / 1000 - 60 },
+      details: { retryAfterSeconds: 840 },
     });
+  });
+
+  it.each([null, 0])(
+    'never tells the client to retry in less than a second (%s)',
+    async (seconds) => {
+      query.mockResolvedValueOnce([]).mockResolvedValueOnce([{ seconds }]);
+
+      expect(await refusal()).toMatchObject({
+        details: { retryAfterSeconds: 1 },
+      });
+    },
+  );
+
+  it('passes a database error on instead of allowing the attempt', async () => {
+    const down = new Error('ECONNREFUSED');
+    query.mockRejectedValue(down);
+
+    await expect(limiter.reserve(email, ip)).rejects.toBe(down);
   });
 });

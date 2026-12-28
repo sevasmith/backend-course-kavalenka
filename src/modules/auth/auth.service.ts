@@ -143,8 +143,13 @@ export class AuthService {
     // Before the hash: a blocked pair costs no Argon2 work.
     let slot: LoginAttemptSlot;
     try {
-      slot = this.loginAttemptLimiter.reserve(dto.email, ip);
+      slot = await this.loginAttemptLimiter.reserve(dto.email, ip);
     } catch (error) {
+      // Only 429 is an answer. When the failures can't be counted, no
+      // password is checked: guessing without a limit must not be possible.
+      if (!(error instanceof HttpException)) {
+        throw this.loginUnavailable(error);
+      }
       // The limit is per email, so the log uses the email's id even for a
       // known user: no lookup is made for a blocked pair.
       this.logger.warn(
@@ -163,19 +168,15 @@ export class AuthService {
       }
       // Anything else (e.g. the database is down) is not the client's
       // fault: the slot is given back and the answer is 503, not 500.
-      this.loginAttemptLimiter.release(slot);
-      this.logger.error(
-        `Login failed, reason=database: ${(error as Error).name}`,
-      );
-      throw new ServiceUnavailableException(
-        apiError(
-          ErrorCode.SERVICE_UNAVAILABLE,
-          'Login is temporarily unavailable',
-        ),
-      );
+      await this.releaseLoginSlot(slot);
+      throw this.loginUnavailable(error);
     }
 
-    this.loginAttemptLimiter.reset(slot);
+    try {
+      await this.loginAttemptLimiter.reset(slot);
+    } catch (error) {
+      throw this.loginUnavailable(error);
+    }
 
     // Read per request: a config change applies only to new logins, while an
     // issued attempt keeps its own method.
@@ -185,6 +186,33 @@ export class AuthService {
     const tokens = this.signTokens(user.id);
     this.logger.log(`Login succeeded, method=password, userId=${user.id}`);
     return tokens;
+  }
+
+  /**
+   * Never throws: the client gets the 503 of the first error. A slot that
+   * could not be given back stays counted as a failure for 15 minutes.
+   */
+  private async releaseLoginSlot(slot: LoginAttemptSlot): Promise<void> {
+    try {
+      await this.loginAttemptLimiter.release(slot);
+    } catch (error) {
+      this.logger.warn(
+        `Login attempt slot not released: ${(error as Error).name}`,
+      );
+    }
+  }
+
+  /** Logs the error name only and builds the 503 of the first login step. */
+  private loginUnavailable(error: unknown): ServiceUnavailableException {
+    this.logger.error(
+      `Login failed, reason=database: ${(error as Error).name}`,
+    );
+    return new ServiceUnavailableException(
+      apiError(
+        ErrorCode.SERVICE_UNAVAILABLE,
+        'Login is temporarily unavailable',
+      ),
+    );
   }
 
   /**
