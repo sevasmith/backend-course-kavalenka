@@ -25,7 +25,8 @@ describe('AppController (e2e)', () => {
       new FastifyAdapter(),
     );
     await app.init();
-    await app.getHttpAdapter().getInstance().ready();
+    // See `createTestApp` for why not a port per request.
+    await app.listen(0, '127.0.0.1');
   });
 
   afterAll(async () => {

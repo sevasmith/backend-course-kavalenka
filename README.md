@@ -48,6 +48,18 @@ npm run migration:show       # List applied / pending
 
 CLI uses `src/database/data-source.ts`. At runtime, Nest uses the DataSource from `DatabaseModule`. If `POSTGRES_MIGRATIONS_RUN=true`, pending migrations also run on app start.
 
+The database user must own the database, or have the `CREATE` right on it: the app creates the extensions `uuid-ossp` and `pg_trgm` (search in the user list).
+
+## Configuration
+
+`.env.example` explains every variable. These are easy to get wrong:
+
+- **`PUBLIC_API_BASE_URL`:** open the API at this address. The CSRF check compares the browser's `Origin` with it, so changes sent from a page at another address (even `127.0.0.1` instead of `localhost`) get `403 csrf_rejected`. A frontend on another origin must be in `TRUSTED_ORIGINS` and send `X-CSRF-Protection: 1`.
+- **`TRUST_PROXY`:** set it when the app runs behind a load balancer. Without it all clients share the balancer's IP, and so one rate limit.
+- **Several instances:** use the same keys everywhere. `AUDIT_LOG_HMAC_KEY` also hashes the rate-limit counters, so with different values each instance counts alone.
+- **`TRANSFORMATION_SAVE_PENDING_DIR`:** on the instance's own disk. Each instance saves only the files in its own folder.
+- **`NODE_ENV=production`:** no API docs. Otherwise Swagger UI is at `/docs` and the JSON at `/docs-json`.
+
 ## Libraries
 
 | Purpose       | Library                  |
