@@ -1,28 +1,14 @@
 import { ApiProperty } from '@nestjs/swagger';
 
-import { UserStatus } from '@/modules/users/user.types';
-import { RegisterPendingResult, RegisterResult } from '../auth.types';
+import { RegisterPendingResult } from '../auth.types';
 import { RegistrationChallengeMethod } from '../registration-challenge.types';
 
 /**
- * Classes for the OpenAPI document only (Swagger can't read the
- * `auth.types` interfaces at runtime); `implements` keeps them in sync.
+ * A class for the OpenAPI document only (Swagger can't read the
+ * `auth.types` interfaces at runtime); `implements` keeps them in sync. The
+ * 201 of register and the 200 of confirm are `UserProfileResponse`, the same
+ * as `GET /users/{userId}`.
  */
-
-/** The safe profile: 201 of `POST /auth/register`, 200 of confirm. */
-export class RegisterResultDto implements RegisterResult {
-  @ApiProperty({ format: 'uuid' })
-  id: string;
-
-  @ApiProperty({ format: 'email', example: 'user@example.com' })
-  email: string;
-
-  @ApiProperty({
-    enum: Object.values(UserStatus),
-    example: UserStatus.ACTIVE,
-  })
-  status: UserStatus;
-}
 
 /** 202 of `POST /auth/register` and `POST /auth/register/resend`. */
 export class RegisterPendingResultDto implements RegisterPendingResult {

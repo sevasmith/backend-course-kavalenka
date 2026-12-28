@@ -5,7 +5,7 @@ import { ConfirmRegistrationDto } from './confirm-registration.dto';
 
 describe('ConfirmRegistrationDto', () => {
   const attemptId = '0b8e5a52-3c0f-4c1e-9c1a-2f1b6f9d4e7a';
-  const token = 'q1w2e3r4t5y6u7i8o9p0-_ASDFGHJKLzxcvbnm12345';
+  const token = `${attemptId}.q1w2e3r4t5y6u7i8o9p0-_ASDFGHJKLzxcvbnm12345`;
 
   const errorsFor = async (body: object) =>
     validate(plainToInstance(ConfirmRegistrationDto, body));
@@ -20,7 +20,7 @@ describe('ConfirmRegistrationDto', () => {
     await expectValid({ attemptId, code: '012345' });
   });
 
-  it('accepts the magic link form', async () => {
+  it('accepts the magic link form attemptId.secret', async () => {
     await expectValid({ token });
   });
 

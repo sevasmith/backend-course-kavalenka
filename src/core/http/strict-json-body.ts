@@ -72,11 +72,17 @@ export function isPlainObject(
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** What a body pipe does with a field the DTO doesn't have. */
+export interface StrictValidationOptions {
+  /** `reject` (default): 400. `strip`: removed, the handler never sees it. */
+  unknownFields?: 'reject' | 'strip';
+}
+
 /**
  * Validates a body against `dto` like the global pipe, except that an
- * unknown field is an error, not stripped (`forbidNonWhitelisted`), and the
- * body must be a JSON object. The error format stays the same: `message` is
- * the list of failed rules.
+ * unknown field is an error, not stripped (`forbidNonWhitelisted`; see
+ * `unknownFields`), and the body must be a JSON object. The error format
+ * stays the same: `message` is the list of failed rules.
  *
  * Created with `new`, one per DTO, not by Nest's injector.
  */
@@ -86,10 +92,13 @@ export class StrictValidationPipe<T extends object> implements PipeTransform<
 > {
   private readonly validation: ValidationPipe;
 
-  constructor(private readonly dto: Type<T>) {
+  constructor(
+    private readonly dto: Type<T>,
+    { unknownFields = 'reject' }: StrictValidationOptions = {},
+  ) {
     this.validation = new ValidationPipe({
       whitelist: true,
-      forbidNonWhitelisted: true,
+      forbidNonWhitelisted: unknownFields === 'reject',
       transform: true,
       validateCustomDecorators: true,
       expectedType: dto,
@@ -109,8 +118,11 @@ export class StrictValidationPipe<T extends object> implements PipeTransform<
 
 /**
  * A JSON body checked strictly (theory 1.5 §1.4): not JSON → 415; a
- * repeated key, an unknown field or a failed rule → 400.
+ * repeated key, an unknown field or a failed rule → 400. With
+ * `{ unknownFields: 'strip' }` an unknown field is removed instead
+ * (`task.md` §1); every other rule stays.
  */
 export const StrictBody = <T extends object>(
   dto: Type<T>,
-): ParameterDecorator => StrictJsonBody(new StrictValidationPipe(dto));
+  options?: StrictValidationOptions,
+): ParameterDecorator => StrictJsonBody(new StrictValidationPipe(dto, options));

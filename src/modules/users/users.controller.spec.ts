@@ -24,11 +24,7 @@ import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import type { StorageAdapter } from '@/core/storage/storage.types';
-import {
-  ConfirmDeletionDto,
-  ResendDeletionChallengeDto,
-} from './dto/deletion-challenge.dto';
-import { IdempotencyKey } from './idempotency-key';
+import { IdempotencyKey, OptionalIdempotencyKey } from './idempotency-key';
 import type { ModuleRef } from '@nestjs/core';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import type { ExecutionContext } from '@nestjs/common';
@@ -38,6 +34,7 @@ import type { UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileSource } from './dto/user-profile.dto';
 import {
   HEADER_FORMAT_KEY,
+  OPTIONAL_HEADER_FORMAT_KEY,
   PARAM_FORMAT_KEY,
 } from '@/core/http/param-format.guard';
 import { USER_ID_PATTERN } from './user-id';
@@ -59,6 +56,20 @@ import { DeletionStatusService } from './deletion-status.service';
 import { SelfDeletionService } from './self-deletion.service';
 import { UserPhotoService } from './user-photo.service';
 import { UsersService } from './users.service';
+
+/** The body pipe the route really uses, so the tests cover its options. */
+function bodyPipeOf(method: keyof UsersController) {
+  const args = Reflect.getMetadata(
+    ROUTE_ARGS_METADATA,
+    UsersController,
+    method,
+  ) as Record<string, { pipes: unknown[] }>;
+  const pipe = Object.values(args)
+    .flatMap((arg) => arg.pipes)
+    .find((item) => item instanceof StrictValidationPipe);
+  if (!pipe) throw new Error(`${method} has no strict body`);
+  return pipe;
+}
 
 describe('UsersController', () => {
   const BASE_URL = 'https://api.example.test';
@@ -746,7 +757,7 @@ describe('UsersController', () => {
   });
 
   describe('resendDeletionChallenge body', () => {
-    const pipe = new StrictValidationPipe(ResendDeletionChallengeDto);
+    const pipe = bodyPipeOf('resendDeletionChallenge');
     const validate = (body: unknown) => pipe.transform(body, { type: 'body' });
 
     it('accepts { challengeId } as a UUID', async () => {
@@ -759,13 +770,16 @@ describe('UsersController', () => {
       ['an empty body', {}],
       ['a non-UUID challengeId', { challengeId: 'abc' }],
       ['a non-string challengeId', { challengeId: 42 }],
-      [
-        'an unknown field',
-        { challengeId: accepted.challengeId, method: 'otp' },
-      ],
+      ['only an unknown field', { method: 'otp' }],
       ['a JSON array', [accepted.challengeId]],
     ])('rejects %s with 400', async (_name, body) => {
       await expect(validate(body)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('strips an unknown field', async () => {
+      const dto = { challengeId: accepted.challengeId };
+
+      await expect(validate({ ...dto, method: 'otp' })).resolves.toEqual(dto);
     });
   });
 
@@ -961,10 +975,34 @@ describe('UsersController', () => {
       });
       expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(202);
       expect(Reflect.getMetadata(RECEIPT_HEADER_KEY, handler)).toBeUndefined();
-      // 400 for a bad key comes from the first guard, before 401 / 403.
-      expect(Reflect.getMetadata(HEADER_FORMAT_KEY, handler)).toEqual({
+      // 400 for a bad key comes from the first guard, before 401 / 403; a
+      // missing one passes.
+      expect(Reflect.getMetadata(HEADER_FORMAT_KEY, handler)).toBeUndefined();
+      expect(Reflect.getMetadata(OPTIONAL_HEADER_FORMAT_KEY, handler)).toEqual({
         'Idempotency-Key': /^[0-9a-f]{32}$/,
       });
+    });
+
+    it('without a key: a new random 32-hex jobId for each request', async () => {
+      acceptByAdmin.mockImplementation((_userId: string, id: string) =>
+        Promise.resolve({ id, status: 'queued' }),
+      );
+
+      const first = await controller.deleteUser(ALICE, BOB, undefined);
+      const second = await controller.deleteUser(ALICE, BOB, undefined);
+
+      expect(first.jobId).toMatch(/^[0-9a-f]{32}$/);
+      expect(second.jobId).toMatch(/^[0-9a-f]{32}$/);
+      expect(second.jobId).not.toBe(first.jobId);
+      expect(acceptByAdmin).toHaveBeenCalledWith(BOB, first.jobId);
+    });
+
+    it('answers with the job of the service, not the generated id', async () => {
+      acceptByAdmin.mockResolvedValue({ id: KEY, status: 'running' });
+
+      await expect(
+        controller.deleteUser(ALICE, BOB, undefined),
+      ).resolves.toMatchObject({ jobId: KEY, status: 'running' });
     });
 
     it('RBAC unavailable on users@delete_any: 503, no lookup', async () => {
@@ -1189,9 +1227,12 @@ describe('UsersController', () => {
 
   describe('Idempotency-Key header', () => {
     /** Runs the param decorator's factory against a fake request. */
-    const readKey = (headers: Record<string, unknown>): unknown => {
+    const readKey = (
+      headers: Record<string, unknown>,
+      decorator: () => ParameterDecorator = IdempotencyKey,
+    ): unknown => {
       class Probe {
-        handler(@IdempotencyKey() key: string): string {
+        handler(@decorator() key: string): string {
           return key;
         }
       }
@@ -1212,8 +1253,20 @@ describe('UsersController', () => {
       expect(readKey({ 'idempotency-key': key })).toBe(key);
     });
 
+    it('rejects a missing key with 400', () => {
+      expect(() => readKey({})).toThrow(BadRequestException);
+    });
+
+    it('optional: a missing key is undefined, a valid one is returned', () => {
+      const key = '0123456789abcdef0123456789abcdef';
+
+      expect(readKey({}, OptionalIdempotencyKey)).toBeUndefined();
+      expect(readKey({ 'idempotency-key': key }, OptionalIdempotencyKey)).toBe(
+        key,
+      );
+    });
+
     it.each([
-      ['missing', undefined],
       ['empty', ''],
       ['uppercase', '0123456789ABCDEF0123456789ABCDEF'],
       ['31 characters', '0123456789abcdef0123456789abcde'],
@@ -1223,15 +1276,17 @@ describe('UsersController', () => {
         'repeated (joined by Fastify)',
         '0123456789abcdef0123456789abcdef, 0123456789abcdef0123456789abcdef',
       ],
-    ])('rejects a %s key with 400', (_name, value) => {
-      expect(() => readKey({ 'idempotency-key': value })).toThrow(
-        BadRequestException,
-      );
+    ])('rejects a %s key with 400, required or optional', (_name, value) => {
+      for (const decorator of [IdempotencyKey, OptionalIdempotencyKey]) {
+        expect(() => readKey({ 'idempotency-key': value }, decorator)).toThrow(
+          BadRequestException,
+        );
+      }
     });
   });
 
   describe('confirmDeletion body', () => {
-    const pipe = new StrictValidationPipe(ConfirmDeletionDto);
+    const pipe = bodyPipeOf('confirmDeletion');
     const validate = (body: unknown) => pipe.transform(body, { type: 'body' });
     const token = `${accepted.challengeId}.${'a'.repeat(43)}`;
 
@@ -1256,11 +1311,34 @@ describe('UsersController', () => {
       ['a non-UUID challengeId', { challengeId: 'abc', code: '123456' }],
       ['an empty token', { token: '' }],
       ['a token with bad characters', { token: 'a b' }],
-      ['an unknown field', { token, method: 'otp' }],
+      ['only an unknown field', { method: 'otp' }],
       ['a JSON array', [token]],
     ])('rejects %s with 400', async (_name, body) => {
       await expect(validate(body)).rejects.toBeInstanceOf(BadRequestException);
     });
+
+    it('strips an unknown field', async () => {
+      await expect(validate({ token, method: 'otp' })).resolves.toEqual({
+        token,
+      });
+    });
+  });
+
+  // Theory 1.5: a typo in a change must not look like success.
+  it.each([
+    ['startEmailChange', { newEmail: 'new@example.test' }],
+    ['resendEmailChange', { challengeId: accepted.challengeId }],
+    [
+      'confirmEmailChange',
+      { challengeId: accepted.challengeId, code: '012345' },
+    ],
+  ] as const)('%s still rejects an unknown field', async (method, body) => {
+    const pipe = bodyPipeOf(method);
+
+    await expect(pipe.transform(body, { type: 'body' })).resolves.toEqual(body);
+    await expect(
+      pipe.transform({ ...body, foo: 1 }, { type: 'body' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   describe('replacePhoto', () => {

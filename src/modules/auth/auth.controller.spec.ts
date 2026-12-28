@@ -76,15 +76,20 @@ describe('AuthController', () => {
   const register = () =>
     controller.register(dto, reply as unknown as FastifyReply);
 
-  it('keeps the default 201 when the account is active', async () => {
-    const result = {
-      id: 'user-id',
-      email: dto.email,
-      status: UserStatus.ACTIVE,
-    };
-    authService.register.mockResolvedValue(result);
+  const profile = {
+    id: 'user-id',
+    email: dto.email,
+    displayName: null,
+    photoUrl: null,
+    status: UserStatus.ACTIVE,
+    createdAt: '2026-01-01T12:00:00.000Z',
+    updatedAt: '2026-01-01T12:00:00.000Z',
+  };
 
-    await expect(register()).resolves.toEqual(result);
+  it('keeps the default 201 when the account is active', async () => {
+    authService.register.mockResolvedValue(profile);
+
+    await expect(register()).resolves.toEqual(profile);
     expect(reply.status).not.toHaveBeenCalled();
   });
 
@@ -116,15 +121,10 @@ describe('AuthController', () => {
     });
 
     it('returns the active profile from the service', async () => {
-      const result = {
-        id: 'user-id',
-        email: dto.email,
-        status: UserStatus.ACTIVE,
-      };
-      authService.confirmRegistration.mockResolvedValue(result);
+      authService.confirmRegistration.mockResolvedValue(profile);
 
       await expect(controller.confirmRegistration(confirmDto)).resolves.toEqual(
-        result,
+        profile,
       );
     });
   });

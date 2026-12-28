@@ -19,6 +19,11 @@ class EchoController {
   create(@StrictBody(NameDto) body: NameDto) {
     return { isDto: body instanceof NameDto, body };
   }
+
+  @Post('strip')
+  strip(@StrictBody(NameDto, { unknownFields: 'strip' }) body: NameDto) {
+    return { isDto: body instanceof NameDto, body };
+  }
 }
 
 /**
@@ -45,10 +50,10 @@ describe('@StrictBody()', () => {
 
   afterAll(() => app.close());
 
-  const post = (payload: string, contentType = 'application/json') =>
+  const post = (payload: string, contentType = 'application/json', url = '/') =>
     app.inject({
       method: 'POST',
-      url: '/',
+      url,
       headers: { 'content-type': contentType },
       payload,
     });
@@ -84,5 +89,31 @@ describe('@StrictBody()', () => {
     const res = await app.inject({ method: 'POST', url: '/' });
 
     expect(res.statusCode).toBe(400);
+  });
+
+  describe("with { unknownFields: 'strip' }", () => {
+    const strip = (payload: string, contentType?: string) =>
+      post(payload, contentType, '/strip');
+
+    it('removes an unknown field', async () => {
+      const res = await strip('{"name":"Ann","role":"admin"}');
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toEqual({ isDto: true, body: { name: 'Ann' } });
+    });
+
+    it.each([
+      ['a repeated key', '{"name":"Ann","name":"Bob"}'],
+      ['a repeated unknown key', '{"name":"Ann","x":1,"x":2}'],
+      ['an array', '[{"name":"Ann"}]'],
+      ['a failed rule', '{"name":1,"role":"admin"}'],
+      ['a missing known field', '{"role":"admin"}'],
+    ])('still rejects %s with 400', async (_case, payload) => {
+      expect((await strip(payload)).statusCode).toBe(400);
+    });
+
+    it('still rejects a body that is not JSON with 415', async () => {
+      expect((await strip('name=Ann', 'text/plain')).statusCode).toBe(415);
+    });
   });
 });

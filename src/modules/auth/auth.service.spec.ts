@@ -65,12 +65,14 @@ describe('AuthService', () => {
     findByEmail: jest.Mock;
     findByIdForUpdate: jest.Mock;
     findStatusById: jest.Mock;
+    findProfileById: jest.Mock;
     updateStatus: jest.Mock;
   };
   let challengeService: {
     create: jest.Mock;
-    findOtpAttemptForUpdate: jest.Mock;
-    findMagicLinkAttemptForUpdate: jest.Mock;
+    findAttemptForUpdate: jest.Mock;
+    buildMagicLinkToken: jest.Mock;
+    parseMagicLinkToken: jest.Mock;
     findLatestForUserForUpdate: jest.Mock;
     secretMatches: jest.Mock;
     registerWrongSecret: jest.Mock;
@@ -120,7 +122,12 @@ describe('AuthService', () => {
         });
     }
 
-    config = { get: jest.fn() };
+    // Read once, in the constructor.
+    config = {
+      get: jest.fn((key: string) =>
+        key === 'PUBLIC_API_BASE_URL' ? 'https://api.example.test' : undefined,
+      ),
+    };
     passwordService = {
       hash: jest.fn().mockResolvedValue(hash),
       verify: jest.fn(),
@@ -134,12 +141,13 @@ describe('AuthService', () => {
         displayName: null,
         photoKey: null,
         status: UserStatus.ACTIVE,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: new Date('2026-01-01T12:00:00Z'),
+        updatedAt: new Date('2026-01-01T12:00:00Z'),
       } satisfies User),
       findByEmail: jest.fn(),
       findByIdForUpdate: jest.fn(),
       findStatusById: jest.fn(),
+      findProfileById: jest.fn(),
       updateStatus: jest.fn().mockResolvedValue(undefined),
     };
     challengeService = {
@@ -150,8 +158,11 @@ describe('AuthService', () => {
         },
         secret: '123456',
       }),
-      findOtpAttemptForUpdate: jest.fn(),
-      findMagicLinkAttemptForUpdate: jest.fn(),
+      findAttemptForUpdate: jest.fn(),
+      buildMagicLinkToken: jest.fn(
+        (attemptId: string, secret: string) => `${attemptId}.${secret}`,
+      ),
+      parseMagicLinkToken: jest.fn().mockReturnValue(null),
       findLatestForUserForUpdate: jest.fn(),
       secretMatches: jest.fn(),
       registerWrongSecret: jest.fn(),
@@ -278,11 +289,15 @@ describe('AuthService', () => {
       expect(mailService.sendRegistrationMagicLink).not.toHaveBeenCalled();
     });
 
-    it('returns only id, email and status', async () => {
-      await expect(service.register(dto)).resolves.toEqual({
+    it('returns exactly the 7 fields of the safe profile, no hash', async () => {
+      await expect(service.register(dto)).resolves.toStrictEqual({
         id: 'user-id',
         email: dto.email,
+        displayName: null,
+        photoUrl: null,
         status: UserStatus.ACTIVE,
+        createdAt: '2026-01-01T12:00:00.000Z',
+        updatedAt: '2026-01-01T12:00:00.000Z',
       });
     });
   });
@@ -341,7 +356,7 @@ describe('AuthService', () => {
       );
     });
 
-    it('emails a magic link with only the secret in the fragment', async () => {
+    it('emails a magic link with attemptId.secret in the fragment', async () => {
       useMethod(RegistrationChallengeMethod.MAGIC_LINK);
       challengeService.create.mockResolvedValue({
         challenge: {
@@ -355,7 +370,7 @@ describe('AuthService', () => {
 
       expect(mailService.sendRegistrationMagicLink).toHaveBeenCalledWith(
         dto.email,
-        `${confirmUrl}#token`,
+        `${confirmUrl}#attempt-id.token`,
       );
     });
 
@@ -375,7 +390,7 @@ describe('AuthService', () => {
   describe('confirmRegistration', () => {
     const attemptId = '0b8e5a52-3c0f-4c1e-9c1a-2f1b6f9d4e7a';
     const otpDto = { attemptId, code: '123456' };
-    const magicLinkDto = { token: 'token' };
+    const magicLinkDto = { token: `${attemptId}.magic-secret` };
     const inTenMinutes = () => new Date(Date.now() + 600_000);
 
     const attempt = (
@@ -414,30 +429,67 @@ describe('AuthService', () => {
       });
     };
 
-    const useOtpAttempt = (challenge: RegistrationChallenge) =>
-      challengeService.findOtpAttemptForUpdate.mockResolvedValue(challenge);
+    const useAttempt = (challenge: RegistrationChallenge) =>
+      challengeService.findAttemptForUpdate.mockResolvedValue(challenge);
 
     beforeEach(() => {
       usersService.findByIdForUpdate.mockResolvedValue(pendingUser());
+      challengeService.parseMagicLinkToken.mockReturnValue({
+        attemptId,
+        secret: 'magic-secret',
+      });
     });
 
     describe('success', () => {
       const activeProfile = {
         id: 'user-id',
         email: dto.email,
+        displayName: null,
+        photoUrl: null,
         status: UserStatus.ACTIVE,
+        createdAt: '2026-01-01T12:00:00.000Z',
+        updatedAt: '2026-01-01T12:05:00.000Z',
       };
+
+      beforeEach(() => {
+        // The row after the update; an extra column must not get through.
+        usersService.findProfileById.mockResolvedValue({
+          id: 'user-id',
+          email: dto.email,
+          displayName: null,
+          photoKey: null,
+          status: UserStatus.ACTIVE,
+          createdAt: new Date('2026-01-01T12:00:00Z'),
+          updatedAt: new Date('2026-01-01T12:05:00Z'),
+          passwordHash: hash,
+        });
+      });
+
+      it('returns the profile read after the activation', async () => {
+        useAttempt(attempt());
+        challengeService.secretMatches.mockReturnValue(true);
+
+        await expect(
+          service.confirmRegistration(otpDto),
+        ).resolves.toStrictEqual(activeProfile);
+        expect(
+          usersService.findProfileById.mock.invocationCallOrder[0],
+        ).toBeGreaterThan(
+          usersService.updateStatus.mock.invocationCallOrder[0],
+        );
+      });
 
       it('activates the user and consumes the OTP attempt as confirmed', async () => {
         const challenge = attempt();
-        useOtpAttempt(challenge);
+        useAttempt(challenge);
         challengeService.secretMatches.mockReturnValue(true);
 
         await expect(service.confirmRegistration(otpDto)).resolves.toEqual(
           activeProfile,
         );
-        expect(challengeService.findOtpAttemptForUpdate).toHaveBeenCalledWith(
+        expect(challengeService.findAttemptForUpdate).toHaveBeenCalledWith(
           attemptId,
+          RegistrationChallengeMethod.OTP,
         );
         expect(challengeService.secretMatches).toHaveBeenCalledWith(
           challenge,
@@ -456,25 +508,26 @@ describe('AuthService', () => {
         );
       });
 
-      it('confirms a magic link through the same path', async () => {
+      it('confirms a magic link by the attemptId inside the token', async () => {
         const challenge = attempt({
           method: RegistrationChallengeMethod.MAGIC_LINK,
         });
-        challengeService.findMagicLinkAttemptForUpdate.mockResolvedValue(
-          challenge,
-        );
+        useAttempt(challenge);
         challengeService.secretMatches.mockReturnValue(true);
 
         await expect(
           service.confirmRegistration(magicLinkDto),
         ).resolves.toEqual(activeProfile);
-        expect(
-          challengeService.findMagicLinkAttemptForUpdate,
-        ).toHaveBeenCalledWith('token');
-        expect(challengeService.findOtpAttemptForUpdate).not.toHaveBeenCalled();
+        expect(challengeService.parseMagicLinkToken).toHaveBeenCalledWith(
+          magicLinkDto.token,
+        );
+        expect(challengeService.findAttemptForUpdate).toHaveBeenCalledWith(
+          attemptId,
+          RegistrationChallengeMethod.MAGIC_LINK,
+        );
         expect(challengeService.secretMatches).toHaveBeenCalledWith(
           challenge,
-          'token',
+          'magic-secret',
         );
         expect(challengeService.consume).toHaveBeenCalledWith(
           challenge,
@@ -483,7 +536,7 @@ describe('AuthService', () => {
       });
 
       it('accepts the correct code on the fifth entry', async () => {
-        useOtpAttempt(attempt({ attempts: 4 }));
+        useAttempt(attempt({ attempts: 4 }));
         challengeService.secretMatches.mockReturnValue(true);
 
         await expect(service.confirmRegistration(otpDto)).resolves.toEqual(
@@ -492,8 +545,10 @@ describe('AuthService', () => {
       });
 
       it('does not read the method from the config', async () => {
-        useOtpAttempt(attempt());
+        useAttempt(attempt());
         challengeService.secretMatches.mockReturnValue(true);
+        // Forget what the constructor read.
+        config.get.mockClear();
 
         await service.confirmRegistration(otpDto);
 
@@ -506,7 +561,7 @@ describe('AuthService', () => {
 
       it('increments the counter and returns 400', async () => {
         const challenge = attempt({ attempts: 1 });
-        useOtpAttempt(challenge);
+        useAttempt(challenge);
         challengeService.registerWrongSecret.mockResolvedValue({
           ...challenge,
           attempts: 2,
@@ -521,7 +576,7 @@ describe('AuthService', () => {
 
       it('returns 400 (not 429) on the fifth wrong code that consumes the attempt', async () => {
         const challenge = attempt({ attempts: 4 });
-        useOtpAttempt(challenge);
+        useAttempt(challenge);
         challengeService.registerWrongSecret.mockResolvedValue({
           ...challenge,
           attempts: 5,
@@ -532,11 +587,29 @@ describe('AuthService', () => {
 
         await expectInvalid(service.confirmRegistration(otpDto));
       });
+
+      it('does not count a wrong link secret: 32 bytes cannot be guessed', async () => {
+        useAttempt(attempt({ method: RegistrationChallengeMethod.MAGIC_LINK }));
+
+        await expectInvalid(service.confirmRegistration(magicLinkDto));
+        expect(challengeService.secretMatches).toHaveBeenCalled();
+        expect(challengeService.registerWrongSecret).not.toHaveBeenCalled();
+        expect(challengeService.consume).not.toHaveBeenCalled();
+        expect(usersService.updateStatus).not.toHaveBeenCalled();
+        expectLogsWithout('magic-secret');
+      });
     });
 
     describe('rejected before the comparison', () => {
+      it('returns 400 for a token that is not attemptId.secret, without a query', async () => {
+        challengeService.parseMagicLinkToken.mockReturnValue(null);
+
+        await expectInvalid(service.confirmRegistration({ token: 'garbage' }));
+        expect(challengeService.findAttemptForUpdate).not.toHaveBeenCalled();
+      });
+
       it('returns 429 after the attempt was exhausted, even for the correct code', async () => {
-        useOtpAttempt(
+        useAttempt(
           attempt({
             attempts: 5,
             consumedAt: new Date(),
@@ -552,7 +625,7 @@ describe('AuthService', () => {
       });
 
       it('returns 429 when the counter is at the limit (defensive)', async () => {
-        useOtpAttempt(attempt({ attempts: 5 }));
+        useAttempt(attempt({ attempts: 5 }));
 
         await expectExhausted(service.confirmRegistration(otpDto));
         expect(challengeService.registerWrongSecret).not.toHaveBeenCalled();
@@ -563,12 +636,7 @@ describe('AuthService', () => {
         RegistrationChallengeConsumedReason.REPLACED,
         RegistrationChallengeConsumedReason.USER_INACTIVE,
       ])('returns 400 when the attempt was consumed as %s', async (reason) => {
-        useOtpAttempt(
-          attempt({ consumedAt: new Date(), consumedReason: reason }),
-        );
-        challengeService.findMagicLinkAttemptForUpdate.mockResolvedValue(
-          attempt({ consumedAt: new Date(), consumedReason: reason }),
-        );
+        useAttempt(attempt({ consumedAt: new Date(), consumedReason: reason }));
 
         await expectInvalid(service.confirmRegistration(otpDto));
         await expectInvalid(service.confirmRegistration(magicLinkDto));
@@ -576,15 +644,14 @@ describe('AuthService', () => {
       });
 
       it('returns 400 when the attempt is not found (or has another method)', async () => {
-        challengeService.findOtpAttemptForUpdate.mockResolvedValue(null);
-        challengeService.findMagicLinkAttemptForUpdate.mockResolvedValue(null);
+        challengeService.findAttemptForUpdate.mockResolvedValue(null);
 
         await expectInvalid(service.confirmRegistration(otpDto));
         await expectInvalid(service.confirmRegistration(magicLinkDto));
       });
 
       it('returns 400 when expired and does not count an entry', async () => {
-        useOtpAttempt(attempt({ expiresAt: new Date(Date.now() - 1) }));
+        useAttempt(attempt({ expiresAt: new Date(Date.now() - 1) }));
 
         await expectInvalid(service.confirmRegistration(otpDto));
         expect(challengeService.secretMatches).not.toHaveBeenCalled();
@@ -594,7 +661,7 @@ describe('AuthService', () => {
 
     describe('user is no longer pending', () => {
       beforeEach(() => {
-        useOtpAttempt(attempt());
+        useAttempt(attempt());
         challengeService.secretMatches.mockReturnValue(true);
       });
 
@@ -813,7 +880,7 @@ describe('AuthService', () => {
         );
         expect(mailService.sendRegistrationMagicLink).toHaveBeenCalledWith(
           dto.email,
-          'http://localhost:3000/register/confirm#token',
+          'http://localhost:3000/register/confirm#new-attempt-id.token',
         );
       });
 

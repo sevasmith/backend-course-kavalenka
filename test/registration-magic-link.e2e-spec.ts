@@ -73,6 +73,20 @@ describe('Registration with magic link (e2e)', () => {
     return rows[0].status;
   };
 
+  const challenge = async (attemptId: string) => {
+    const rows: {
+      attempts: number;
+      consumed_reason: string | null;
+    }[] = await db.query(
+      `SELECT attempts, consumed_reason
+         FROM registration_challenges WHERE id = $1`,
+      [attemptId],
+    );
+    return rows[0];
+  };
+
+  const newSecret = () => randomBytes(32).toString('base64url');
+
   it('registers a pending user and activates it with the emailed token', async () => {
     const email = newEmail();
 
@@ -84,15 +98,24 @@ describe('Registration with magic link (e2e)', () => {
       resendAfterSeconds: 60,
     });
 
+    // `attemptId.secret`, like the login link; the 202 has no secret.
     const token = mail.lastSecret(email);
-    expect(JSON.stringify(registered)).not.toContain(token);
+    const [attemptId, secret, ...rest] = token.split('.');
+    expect(attemptId).toBe(registered.attemptId);
+    expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(rest).toHaveLength(0);
+    expect(JSON.stringify(registered)).not.toContain(secret);
     expect(await statusOf(email)).toBe('pending');
 
     const confirmed = await confirm(token).expect(200);
     expect(confirmed.body).toEqual({
       id: expect.any(String) as string,
       email,
+      displayName: null,
+      photoUrl: null,
       status: 'active',
+      createdAt: expect.stringMatching(/Z$/) as string,
+      updatedAt: expect.stringMatching(/Z$/) as string,
     });
     expect(await statusOf(email)).toBe('active');
   });
@@ -117,8 +140,74 @@ describe('Registration with magic link (e2e)', () => {
     await confirm(token).expect(200);
   });
 
-  it('returns 400 for an unknown token', async () => {
-    await confirm(randomBytes(32).toString('base64url')).expect(400);
+  it('gives one and the same 400 for every token that does not work', async () => {
+    const usedEmail = newEmail();
+    await register(usedEmail).expect(202);
+    const usedToken = mail.lastSecret(usedEmail);
+    await confirm(usedToken).expect(200);
+
+    const email = newEmail();
+    const { attemptId } = await accepted(register(email));
+    const secret = mail.lastSecret(email).split('.')[1];
+
+    const bodies: unknown[] = [];
+    for (const token of [
+      // An attempt that does not exist.
+      `${randomUUID()}.${newSecret()}`,
+      // The secret of another attempt.
+      `${attemptId}.${newSecret()}`,
+      `${attemptId}.${usedToken.split('.')[1]}`,
+      // Already used.
+      usedToken,
+      // Malformed ids and secrets never reach the database.
+      `not-a-uuid.${secret}`,
+      `${attemptId}.${secret}x`,
+      `${attemptId}.${secret}.x`,
+      `${attemptId}.`,
+      // The format before `attemptId.secret`: the secret alone.
+      secret,
+    ]) {
+      const res = await confirm(token).expect(400);
+      bodies.push(res.body);
+    }
+
+    expect(bodies[0]).toMatchObject({
+      code: 'bad_request',
+      message: 'Invalid or expired confirmation code or token',
+    });
+    for (const body of bodies) {
+      expect(body).toEqual(bodies[0]);
+    }
+    expect(await statusOf(email)).toBe('pending');
+  });
+
+  it('a wrong secret is not counted: the real link works after many of them', async () => {
+    const email = newEmail();
+    const { attemptId } = await accepted(register(email));
+
+    for (let i = 0; i < 6; i += 1) {
+      await confirm(`${attemptId}.${newSecret()}`).expect(400);
+    }
+    expect(await challenge(attemptId)).toEqual({
+      attempts: 0,
+      consumed_reason: null,
+    });
+
+    await confirm(mail.lastSecret(email)).expect(200);
+    expect(await challenge(attemptId)).toEqual({
+      attempts: 0,
+      consumed_reason: 'confirmed',
+    });
+  });
+
+  it('two parallel confirmations of one link: only one succeeds', async () => {
+    const email = newEmail();
+    await register(email).expect(202);
+    const token = mail.lastSecret(email);
+
+    const answers = await Promise.all([confirm(token), confirm(token)]);
+
+    expect(answers.map((res) => res.status).sort()).toEqual([200, 400]);
   });
 
   it('returns 400 for an expired token', async () => {

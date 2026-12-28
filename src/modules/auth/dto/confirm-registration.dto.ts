@@ -35,10 +35,12 @@ function IsNotSentWithOtpFields(options?: ValidationOptions) {
 /**
  * Two forms of the body:
  * - OTP: `{ attemptId, code }`;
- * - magic link: `{ token }`.
+ * - magic link: `{ token }`, where the token is `attemptId.secret`.
  *
  * Exactly one form must be sent. With no token, the OTP fields are required.
- * With a token, the OTP fields must be absent.
+ * With a token, the OTP fields must be absent. The DTO checks only the
+ * characters and the length of the token;
+ * `RegistrationChallengeService.parseMagicLinkToken` checks its exact shape.
  */
 export class ConfirmRegistrationDto {
   @ApiPropertyOptional({
@@ -62,8 +64,8 @@ export class ConfirmRegistrationDto {
   @ApiPropertyOptional({
     maxLength: 128,
     description:
-      'Magic link form only: the token from the link fragment (after `#`). ' +
-      'Never sent together with `attemptId` or `code`.',
+      'Magic link form only: `attemptId.secret` from the link fragment ' +
+      '(after `#`). Never sent together with `attemptId` or `code`.',
   })
   @ValidateIf(
     (dto: ConfirmRegistrationDto) =>
@@ -72,9 +74,12 @@ export class ConfirmRegistrationDto {
   )
   @IsString()
   @IsNotEmpty()
-  // The real token is 43 characters; the cap only stops huge strings early.
+  // The real token is 36 + 1 + 43 = 80 characters; the cap only stops huge
+  // strings early.
   @MaxLength(128)
-  @Matches(/^[A-Za-z0-9_-]+$/, { message: 'token must be a base64url string' })
+  @Matches(/^[A-Za-z0-9_.-]+$/, {
+    message: 'token must be in the format attemptId.secret',
+  })
   @IsNotSentWithOtpFields()
   token?: string;
 }

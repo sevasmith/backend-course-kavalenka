@@ -52,8 +52,16 @@ export const REGISTRATION_RESEND_TOO_SOON_MESSAGE =
 export interface CreatedRegistrationChallenge {
   challenge: RegistrationChallenge;
   /**
-   * The plain OTP code or magic link token. It goes only into the email
+   * The plain OTP code or magic link secret. It goes only into the email
    * and is never stored or returned to the client.
    */
+  secret: string;
+}
+
+/**
+ * Parts of the magic link token `attemptId.secret`. The secret is never stored.
+ */
+export interface RegistrationMagicLinkToken {
+  attemptId: string;
   secret: string;
 }

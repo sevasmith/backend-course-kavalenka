@@ -39,7 +39,7 @@ describe('Users deletion confirm (e2e)', () => {
     adminId = await insertUser();
     // Created before the bootstrap, so they get the `user` role
     // (`users@delete`).
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 5; i += 1) {
       selfUsers.push(await insertUser());
     }
 
@@ -171,6 +171,11 @@ describe('Users deletion confirm (e2e)', () => {
       'bad_request',
     );
     expectError(
+      await confirm(userId, '', { challengeId, code }),
+      400,
+      'bad_request',
+    );
+    expectError(
       await confirm(userId, newKey().toUpperCase(), { challengeId, code }),
       400,
       'bad_request',
@@ -180,6 +185,48 @@ describe('Users deletion confirm (e2e)', () => {
       400,
       'bad_request',
     );
+  });
+
+  it('strips unknown body fields on resend and confirm', async () => {
+    const userId = nextSelfUser();
+    const { challengeId } = await startChallenge(userId);
+    const resend = (body: object | string) =>
+      http()
+        .post(`/users/${userId}/deletion-challenge/resend`)
+        .set('Cookie', cookieOf(userId))
+        .set('Content-Type', 'application/json')
+        .send(body);
+
+    // Known fields are still checked, and a key may not repeat.
+    expectError(
+      await resend({ challengeId: 'not-a-uuid', foo: 1 }),
+      400,
+      'bad_request',
+    );
+    expectError(
+      await resend(
+        `{"challengeId":"${challengeId}","challengeId":"${challengeId}"}`,
+      ),
+      400,
+      'bad_request',
+    );
+
+    await db.query(
+      `UPDATE deletion_challenges
+          SET last_sent_at = last_sent_at - interval '61 seconds'
+        WHERE id = $1`,
+      [challengeId],
+    );
+    await resend({ challengeId, foo: 1 }).expect(202);
+
+    const code = mail.lastSecret(await emailOf(userId));
+    const key = newKey();
+    const res = await confirm(userId, key, {
+      challengeId,
+      code,
+      foo: 1,
+    }).expect(202);
+    expect(res.body).toMatchObject({ jobId: key, status: 'queued' });
   });
 
   it("someone else's id: 403 ownership_denied; no session: 401", async () => {

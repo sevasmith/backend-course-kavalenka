@@ -26,6 +26,7 @@ import {
 } from '@/core/throttler/throttler.decorators';
 import { ApiErrorResponse, ApiRateLimitResponse } from '@/core/http/openapi';
 import { Public } from '@/modules/rbac/rbac.decorators';
+import { UserProfileResponse } from '@/modules/users/dto/user-profile.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ConfirmRegistrationDto } from './dto/confirm-registration.dto';
 import { ResendRegistrationDto } from './dto/resend-registration.dto';
@@ -48,16 +49,11 @@ import {
   LoginConfirmationRequiredDto,
   LoginResendResultDto,
 } from './dto/login-responses.dto';
+import { RegisterPendingResultDto } from './dto/registration-responses.dto';
 import {
-  RegisterPendingResultDto,
-  RegisterResultDto,
-} from './dto/registration-responses.dto';
-import {
-  ConfirmRegistrationResult,
   LoginConfirmationRequired,
   LoginResendResult,
   RegisterPendingResult,
-  RegisterResult,
 } from './auth.types';
 
 @Controller('auth')
@@ -76,7 +72,7 @@ export class AuthController {
   }
 
   /**
-   * 201 when the account is created active, 202 when it waits for email
+   * 201 with the safe profile when the account is created active, 202 when it waits for email
    * confirmation. `passthrough` keeps Nest serializing the returned body.
    */
   @Post('register')
@@ -91,8 +87,10 @@ export class AuthController {
   })
   @ApiAuthPost()
   @ApiCreatedResponse({
-    type: RegisterResultDto,
-    description: 'The account is active (the email step is off).',
+    type: UserProfileResponse,
+    description:
+      'The account is active (the email step is off). The safe profile, the ' +
+      'same as `GET /users/{userId}`.',
   })
   @ApiAcceptedResponse({
     type: RegisterPendingResultDto,
@@ -115,7 +113,7 @@ export class AuthController {
   async register(
     @Body() dto: RegisterDto,
     @Res({ passthrough: true }) reply: FastifyReply,
-  ): Promise<RegisterResult | RegisterPendingResult> {
+  ): Promise<UserProfileResponse | RegisterPendingResult> {
     const result = await this.authService.register(dto);
 
     if ('confirmationRequired' in result) {
@@ -135,13 +133,16 @@ export class AuthController {
   @ApiOperation({
     summary: 'Confirm a registration with the emailed code or link',
     description:
-      'Send either `{ attemptId, code }` (OTP) or `{ token }` (magic link), ' +
-      'never both. The account becomes `active`.',
+      'Send either `{ attemptId, code }` (OTP) or `{ token }` (magic link: ' +
+      '`attemptId.secret` from the link fragment), never both. The account ' +
+      'becomes `active`.',
   })
   @ApiAuthPost()
   @ApiOkResponse({
-    type: RegisterResultDto,
-    description: 'The account is active.',
+    type: UserProfileResponse,
+    description:
+      'The account is active. The safe profile, the same as ' +
+      '`GET /users/{userId}`.',
   })
   @ApiErrorResponse(
     400,
@@ -153,7 +154,7 @@ export class AuthController {
   )
   confirmRegistration(
     @Body() dto: ConfirmRegistrationDto,
-  ): Promise<ConfirmRegistrationResult> {
+  ): Promise<UserProfileResponse> {
     return this.authService.confirmRegistration(dto);
   }
 

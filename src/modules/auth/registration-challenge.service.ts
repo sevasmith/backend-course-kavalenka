@@ -7,6 +7,7 @@ import {
 
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { isUUID } from 'class-validator';
 import { Repository } from 'typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
@@ -17,11 +18,17 @@ import {
   REGISTRATION_CHALLENGE_TTL_SECONDS,
   RegistrationChallengeConsumedReason,
   RegistrationChallengeMethod,
+  RegistrationMagicLinkToken,
 } from './registration-challenge.types';
 
 const OTP_MAX = 1_000_000;
 const OTP_LENGTH = 6;
-const MAGIC_LINK_TOKEN_BYTES = 32;
+const MAGIC_LINK_SECRET_BYTES = 32;
+/**
+ * 32 bytes in base64url without padding: ceil(32 * 4 / 3) = 43 characters.
+ */
+const MAGIC_LINK_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const TOKEN_SEPARATOR = '.';
 
 @Injectable()
 export class RegistrationChallengeService {
@@ -54,35 +61,21 @@ export class RegistrationChallengeService {
   }
 
   /**
-   * OTP: found by id only. Comparing the code happens later, against this one
-   * attempt: a 6-digit HMAC must never be searched across the whole table.
+   * Found by id only, for both methods. The secret is compared later, against
+   * this one attempt: a 6-digit HMAC must never be searched across the whole
+   * table. The method filter makes a code sent for a magic link attempt (or a
+   * link token for an OTP one) look like an attempt that does not exist.
    *
    * The row is locked (`SELECT ... FOR UPDATE`) until the transaction ends:
    * a parallel confirmation of the same attempt waits here and then sees the
    * committed counter and `consumedAt`. Must be called inside a transaction.
    */
-  findOtpAttemptForUpdate(
+  findAttemptForUpdate(
     attemptId: string,
+    method: RegistrationChallengeMethod,
   ): Promise<RegistrationChallenge | null> {
     return this.challengesRepository.findOne({
-      where: { id: attemptId, method: RegistrationChallengeMethod.OTP },
-      lock: { mode: 'pessimistic_write' },
-    });
-  }
-
-  /**
-   * Magic link: found by the HMAC of the token (partial unique index). The
-   * method filter stops an OTP code sent as a token from matching an OTP row.
-   * Locked the same way as the OTP attempt. Must be called inside a transaction.
-   */
-  findMagicLinkAttemptForUpdate(
-    token: string,
-  ): Promise<RegistrationChallenge | null> {
-    return this.challengesRepository.findOne({
-      where: {
-        secretHash: this.hmac(token),
-        method: RegistrationChallengeMethod.MAGIC_LINK,
-      },
+      where: { id: attemptId, method },
       lock: { mode: 'pessimistic_write' },
     });
   }
@@ -117,7 +110,33 @@ export class RegistrationChallengeService {
   }
 
   /**
-   * Counts a wrong entry. The fifth one also consumes the attempt, so the next
+   * The token that goes into the email link (in the URL fragment).
+   */
+  buildMagicLinkToken(attemptId: string, secret: string): string {
+    return `${attemptId}${TOKEN_SEPARATOR}${secret}`;
+  }
+
+  /**
+   * Splits `attemptId.secret`. Returns null for any other shape, so the caller
+   * answers 400 without touching the database (Postgres would fail on an id
+   * that is not a UUID). Neither part can contain a dot (UUID and base64url),
+   * so the token has exactly one.
+   */
+  parseMagicLinkToken(token: string): RegistrationMagicLinkToken | null {
+    const parts = token.split(TOKEN_SEPARATOR);
+    if (parts.length !== 2) {
+      return null;
+    }
+
+    const [attemptId, secret] = parts;
+    if (!isUUID(attemptId) || !MAGIC_LINK_SECRET_PATTERN.test(secret)) {
+      return null;
+    }
+    return { attemptId, secret };
+  }
+
+  /**
+   * Counts a wrong OTP. The fifth one also consumes the attempt, so the next
    * request is rejected even with the correct code. The row is locked by the
    * caller, so reading `attempts` and writing `attempts + 1` cannot race.
    */
@@ -162,5 +181,5 @@ function generateSecret(method: RegistrationChallengeMethod): string {
   if (method === RegistrationChallengeMethod.OTP) {
     return randomInt(0, OTP_MAX).toString().padStart(OTP_LENGTH, '0');
   }
-  return randomBytes(MAGIC_LINK_TOKEN_BYTES).toString('base64url');
+  return randomBytes(MAGIC_LINK_SECRET_BYTES).toString('base64url');
 }

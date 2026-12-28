@@ -68,9 +68,12 @@ import {
 import { DeletionStatusThrottle } from './deletion-status-throttle.guard';
 import { EmailChangeService } from './email-change.service';
 import {
+  generateIdempotencyKey,
   IDEMPOTENCY_KEY_HEADER,
   IdempotencyKey,
+  OptionalIdempotencyKey,
   RequireIdempotencyKey,
+  ValidateIdempotencyKeyIfSent,
 } from './idempotency-key';
 import { readPhotoUpload } from './photo-upload';
 import { SelfDeletionService } from './self-deletion.service';
@@ -505,11 +508,11 @@ export class UsersController {
 
   /**
    * Same checks as `startDeletionChallenge`, plus the body (JSON only, 415;
-   * `challengeId` as a UUID, an unknown or repeated field: 400). The
-   * service maps a used-up challenge by its reason: not found, `replaced`,
-   * `confirmed` or `user_inactive` 400, `attempts_exhausted` 429,
-   * `job_exists` 409; 429 inside the pause or after 5 emails an hour;
-   * 503 like on start.
+   * `challengeId` as a UUID, a repeated field: 400; an unknown field is
+   * stripped). The service maps a used-up challenge by its reason: not
+   * found, `replaced`, `confirmed` or `user_inactive` 400,
+   * `attempts_exhausted` 429, `job_exists` 409; 429 inside the pause or
+   * after 5 emails an hour; 503 like on start.
    */
   @Post(':userId/deletion-challenge/resend')
   @AuditWithoutUserIds()
@@ -525,7 +528,8 @@ export class UsersController {
   async resendDeletionChallenge(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
-    @StrictBody(ResendDeletionChallengeDto) dto: ResendDeletionChallengeDto,
+    @StrictBody(ResendDeletionChallengeDto, { unknownFields: 'strip' })
+    dto: ResendDeletionChallengeDto,
   ): Promise<DeletionChallengeAcceptedDto> {
     this.assertSelf(
       actorUserId,
@@ -541,8 +545,8 @@ export class UsersController {
    * 1. `userId` format, then `Idempotency-Key` (exactly 32 lowercase hex):
    *    400 from `ParamFormatGuard`, the first guard, so before any session
    *    check. Then the body: JSON only (415), exactly one of
-   *    `{challengeId, code}` or `{token}` (400). CSRF is a global guard and
-   *    runs before the body.
+   *    `{challengeId, code}` or `{token}` (400); an unknown field is
+   *    stripped. CSRF is a global guard and runs before the body.
    * 2. The idempotent repeat, **before the session**: the key's job is this
    *    user's → 202 with its current status; another user's → 409. After
    *    acceptance the user is `deleting` and the session no longer works,
@@ -576,7 +580,8 @@ export class UsersController {
   async confirmDeletion(
     @Param('userId') userId: string,
     @IdempotencyKey() jobId: string,
-    @StrictBody(ConfirmDeletionDto) dto: ConfirmDeletionDto,
+    @StrictBody(ConfirmDeletionDto, { unknownFields: 'strip' })
+    dto: ConfirmDeletionDto,
     @Req() request: FastifyRequest & AuthenticatedRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<DeletionAcceptedDto> {
@@ -606,36 +611,39 @@ export class UsersController {
   /**
    * An admin deleting another user (1.6 §1.3.3). No email challenge: the
    * admin's session stays valid, so the usual global guards run.
-   * 1. guards: `userId` and `Idempotency-Key` format (400), access token
-   *    of an `active` user (401), CSRF (403), `users@delete` (403
-   *    `permission_denied`);
+   * 1. guards: `userId` and `Idempotency-Key` format (400; the header is
+   *    optional), access token of an `active` user (401), CSRF (403),
+   *    `users@delete` (403 `permission_denied`);
    * 2. own id → 403 `self_confirmation_required`: you delete yourself only
    *    through the challenge and `deletion-confirm`;
    * 3. `users@delete_any` (403 `ownership_denied`), before any lookup;
-   * 4. the service: the key on another target → 409; missing target → 404;
+   * 4. no key was sent → the server generates the `jobId`. Safe to repeat
+   *    without the key: the user has at most one job, and step 5 returns it;
+   * 5. the service: the key on another target → 409; missing target → 404;
    *    an existing job → 202 with it (`failed` is queued again); the last
    *    active `rbac@manage` holder → 409; `deleting` / `deleted` without a
    *    job or nothing committed → 503.
    */
   @Delete(':userId')
   @AuditWithoutUserIds()
-  @RequireIdempotencyKey()
+  @ValidateIdempotencyKeyIfSent()
   @RequirePermission('users', 'delete')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Delete another user',
     description:
       "Someone else's id, with `users@delete` and `users@delete_any`. " +
-      'Blocks access at once and starts a background job. Send a new ' +
-      'random `Idempotency-Key`: it becomes the `jobId`. Retrying with the ' +
-      'same key returns the same job; a `failed` job is queued again. ' +
+      'Blocks access at once and starts a background job. ' +
+      '`Idempotency-Key` is optional: it becomes the `jobId`, and without ' +
+      'it the server generates one. Any retry (same key, new key or no ' +
+      'key) returns the same job; a `failed` job is queued again. ' +
       'Your own account is deleted only by email confirmation.',
   })
   @ApiAdminDeleteUserDocs()
   async deleteUser(
     @ActorUserId() actorUserId: string,
     @Param('userId') userId: string,
-    @IdempotencyKey() jobId: string,
+    @OptionalIdempotencyKey() idempotencyKey: string | undefined,
   ): Promise<DeletionAcceptedDto> {
     const operation = 'UsersController.deleteUser';
     if (actorUserId === userId) {
@@ -657,6 +665,7 @@ export class UsersController {
       operation,
     });
 
+    const jobId = idempotencyKey ?? generateIdempotencyKey();
     const job = await this.deletionAcceptance.acceptByAdmin(userId, jobId);
     return toDeletionAccepted(userId, job);
   }

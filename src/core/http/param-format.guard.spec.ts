@@ -4,6 +4,7 @@ import { Reflector } from '@nestjs/core';
 import { ErrorCode } from './api-error';
 import {
   HeaderFormat,
+  OptionalHeaderFormat,
   ParamFormat,
   ParamFormatGuard,
 } from './param-format.guard';
@@ -29,6 +30,14 @@ class WithoutRules {
 @ParamFormat({ userId: ID })
 class WithHeaderRules {
   @HeaderFormat({ 'Idempotency-Key': NUM })
+  route() {}
+
+  @OptionalHeaderFormat({ 'Idempotency-Key': NUM })
+  optional() {}
+}
+
+class WithOptionalHeaderOnly {
+  @OptionalHeaderFormat({ 'Idempotency-Key': NUM })
   route() {}
 }
 
@@ -148,6 +157,46 @@ describe('ParamFormatGuard', () => {
       expect((error as BadRequestException).getResponse()).toEqual({
         code: ErrorCode.BAD_REQUEST,
         message: 'Invalid Idempotency-Key',
+      });
+    });
+
+    describe('optional', () => {
+      const optional = (headers: Record<string, unknown>) =>
+        contextFor(WithHeaderRules, 'optional', { userId: 'abc' }, headers);
+
+      it.each([
+        ['missing', {}],
+        ['valid', { 'idempotency-key': '123' }],
+      ])('passes a %s header', (_name, headers) => {
+        expect(guard.canActivate(optional(headers))).toBe(true);
+      });
+
+      it.each([
+        ['empty', { 'idempotency-key': '' }],
+        ['malformed', { 'idempotency-key': 'abc' }],
+        ['repeated (joined by Node)', { 'idempotency-key': '1, 2' }],
+        ['repeated (an array)', { 'idempotency-key': ['1', '2'] }],
+      ])('rejects a %s header with 400', (_name, headers) => {
+        const error = errorOf(optional(headers));
+
+        expect(error).toBeInstanceOf(BadRequestException);
+        expect((error as BadRequestException).getResponse()).toEqual({
+          code: ErrorCode.BAD_REQUEST,
+          message: 'Invalid Idempotency-Key',
+        });
+      });
+
+      it('is checked on a route without any other rule', () => {
+        const error = errorOf(
+          contextFor(
+            WithOptionalHeaderOnly,
+            'route',
+            {},
+            { 'idempotency-key': 'abc' },
+          ),
+        );
+
+        expect(error).toBeInstanceOf(BadRequestException);
       });
     });
 

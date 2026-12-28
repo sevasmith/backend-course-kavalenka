@@ -4,6 +4,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
+import { TokenService } from '../src/modules/auth/token.service';
 import { createTestApp, FakeMailService } from './create-test-app';
 
 interface PendingBody {
@@ -110,8 +111,19 @@ describe('Registration (e2e)', () => {
       expect(confirmed.body).toEqual({
         id: expect.any(String) as string,
         email,
+        displayName: null,
+        photoUrl: null,
         status: 'active',
+        createdAt: expect.stringMatching(/Z$/) as string,
+        updatedAt: expect.stringMatching(/Z$/) as string,
       });
+      // The same profile as the user reads later, `updatedAt` included.
+      const { id } = confirmed.body as { id: string };
+      const profile = await http()
+        .get(`/users/${id}`)
+        .set('Cookie', `access_token=${app.get(TokenService).signAccess(id)}`)
+        .expect(200);
+      expect(confirmed.body).toEqual(profile.body);
       expect((await userByEmail(email)).status).toBe('active');
     });
 

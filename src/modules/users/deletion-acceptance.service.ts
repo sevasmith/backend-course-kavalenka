@@ -81,7 +81,8 @@ export class DeletionAcceptanceService {
 
   /**
    * Accepts the deletion of `userId` with `jobId` (the client's
-   * `Idempotency-Key`, already validated as 32 lowercase hex).
+   * `Idempotency-Key`, already validated as 32 lowercase hex, or a generated
+   * one if an admin sent none).
    *
    * `@Transactional()` joins the caller's transaction if there is one
    * (`typeorm-transactional` keeps it in async context), otherwise opens its
@@ -153,7 +154,7 @@ export class DeletionAcceptanceService {
    * controller checked the rights. Returns the job to answer 202 with.
    *
    * A database error means nothing was committed: 503, and the client can
-   * retry with the same key.
+   * retry, with the same key or without one.
    */
   async acceptByAdmin(userId: string, jobId: string): Promise<DeletionJob> {
     let accepted: AdminAcceptance;
@@ -177,7 +178,7 @@ export class DeletionAcceptanceService {
    * - a new job → `admin_accepted` (`created`) and `user_deleting`;
    * - a `failed` job queued again → `admin_retry`;
    * - the same key again → `idempotent_repeat`;
-   * - another key, the user's existing job → `admin_accepted` (`job_exists`).
+   * - another key or none, the user's existing job → `admin_accepted` (`job_exists`).
    */
   private auditAdminAcceptance(
     { job, created, requeued }: AdminAcceptance,

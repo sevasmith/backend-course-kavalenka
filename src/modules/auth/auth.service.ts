@@ -24,7 +24,6 @@ import { ResendLoginDto } from './dto/resend-login.dto';
 import {
   AuthTokens,
   ConfirmationOutcome,
-  ConfirmRegistrationResult,
   INVALID_CREDENTIALS_MESSAGE,
   INVALID_SESSION_MESSAGE,
   LoginConfirmationOutcome,
@@ -34,8 +33,11 @@ import {
   LoginResult,
   LoginUser,
   RegisterPendingResult,
-  RegisterResult,
 } from './auth.types';
+import {
+  toUserProfileResponse,
+  UserProfileResponse,
+} from '../users/dto/user-profile.dto';
 import { User } from '../users/user.entity';
 import { UserStatus } from '../users/user.types';
 import { RegistrationChallengeService } from './registration-challenge.service';
@@ -80,6 +82,8 @@ const INACTIVE_USER_STATUSES: readonly UserStatus[] = [
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  /** For the `photoUrl` of the safe profile. */
+  private readonly publicApiBaseUrl: string;
 
   constructor(
     private readonly configService: ConfigService,
@@ -92,14 +96,17 @@ export class AuthService {
     private readonly loginAttemptLimiter: LoginAttemptLimiter,
     private readonly loginChallengeService: LoginChallengeService,
     private readonly auditIdService: AuditIdService,
-  ) {}
+  ) {
+    this.publicApiBaseUrl = configService.get('PUBLIC_API_BASE_URL');
+  }
 
   /**
+   * The active user's safe profile (201), or the pending result (202).
    * Logs ids and statuses only: never the email, password, hash or secret.
    */
   async register(
     dto: RegisterDto,
-  ): Promise<RegisterResult | RegisterPendingResult> {
+  ): Promise<UserProfileResponse | RegisterPendingResult> {
     const confirmationEnabled = this.configService.get(
       'REGISTRATION_EMAIL_CONFIRMATION_ENABLED',
     );
@@ -125,7 +132,7 @@ export class AuthService {
         `Registration created, status=${user.status}, userId=${user.id}`,
       );
 
-      return { id: user.id, email: user.email, status: user.status };
+      return toUserProfileResponse(user, this.publicApiBaseUrl);
     } catch (error) {
       if (error instanceof ConflictException) {
         this.logger.warn('Registration rejected, reason=email_taken');
@@ -398,8 +405,8 @@ export class AuthService {
   }
 
   /**
-   * Unlike registration, the token is `attemptId.secret`: confirm finds the
-   * attempt by its id. It goes into the fragment (#), which browsers never
+   * The token is `attemptId.secret`, like the registration one: confirm finds
+   * the attempt by its id. It goes into the fragment (#), which browsers never
    * send to the server, so opening the link changes nothing by itself.
    */
   private buildLoginMagicLink(attemptId: string, secret: string): string {
@@ -913,14 +920,14 @@ export class AuthService {
    */
   async confirmRegistration(
     dto: ConfirmRegistrationDto,
-  ): Promise<ConfirmRegistrationResult> {
+  ): Promise<UserProfileResponse> {
     const outcome = await this.applyConfirmation(dto);
 
     if (outcome.confirmed) {
       this.logger.log(
         `Registration confirmed, attemptId=${outcome.attemptId}, userId=${outcome.user.id}`,
       );
-      return outcome.user;
+      return toUserProfileResponse(outcome.user, this.publicApiBaseUrl);
     }
 
     const { reason, attemptId, userId, attempts } = outcome;
@@ -955,20 +962,21 @@ export class AuthService {
   private async applyConfirmation(
     dto: ConfirmRegistrationDto,
   ): Promise<ConfirmationOutcome> {
-    const challenge =
-      dto.token !== undefined
-        ? await this.registrationChallengeService.findMagicLinkAttemptForUpdate(
-            dto.token,
-          )
-        : await this.registrationChallengeService.findOtpAttemptForUpdate(
-            dto.attemptId!,
-          );
+    const target = this.parseRegistrationConfirmation(dto);
+    if (!target) {
+      return { confirmed: false, reason: 'not_found' };
+    }
 
+    const challenge =
+      await this.registrationChallengeService.findAttemptForUpdate(
+        target.attemptId,
+        target.method,
+      );
     if (!challenge) {
       return {
         confirmed: false,
         reason: 'not_found',
-        attemptId: dto.attemptId,
+        attemptId: target.attemptId,
       };
     }
 
@@ -1001,10 +1009,15 @@ export class AuthService {
       };
     }
 
-    // A magic link attempt was found by this HMAC, so it always matches here;
-    // it still goes through the same path.
-    const secret = dto.token ?? dto.code!;
-    if (!this.registrationChallengeService.secretMatches(challenge, secret)) {
+    if (
+      !this.registrationChallengeService.secretMatches(challenge, target.secret)
+    ) {
+      // A 6-digit code can be guessed, so it is counted; 32 random bytes
+      // cannot, so a wrong link is not (the same as login). Counting it would
+      // also answer 429 after five, which tells that the attempt exists.
+      if (challenge.method !== RegistrationChallengeMethod.OTP) {
+        return { confirmed: false, reason: 'wrong_secret', attemptId, userId };
+      }
       const { attempts } =
         await this.registrationChallengeService.registerWrongSecret(challenge);
       return {
@@ -1042,10 +1055,38 @@ export class AuthService {
       RegistrationChallengeConsumedReason.CONFIRMED,
     );
 
+    // Read again for the new `updatedAt`, which the database sets. Never null:
+    // this transaction holds the lock on the row.
+    const profile = await this.usersService.findProfileById(user.id);
+    return { confirmed: true, attemptId, user: profile! };
+  }
+
+  /**
+   * Which attempt, which secret and which method the body is for. Null for a
+   * token that is not `attemptId.secret`, without a database query: the same
+   * 400 as an unknown attempt. A link sent before this format existed (the
+   * secret alone) also ends here; the user asks for a new one with a resend.
+   */
+  private parseRegistrationConfirmation(dto: ConfirmRegistrationDto): {
+    attemptId: string;
+    secret: string;
+    method: RegistrationChallengeMethod;
+  } | null {
+    if (dto.token !== undefined) {
+      const parsed = this.registrationChallengeService.parseMagicLinkToken(
+        dto.token,
+      );
+      return (
+        parsed && {
+          ...parsed,
+          method: RegistrationChallengeMethod.MAGIC_LINK,
+        }
+      );
+    }
     return {
-      confirmed: true,
-      attemptId,
-      user: { id: user.id, email: user.email, status: UserStatus.ACTIVE },
+      attemptId: dto.attemptId!,
+      secret: dto.code!,
+      method: RegistrationChallengeMethod.OTP,
     };
   }
 
@@ -1202,7 +1243,7 @@ export class AuthService {
       } else {
         await this.mailService.sendRegistrationMagicLink(
           email,
-          this.buildMagicLink(secret),
+          this.buildMagicLink(attemptId, secret),
         );
       }
     } catch (error) {
@@ -1225,12 +1266,15 @@ export class AuthService {
 
   /**
    * The token goes into the fragment (#): browsers never send it to the
-   * server, so opening the link cannot change state. The token is only the
-   * secret: the attempt is found by its HMAC, not by an id.
+   * server, so opening the link cannot change state. The token is
+   * `attemptId.secret`: confirm finds the attempt by its id.
    */
-  private buildMagicLink(secret: string): string {
+  private buildMagicLink(attemptId: string, secret: string): string {
     const url = new URL(this.configService.get('REGISTRATION_CONFIRM_URL')!);
-    url.hash = secret;
+    url.hash = this.registrationChallengeService.buildMagicLinkToken(
+      attemptId,
+      secret,
+    );
     return url.toString();
   }
 }

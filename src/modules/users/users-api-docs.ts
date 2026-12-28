@@ -481,10 +481,16 @@ const DELETION_JOB_EXISTS_DESCRIPTION =
   'only: a user with a job is `deleting`, so the access check answers 401 ' +
   'first.';
 
+const KEY_CHECKED_EARLY = 'Checked right after `userId`, before the session.';
+
 const IDEMPOTENCY_KEY_FORMAT_DESCRIPTION =
   `\`bad_request\`: \`${IDEMPOTENCY_KEY_HEADER}\` is missing, repeated or not ` +
-  '32 lowercase hex characters. Checked right after `userId`, before the ' +
-  'session.';
+  `32 lowercase hex characters. ${KEY_CHECKED_EARLY}`;
+
+/** The admin `DELETE`, where the header may be missing. */
+const OPTIONAL_IDEMPOTENCY_KEY_FORMAT_DESCRIPTION =
+  `\`bad_request\`: \`${IDEMPOTENCY_KEY_HEADER}\` was sent but is empty, ` +
+  `repeated or not 32 lowercase hex characters. ${KEY_CHECKED_EARLY}`;
 
 const KEY_CONFLICT_DESCRIPTION =
   `\`conflict\`: the \`${IDEMPOTENCY_KEY_HEADER}\` is already the \`jobId\` of ` +
@@ -499,17 +505,24 @@ const DELETION_UNAVAILABLE_DESCRIPTION =
   'nothing was committed (the database is down), a module that stores ' +
   'user data has no registered eraser, or the user is `deleting` / ' +
   '`deleted` without a job (a consistency violation). Retry later with ' +
-  `the same \`${IDEMPOTENCY_KEY_HEADER}\`.`;
+  `the same \`${IDEMPOTENCY_KEY_HEADER}\``;
 
-/** The header both acceptance routes require; its value becomes the `jobId`. */
-const ApiIdempotencyKeyHeader = () =>
+/**
+ * The header of both acceptance routes; its value becomes the `jobId`.
+ * Required on `deletion-confirm`, optional on the admin `DELETE`.
+ */
+const ApiIdempotencyKeyHeader = ({ required }: { required: boolean }) =>
   ApiHeader({
     name: IDEMPOTENCY_KEY_HEADER,
-    required: true,
+    required,
     description:
       '32 lowercase hex characters from 16 random bytes, made by the ' +
       'client before the request. It becomes the `jobId`, so a lost 202 ' +
-      'does not lose the receipt. Retry with the same key.',
+      'does not lose the receipt. ' +
+      (required
+        ? 'Retry with the same key.'
+        : 'Without it the server generates the `jobId`; a retry then ' +
+          'returns the same job.'),
     schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
   });
 
@@ -565,8 +578,8 @@ export const ApiResendDeletionDocs = () =>
     ApiBody({ type: ResendDeletionChallengeDto }),
     ApiDeletionChallengeSendResponses(
       `${BAD_USER_ID_DESCRIPTION} Or \`bad_request\`: the body is not a JSON ` +
-        'object, repeats a key, has an unknown field or `challengeId` is ' +
-        'not a UUID; or the challenge is unknown, not yours, replaced, ' +
+        'object, repeats a key or `challengeId` is not a UUID (an unknown ' +
+        'field is ignored); or the challenge is unknown, not yours, replaced, ' +
         'confirmed or cancelled because you stopped being active.',
       `${DELETION_JOB_EXISTS_DESCRIPTION} (The challenge was consumed as ` +
         '`job_exists`.)',
@@ -583,18 +596,17 @@ export const ApiResendDeletionDocs = () =>
  */
 export const ApiConfirmDeletionDocs = () =>
   applyDecorators(
-    ApiIdempotencyKeyHeader(),
+    ApiIdempotencyKeyHeader({ required: true }),
     ApiBody({
       description:
         'Exactly one form: `{challengeId, code}` (OTP) or `{token}` (magic ' +
-        'link). Mixing them, or any other field, is a 400.',
+        'link). Mixing them is a 400; any other field is ignored.',
       schema: {
         oneOf: [
           {
             title: 'OTP',
             type: 'object',
             required: ['challengeId', 'code'],
-            additionalProperties: false,
             properties: {
               challengeId: {
                 type: 'string',
@@ -613,7 +625,6 @@ export const ApiConfirmDeletionDocs = () =>
             title: 'Magic link',
             type: 'object',
             required: ['token'],
-            additionalProperties: false,
             properties: {
               token: {
                 type: 'string',
@@ -668,15 +679,15 @@ export const ApiConfirmDeletionDocs = () =>
     ),
     ApiErrorResponse(
       503,
-      `${DELETION_UNAVAILABLE_DESCRIPTION} You stay \`active\` and the ` +
+      `${DELETION_UNAVAILABLE_DESCRIPTION}. You stay \`active\` and the ` +
         'challenge stays usable.',
     ),
   );
 
-/** `DELETE /users/{userId}`: the `Idempotency-Key` header, no body. */
+/** `DELETE /users/{userId}`: the optional `Idempotency-Key`, no body. */
 export const ApiAdminDeleteUserDocs = () =>
   applyDecorators(
-    ApiIdempotencyKeyHeader(),
+    ApiIdempotencyKeyHeader({ required: false }),
     ApiAcceptedResponse({
       type: DeletionAcceptedDto,
       description:
@@ -693,7 +704,8 @@ export const ApiAdminDeleteUserDocs = () =>
     }),
     ApiErrorResponse(
       400,
-      `${BAD_USER_ID_DESCRIPTION} Or ${IDEMPOTENCY_KEY_FORMAT_DESCRIPTION}`,
+      `${BAD_USER_ID_DESCRIPTION} Or ` +
+        OPTIONAL_IDEMPOTENCY_KEY_FORMAT_DESCRIPTION,
     ),
     ApiErrorResponse(
       404,
@@ -705,7 +717,10 @@ export const ApiAdminDeleteUserDocs = () =>
       `${KEY_CONFLICT_DESCRIPTION}, or ${LAST_RBAC_MANAGER_DESCRIPTION}.`,
     ),
     ApiRateLimitResponse('too many requests from this IP.'),
-    ApiErrorResponse(503, DELETION_UNAVAILABLE_DESCRIPTION),
+    ApiErrorResponse(
+      503,
+      `${DELETION_UNAVAILABLE_DESCRIPTION}, or without one.`,
+    ),
   );
 
 /**

@@ -70,8 +70,27 @@ describe('Auth OpenAPI document', () => {
       ['attemptId', 'code', 'token'].sort(),
     );
     expect(schemaFields('ResendRegistrationDto')).toEqual(['email']);
-    expect(schemaFields('RegisterResultDto')).toEqual(
-      ['email', 'id', 'status'].sort(),
+    // The same schema as `GET /users/{userId}`.
+    for (const [path, status] of [
+      ['/auth/register', '201'],
+      ['/auth/register/confirm', '200'],
+    ]) {
+      expect(response(path, status).content).toEqual({
+        'application/json': {
+          schema: { $ref: '#/components/schemas/UserProfileResponse' },
+        },
+      });
+    }
+    expect(schemaFields('UserProfileResponse')).toEqual(
+      [
+        'id',
+        'email',
+        'displayName',
+        'photoUrl',
+        'status',
+        'createdAt',
+        'updatedAt',
+      ].sort(),
     );
     expect(schemaFields('RegisterPendingResultDto')).toEqual(
       schemaFields('LoginConfirmationRequiredDto'),

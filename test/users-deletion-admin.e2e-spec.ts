@@ -42,7 +42,7 @@ describe('Users deletion by an admin (e2e)', () => {
   beforeAll(async () => {
     db = await createTestDatabase(DB_NAME);
     adminId = await insertUser();
-    for (let i = 0; i < 7; i += 1) {
+    for (let i = 0; i < 10; i += 1) {
       targets.push(await insertUser());
     }
 
@@ -164,6 +164,92 @@ describe('Users deletion by an admin (e2e)', () => {
     expect(await jobsOf(target)).toHaveLength(1);
   });
 
+  it('without a key: the server generates the jobId, and a repeat returns it', async () => {
+    const target = nextTarget();
+
+    const first = await deleteUser(adminId, target, undefined).expect(202);
+    const { jobId } = first.body as { jobId: string };
+    expect(jobId).toMatch(/^[0-9a-f]{32}$/);
+    expect(first.body).toEqual({
+      jobId,
+      status: 'queued',
+      statusUrl: `/users/${target}/deletion-status`,
+    });
+
+    // Without a key again, and with a new one: still the one job.
+    for (const key of [undefined, newKey()]) {
+      const repeat = await deleteUser(adminId, target, key).expect(202);
+      expect(repeat.body).toEqual(first.body);
+    }
+    expect(await jobsOf(target)).toEqual([
+      { id: jobId, status: 'queued', attempts: 0 },
+    ]);
+  });
+
+  it('parallel requests, with and without a key: one job, the same answer', async () => {
+    const target = nextTarget();
+
+    const answers = await Promise.all(
+      [undefined, undefined, undefined, newKey(), newKey()].map((key) =>
+        deleteUser(adminId, target, key),
+      ),
+    );
+
+    const jobs = await jobsOf(target);
+    expect(jobs).toHaveLength(1);
+    for (const res of answers) {
+      expect(res.status).toBe(202);
+      expect(res.body).toMatchObject({ jobId: jobs[0].id });
+    }
+  });
+
+  it('a bad key is 400 before 401, 403 and 404; a missing key changes no other check', async () => {
+    const target = nextTarget();
+    const badKeys = ['', 'not-a-key', newKey().toUpperCase()];
+    for (const key of badKeys) {
+      expectError(await deleteUser(adminId, target, key), 400, 'bad_request');
+      expectError(await deleteUser(null, target, key), 400, 'bad_request');
+      expectError(await deleteUser(adminId, adminId, key), 400, 'bad_request');
+      expectError(
+        await deleteUser(adminId, randomUUID(), key),
+        400,
+        'bad_request',
+      );
+    }
+    // The header sent on two lines, even with the same valid key.
+    const key = newKey();
+    expectError(
+      await deleteUser(adminId, target, undefined).set({
+        'Idempotency-Key': [key, key],
+      }),
+      400,
+      'bad_request',
+    );
+    expect(await statusOf(target)).toBe('active');
+
+    expectError(
+      await deleteUser(null, target, undefined),
+      401,
+      'invalid_session',
+    );
+    expectError(
+      await deleteUser(adminId, adminId, undefined),
+      403,
+      'self_confirmation_required',
+    );
+    expectError(
+      await deleteUser(target, adminId, undefined),
+      403,
+      'ownership_denied',
+    );
+    expectError(
+      await deleteUser(adminId, randomUUID(), undefined),
+      404,
+      'not_found',
+    );
+    expect(await statusOf(target)).toBe('active');
+  });
+
   it('the same key for another target: 409, nothing changes', async () => {
     const first = nextTarget();
     const second = nextTarget();
@@ -209,11 +295,6 @@ describe('Users deletion by an admin (e2e)', () => {
       await deleteUser(adminId, randomUUID(), newKey()),
       404,
       'not_found',
-    );
-    expectError(
-      await deleteUser(adminId, randomUUID(), undefined),
-      400,
-      'bad_request',
     );
     expectError(
       await deleteUser(adminId, randomUUID(), 'not-a-key'),
