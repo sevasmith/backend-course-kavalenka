@@ -34,6 +34,7 @@ export function s3WriteTimeoutMs(bytes: number): number {
  * Tries per S3 call, the first one included. The SDK default is 3, which
  * with the timeout above keeps a user waiting 15 s before a 503. One retry
  * still rides out a single dropped connection; worst case is about 10 s.
+ * An upload from a stream has only one try: see `S3StorageAdapter.write()`.
  */
 export const S3_MAX_ATTEMPTS = 2;
 
@@ -66,12 +67,26 @@ export type StorageDeleteResult =
   | { status: 'unavailable' };
 
 /**
+ * A file to store without loading it into memory (2.4). `size` is the exact
+ * number of bytes `stream` must yield: storage has to know it before the
+ * first byte, and it proves that nothing was cut off.
+ */
+export interface SizedStream {
+  stream: Readable;
+  size: number;
+}
+
+/** What `StorageAdapter.write()` stores: small data whole, a file as a stream. */
+export type StorageWriteData = Buffer | SizedStream;
+
+/**
  * The result of `StorageAdapter.write()`.
  *
  * - `written`: the whole object is stored under the key. A reader never
  *   sees a half-written object.
  * - `unavailable`: storage could not store it (disk error, network, auth,
- *   or a key the adapter refuses). Nothing usable is left under the key.
+ *   or a key the adapter refuses), or the stream failed or did not have its
+ *   `size`. No new object is left under the key.
  *
  * The caller (photo upload, 1.5) answers 503 for `unavailable` and must not
  * point `users.photo_key` at the key.
@@ -114,9 +129,12 @@ export interface StorageAdapter {
   read(key: string): Promise<StorageReadResult>;
   /**
    * Stores `data` under `key`, replacing an object with the same key. Keys
-   * are random (1.5), so a replace means a bug, not a normal case.
+   * are random (1.5), so a replace happens only when a write is repeated.
+   *
+   * A stream is always consumed or destroyed when this returns, so the caller
+   * must open a new one to try again.
    */
-  write(key: string, data: Buffer): Promise<StorageWriteResult>;
+  write(key: string, data: StorageWriteData): Promise<StorageWriteResult>;
   delete(key: string): Promise<StorageDeleteResult>;
   /** All objects whose key starts with `prefix`, e.g. `avatars/`. */
   list(prefix: string): Promise<StorageListResult>;

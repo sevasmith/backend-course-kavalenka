@@ -213,13 +213,14 @@ export interface Config {
    * through the `STORAGE_*` adapter.
    */
   /**
-   * Private folder for copies of results waiting to be saved. Must not
-   * overlap `STORAGE_LOCAL_DIR` or `TRANSFORMATION_TMP_DIR`.
+   * Private folder for copies of results waiting to be saved, on this
+   * instance's own disk: each instance saves only the copies in its folder.
+   * Must not overlap `STORAGE_LOCAL_DIR` or `TRANSFORMATION_TMP_DIR`.
    */
   TRANSFORMATION_SAVE_PENDING_DIR: string;
   /** How often the save worker runs, ms (10 s by default, our choice). */
   TRANSFORMATION_SAVE_INTERVAL_MS: number;
-  /** `pending` rows the save worker takes per batch (10, at most 100). */
+  /** Waiting copies the save worker saves per run (10, at most 100). */
   TRANSFORMATION_SAVE_BATCH_SIZE: number;
   /**
    * A `pending` row older than this becomes `error`, ms (24 h by default,

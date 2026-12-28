@@ -246,7 +246,8 @@ export class TransformationService {
           : NOT_REQUESTED;
 
       // An attempt that is not in the history is not returned (§1.3.2),
-      // and no worker would ever find its waiting copy.
+      // and nobody needs its waiting copy. If this delete fails, the save
+      // worker removes the copy later as an orphan.
       const discard = async (): Promise<void> => {
         if (outcome.status === TransformationStatus.SUCCESS) {
           await outcome.result.close().catch(() => undefined);

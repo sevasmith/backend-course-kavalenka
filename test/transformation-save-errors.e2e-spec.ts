@@ -19,6 +19,7 @@ import { LocalStorageAdapter } from '../src/core/storage/local-storage.adapter';
 import { STORAGE_ADAPTER } from '../src/core/storage/storage.types';
 import type {
   StorageReadResult,
+  StorageWriteData,
   StorageWriteResult,
 } from '../src/core/storage/storage.types';
 import { TokenService } from '../src/modules/auth/token.service';
@@ -35,15 +36,18 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  * - the life of a saved file over HTTP: `pending` in the history, the save
  *   worker, `available`, the download by Self and Admin, the deadline;
  * - `X-Save-Status` for every `save` value and for a failed copy;
- * - a waiting copy lost before the save worker ran: `error`;
+ * - a waiting copy lost before the save worker ran: `pending` until the
+ *   maximum age, then `error`;
  * - what a storage outage does to `POST /api/convert`: nothing.
  *
  * Covered elsewhere: the convert routes' own errors (a bad `save`, 401,
  * 403) by `text-transformations` and `image-transformations`, the deletion
- * of expired files by `transformation-history`.
+ * of expired files by `transformation-history`, several instances by
+ * `transformation-save-worker`.
  */
 const DB_NAME = 'app_e2e_transformation_save_errors';
 const RETENTION_DAYS = 90;
+const PENDING_MAX_AGE_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Real local storage that can be `down` or never answer (`hanging`). */
@@ -57,7 +61,10 @@ class SwitchableStorage extends LocalStorageAdapter {
     return (await this.answers()) ? super.read(key) : { status: 'unavailable' };
   }
 
-  override async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+  override async write(
+    key: string,
+    data: StorageWriteData,
+  ): Promise<StorageWriteResult> {
     return (await this.answers())
       ? super.write(key, data)
       : { status: 'unavailable' };
@@ -150,6 +157,7 @@ describe('Saved transformations (e2e)', () => {
         TRANSFORMATION_SAVE_PENDING_DIR: join(filesDir, 'pending'),
         // Set here so `.env` can't change it.
         TRANSFORMATION_SAVED_FILE_RETENTION_DAYS: String(RETENTION_DAYS),
+        TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS: String(PENDING_MAX_AGE_MS),
         THROTTLE_GLOBAL_LIMIT: '1000',
       },
       [],
@@ -452,7 +460,7 @@ describe('Saved transformations (e2e)', () => {
       expectError(await get(selfUrl(itemId), aliceId), 404, 'not_found');
     });
 
-    it('a copy lost before the save: error in the history, nothing to download', async () => {
+    it('a copy lost before the save: pending until the maximum age, then error', async () => {
       const converted = await convert('true');
       expect(converted.headers['x-save-status']).toBe('pending');
       const itemId = converted.headers['x-transformation-id'];
@@ -463,6 +471,20 @@ describe('Saved transformations (e2e)', () => {
       // Without `force`: fails if the copy is not where the test expects it.
       rmSync(join(filesDir, 'pending', key));
 
+      // Not an error yet: the copy may be on another instance's disk.
+      expect(await worker.runOnce()).toEqual([]);
+      expect(await saveStateOf(itemId)).toMatchObject({
+        storageStatus: 'pending',
+      });
+      expectError(await get(selfUrl(itemId), aliceId), 409, 'file_not_ready');
+
+      await db.query(
+        `UPDATE transformations
+         SET created_at = created_at - make_interval(secs => $2),
+             completed_at = completed_at - make_interval(secs => $2)
+         WHERE id = $1`,
+        [itemId, PENDING_MAX_AGE_MS / 1000 + 1],
+      );
       expect(await worker.runOnce()).toEqual(['error']);
 
       expect(await saveStateOf(itemId)).toEqual({
@@ -480,7 +502,7 @@ describe('Saved transformations (e2e)', () => {
           [itemId],
         ),
       ).toEqual([
-        { stored_file_key: null, storage_error_code: 'copy_missing' },
+        { stored_file_key: null, storage_error_code: 'save_timed_out' },
       ]);
       expect(
         await db.query(

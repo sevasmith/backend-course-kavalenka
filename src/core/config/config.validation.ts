@@ -61,7 +61,7 @@ const MAX_SAVE_BATCH_SIZE = 100;
 /**
  * Our choice (plan 2.4, Note 5): a `pending` row older than this is a
  * permanent failure and becomes `error`. A day covers a long storage outage
- * while still giving the user an answer.
+ * or a stopped instance, while still giving the user an answer.
  */
 export const DEFAULT_SAVE_PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 

@@ -10,7 +10,7 @@ The work from [`audit-compliance.md`](audit-compliance.md), split into tasks tha
 | 2 | A3, A4 | M + M | [x] |
 | 3 | A5, A6 | L + M | [x] |
 | 4 | A7 | M | [x] |
-| 5 | A8 | L | [ ] |
+| 5 | A8 | L | [x] |
 | 6 | A9, A10 | M + M | [ ] |
 | 7 | A11 | L | [ ] |
 | 8 | A12 | M | [ ] |
@@ -19,7 +19,7 @@ To start a session, write: **"Do session 1 from `audit-fixes-plan.md`"**. Sessio
 
 ## Current state
 
-Sessions 1–4 are done.
+Sessions 1–5 are done.
 
 ## Rules for every session
 
@@ -146,7 +146,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 **Check:** the output is byte-for-byte the same as before. Compare peak memory for a 10 MiB CSV → JSON before and after (before: about 996 MB).
 
-### [ ] A8. Saved files: several instances and memory (L)
+### [x] A8. Saved files: several instances and memory (L)
 
 **Audit:** ARCH-01 and CONV-06 (local copy), CONV-06 (whole file in memory)
 
@@ -243,3 +243,4 @@ Rule: where both documents can be met at once, do that. Where they exclude each 
 - 2026-12-28: session 2 (A3, A4) done: `/health` can't be switched off; no `/docs` in production (checked inside `setupOpenApi()`, so a test covers it); CSRF compares with `PUBLIC_API_BASE_URL`; `TRUST_PROXY` (at most 10 hops, our choice); login and refresh have only their own limit; bootstrap needs an `active` admin. For A12: `docs/plans/1.1_rbac.md` still says the admin only has to exist.
 - 2026-12-28: session 3 (A5, A6) done: all rate limits and the failed-login counter live in one table, `rate_limit_counters`, with a sliding window, their own small connection pool and keys hashed with `AUDIT_LOG_HMAC_KEY` (must be the same on all instances). Database down: throttlers count in memory, login is `503`. For A12: the open question about in-memory counters in `docs/plans/1.2_authentication.md`.
 - 2026-12-28: session 4 (A7) done: CSV → JSON streams from end to end, and CSV output is written row by row. XML and YAML still need the full tree. Output is byte-for-byte the same. Peak memory for a 10 MiB CSV → JSON: 308 → 130 MB with 8 columns, 705 → 201 MB with 1.3M short rows (own measurement; the file behind the audit's 996 MB is not known).
+- 2026-12-28: session 5 (A8) done: each instance saves only the copies in its own folder, as a stream; an advisory lock stops two processes with one folder from saving a file twice; a lost copy becomes `error` after the maximum age; copies without a row are deleted after 1 hour. S3 uploads send `ContentLength` without the SDK's extra checksum; not tested against a real S3 or MinIO. For A12: Notes 4–5 and tasks 5 and 15 in `docs/plans/` 2.4.

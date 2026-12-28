@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -10,7 +11,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 
 import { LocalStorageAdapter } from './local-storage.adapter';
 
@@ -203,6 +204,91 @@ describe('LocalStorageAdapter', () => {
         await chmod(root, 0o700);
       }
       expect(await readdir(root)).toEqual([]);
+    });
+  });
+
+  describe('write, from a stream', () => {
+    /** A real file stream: the adapter must leave no file open. */
+    const openSource = async (content: string) => {
+      const file = path.join(tmp, 'source');
+      await writeFile(file, content);
+      const stream = createReadStream(file, { highWaterMark: 1024 });
+      const closed = new Promise<void>((resolve) =>
+        stream.once('close', resolve),
+      );
+      return { stream, closed };
+    };
+
+    it('stores exactly the bytes of the stream and closes it', async () => {
+      const content = 'x'.repeat(10_000);
+      const { stream, closed } = await openSource(content);
+
+      expect(
+        await adapter.write('results/a', { stream, size: content.length }),
+      ).toEqual({ status: 'written' });
+
+      await closed;
+      expect(await readFile(path.join(root, 'results', 'a'), 'utf8')).toBe(
+        content,
+      );
+      expect(await readdir(path.join(root, 'results'))).toEqual(['a']);
+    });
+
+    it.each([
+      ['shorter than its size', 10_001],
+      ['longer than its size', 9_999],
+    ])(
+      'keeps the old object and no temporary file for a stream %s',
+      async (_case, size) => {
+        await adapter.write('a', Buffer.from('old'));
+        const { stream, closed } = await openSource('x'.repeat(10_000));
+
+        expect(await adapter.write('a', { stream, size })).toEqual({
+          status: 'unavailable',
+        });
+
+        await closed;
+        expect(await readdir(root)).toEqual(['a']);
+        expect(await readFile(path.join(root, 'a'), 'utf8')).toBe('old');
+      },
+    );
+
+    it('leaves nothing when the stream breaks in the middle or at once', async () => {
+      let reads = 0;
+      const middle = new Readable({
+        read() {
+          reads += 1;
+          if (reads === 1) {
+            this.push('x');
+          } else {
+            this.destroy(new Error('EIO'));
+          }
+        },
+      });
+      expect(await adapter.write('a', { stream: middle, size: 10 })).toEqual({
+        status: 'unavailable',
+      });
+
+      // Before the adapter opened its file: must not be an unhandled error.
+      const atOnce = new Readable({ read: () => undefined });
+      const writing = adapter.write('a', { stream: atOnce, size: 10 });
+      atOnce.destroy(new Error('EIO'));
+      expect(await writing).toEqual({ status: 'unavailable' });
+
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it.each([
+      ['the key is refused', '../a'],
+      ['the target can not be written', 'file/a'],
+    ])('closes the stream when %s', async (_case, key) => {
+      await writeFile(path.join(root, 'file'), 'not a folder');
+      const { stream, closed } = await openSource('x');
+
+      expect(await adapter.write(key, { stream, size: 1 })).toEqual({
+        status: 'unavailable',
+      });
+      await closed;
     });
   });
 

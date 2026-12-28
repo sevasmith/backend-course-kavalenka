@@ -1,7 +1,11 @@
+import type { S3Client } from '@aws-sdk/client-s3';
 import { Global, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { createHash } from 'node:crypto';
 import { createServer, Server } from 'node:http';
+import type { IncomingHttpHeaders, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 
 import { ConfigService } from '@/core/config/config.service';
 import type { Config } from '@/core/config/config.types';
@@ -137,6 +141,174 @@ describe('createS3Client', () => {
       slowServer.closeAllConnections();
       await new Promise((resolve) => slowServer.close(resolve));
     }
+  });
+});
+
+/**
+ * Against a real HTTP server, not a mocked client: what is sent, and when the
+ * SDK gives up, is decided below `client.send()`.
+ */
+describe('S3 upload from a stream', () => {
+  interface Received {
+    headers: IncomingHttpHeaders;
+    body: Buffer;
+    /** `false`: the connection was cut before the whole body arrived. */
+    complete: boolean;
+  }
+
+  let server: Server;
+  let client: S3Client;
+  let adapter: S3StorageAdapter;
+  /** Every request, in the order they ended. */
+  let received: Received[];
+  /** The status of each answer; 200 when there is none left. */
+  let answers: number[];
+
+  beforeEach(async () => {
+    received = [];
+    answers = [];
+    server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('error', () => undefined);
+      req.on('close', () =>
+        received.push({
+          headers: req.headers,
+          body: Buffer.concat(chunks),
+          complete: req.complete,
+        }),
+      );
+      req.on('end', () => res.writeHead(answers.shift() ?? 200).end());
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const { port } = server.address() as AddressInfo;
+    client = createS3Client(
+      fakeConfig({
+        ...s3Config,
+        STORAGE_S3_ENDPOINT: `http://127.0.0.1:${port}`,
+      }),
+    );
+    adapter = new S3StorageAdapter(client, 'results');
+    // The SDK prints "a non-retryable streaming request" itself.
+    jest.spyOn(console, 'warn').mockImplementation();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    client.destroy();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const data = Buffer.from('0123456789'.repeat(30_000));
+  const source = (bytes = data): Readable => {
+    const chunks: Buffer[] = [];
+    for (let at = 0; at < bytes.length; at += 64 * 1024) {
+      chunks.push(bytes.subarray(at, at + 64 * 1024));
+    }
+    return Readable.from(chunks);
+  };
+
+  it.each([
+    ['300 KB', data],
+    [
+      '3 MB, over the limit where the SDK asks first (`Expect`)',
+      Buffer.alloc(3e6, 'x'),
+    ],
+    ['an empty file', Buffer.alloc(0)],
+  ])('sends plain bytes with Content-Length: %s', async (_name, bytes) => {
+    await expect(
+      adapter.write('a', { stream: source(bytes), size: bytes.length }),
+    ).resolves.toEqual({ status: 'written' });
+
+    expect(received).toHaveLength(1);
+    const { headers, body } = received[0];
+    expect(headers['content-length']).toBe(String(bytes.length));
+    expect(body.equals(bytes)).toBe(true);
+    // The `aws-chunked` format, which not every S3-compatible server knows.
+    expect(headers).not.toHaveProperty('transfer-encoding');
+    expect(headers).not.toHaveProperty('x-amz-trailer');
+    expect(headers['content-encoding'] ?? '').not.toContain('aws-chunked');
+  });
+
+  it('still covers a Buffer with a checksum in the signature', async () => {
+    await adapter.write('a', data);
+
+    expect(received[0].headers['x-amz-content-sha256']).toBe(
+      createHash('sha256').update(data).digest('hex'),
+    );
+  });
+
+  it('never sends a used stream again, but retries a Buffer', async () => {
+    answers = [503];
+    const stream = source();
+    await expect(
+      adapter.write('a', { stream, size: data.length }),
+    ).resolves.toEqual({ status: 'unavailable' });
+    expect(received).toHaveLength(1);
+    expect(stream.destroyed).toBe(true);
+
+    answers = [503];
+    await expect(adapter.write('a', data)).resolves.toEqual({
+      status: 'written',
+    });
+    expect(received).toHaveLength(3);
+    expect(received.every(({ body }) => body.equals(data))).toBe(true);
+  });
+
+  it.each([
+    ['is cut off', () => source(data.subarray(0, 200_000))],
+    ['is too long', () => source(Buffer.concat([data, data]))],
+    [
+      'breaks in the middle',
+      () => {
+        const stream = source();
+        let chunks = 0;
+        stream.on('data', () => {
+          chunks += 1;
+          if (chunks === 3) {
+            stream.destroy(new Error('EIO'));
+          }
+        });
+        return stream;
+      },
+    ],
+  ])(
+    'aborts at once when the stream %s: the server never has a whole object',
+    async (_name, open) => {
+      const stream = open();
+      const startedAt = Date.now();
+
+      await expect(
+        adapter.write('a', { stream, size: data.length }),
+      ).resolves.toEqual({ status: 'unavailable' });
+
+      // Not after the request timeout of 5 s.
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+      expect(stream.destroyed).toBe(true);
+      // The connection may be cut before the server sees the request at all.
+      server.closeAllConnections();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(received.filter(({ complete }) => complete)).toEqual([]);
+    },
+  );
+
+  it('does not believe a server that answers before the file was read', async () => {
+    server.removeAllListeners('request');
+    server.on('request', (_req, res: ServerResponse) => res.end());
+    // Bigger than what fits in the buffers on the way.
+    const size = 1024 * 1024 * 1024;
+    const chunk = Buffer.alloc(64 * 1024);
+    const stream = new Readable({
+      read() {
+        setTimeout(() => this.push(chunk), 1);
+      },
+    });
+
+    await expect(adapter.write('a', { stream, size })).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(stream.destroyed).toBe(true);
   });
 });
 

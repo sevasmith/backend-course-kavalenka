@@ -3,13 +3,17 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  mkdir,
   rm,
   stat,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+
+import { Logger } from '@nestjs/common';
 
 import type { ConfigService } from '@/core/config/config.service';
 import { generateSavedResultKey } from './saved-result-key';
@@ -111,6 +115,56 @@ describe('TransformationPendingArea', () => {
     });
   });
 
+  describe('listKeys', () => {
+    it('lists the copies and nothing else in the folder', async () => {
+      const keys = [generateSavedResultKey(), generateSavedResultKey()];
+      for (const key of keys) {
+        await area.put(key, source);
+      }
+      const folder = path.join(root, 'transformations');
+      await writeFile(path.join(folder, '.DS_Store'), 'x');
+      await writeFile(path.join(root, `${keys[0]}.tmp`), 'x');
+      await mkdir(path.join(folder, 'a'.repeat(32)));
+
+      const result = await area.listKeys();
+
+      expect(result.status).toBe('listed');
+      expect(result.status === 'listed' && result.keys.sort()).toEqual(
+        keys.sort(),
+      );
+    });
+
+    it('is unavailable when the folder is gone, and logs no path', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      await rm(path.join(root, 'transformations'), { recursive: true });
+
+      await expect(area.listKeys()).resolves.toEqual({ status: 'unavailable' });
+
+      expect(warn.mock.calls).toEqual([
+        ['Pending transformation copy list failed, code=ENOENT'],
+      ]);
+      warn.mockRestore();
+    });
+  });
+
+  describe('ageMs', () => {
+    it('is the time since the last write', async () => {
+      const key = generateSavedResultKey();
+      await area.put(key, source);
+      expect(await area.ageMs(key)).toBeLessThan(60_000);
+
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      await utimes(path.join(root, key), hourAgo, hourAgo);
+      const age = await area.ageMs(key);
+      expect(age).toBeGreaterThanOrEqual(3_600_000);
+      expect(age).toBeLessThan(3_660_000);
+    });
+
+    it('is null for a missing copy', async () => {
+      await expect(area.ageMs(generateSavedResultKey())).resolves.toBeNull();
+    });
+  });
+
   describe('read', () => {
     it('streams the copy under its key', async () => {
       const key = generateSavedResultKey();
@@ -120,6 +174,7 @@ describe('TransformationPendingArea', () => {
 
       expect(result.status).toBe('found');
       if (result.status === 'found') {
+        expect(result.size).toBe(9);
         expect(await readAll(result.stream)).toBe('{"a":"1"}');
       }
     });

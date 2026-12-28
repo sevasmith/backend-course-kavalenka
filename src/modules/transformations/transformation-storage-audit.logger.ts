@@ -31,11 +31,13 @@ interface StorageAuditBase {
  * Why a save has to be tried again:
  * - `storage_unavailable`: storage did not take the file;
  * - `copy_unreadable`: the waiting copy on the local disk can't be read now;
+ * - `copy_size_mismatch`: the waiting copy is not `output_size` bytes long;
  * - `database_unavailable`: the outcome could not be recorded in the row.
  */
 export type SaveRetryReason =
   | 'storage_unavailable'
   | 'copy_unreadable'
+  | 'copy_size_mismatch'
   | 'database_unavailable';
 
 /** One try to move a result into storage. */
