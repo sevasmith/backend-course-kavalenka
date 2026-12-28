@@ -57,7 +57,11 @@ const NAME_MARKER = 'secret-original-name-77';
 /** Small limits, so the 413 cases are cheap. */
 const CSV_MAX_BYTES = 1024;
 const OTHER_MAX_BYTES = 2048;
-const RESULT_MAX_BYTES = 4096;
+/** More than one 64 KiB output chunk, so a streamed result can fail late. */
+const RESULT_MAX_BYTES = 100 * 1024;
+
+/** Repeated in every JSON or XML record: 1 KiB of CSV gives > 64 KiB. */
+const LONG_COLUMN = 'c'.repeat(600);
 
 /** The real runner; `timeOut` switches to one with a 1 ms limit. */
 class SwitchableRunner {
@@ -526,6 +530,18 @@ describe('Text transformations error mapping (e2e)', () => {
       );
     });
 
+    it('refuses a bad last row of a CSV whose result is already partly written', async () => {
+      // 150 records are ~90 KB of JSON, so one chunk is on the disk by then.
+      const content = `${LONG_COLUMN}\n${'x\n'.repeat(150)}${MARKER},2\n`;
+
+      expectError(await csvToJson(content), 400, 'bad_request');
+      expect(await latestHistory()).toEqual({
+        status: 'error',
+        error_code: 'bad_request',
+      });
+      expect(readdirSync(tmpRoot)).toEqual([]);
+    });
+
     it('refuses a structure that does not fit the target (nested → CSV)', async () => {
       expectError(
         await convert(aliceId, {
@@ -666,24 +682,29 @@ describe('Text transformations error mapping (e2e)', () => {
       );
     });
 
-    it('refuses a result over the result limit and records it', async () => {
-      // ~1 KiB of CSV grows past 4 KiB as XML (`rows/row/field`).
-      const content = `a\n${'x\n'.repeat(400)}`;
+    // JSON is written while the CSV is read; XML is built whole first.
+    it.each(['json', 'xml'])(
+      'refuses a %s result over the result limit and records it',
+      async (targetFormat) => {
+        // ~1 KiB of CSV grows past 100 KiB: every record repeats the name.
+        const content = `${LONG_COLUMN}\n${'x\n'.repeat(200)}`;
 
-      expectError(
-        await convert(aliceId, {
-          content,
-          filename: 'data.csv',
-          fields: { targetFormat: 'xml' },
-        }),
-        413,
-        'payload_too_large',
-      );
-      expect(await latestHistory()).toEqual({
-        status: 'error',
-        error_code: 'payload_too_large',
-      });
-    });
+        expectError(
+          await convert(aliceId, {
+            content,
+            filename: 'data.csv',
+            fields: { targetFormat },
+          }),
+          413,
+          'payload_too_large',
+        );
+        expect(await latestHistory()).toEqual({
+          status: 'error',
+          error_code: 'payload_too_large',
+        });
+        expect(readdirSync(tmpRoot)).toEqual([]);
+      },
+    );
   });
 
   // --- 415 ------------------------------------------------------------------

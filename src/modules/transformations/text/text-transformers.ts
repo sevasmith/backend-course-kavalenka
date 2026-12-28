@@ -1,5 +1,5 @@
 import type { Readable, Writable } from 'node:stream';
-import { finished } from 'node:stream/promises';
+import { pipeline } from 'node:stream/promises';
 
 import { ResultTooLargeError } from '../limited-file-write-stream';
 import { TransformationType } from '../transformation.types';
@@ -9,8 +9,8 @@ import {
   type Transformer,
   type TransformerResult,
 } from '../transformer.types';
-import { readCsv, writeCsv } from './csv-format';
-import { readJson, writeJson } from './json-format';
+import { readCsv, readCsvRecords, writeCsv } from './csv-format';
+import { readJson, writeJson, writeJsonArray } from './json-format';
 import { TextFormatError } from './text-format-error';
 import {
   recordsToTable,
@@ -41,16 +41,26 @@ import { readYaml, writeYaml } from './yaml-format';
 type TextFormat = 'csv' | 'json' | 'xml' | 'yaml';
 
 /**
- * Reads the source bytes and returns the result text. `max` is the result
- * limit in bytes: the shaped data goes through `tree(max, …)` or
- * `table(max, …)` (a lower-bound size check, `text-size.ts`) right before
- * the writer, so a result that would expand past the limit is a 413
- * before it is built.
+ * Reads the source bytes and returns the result text: whole, or in pieces
+ * where the writer can work row by row. A piece is never cut inside a
+ * character (it is a whole row or record).
+ *
+ * `max` is the result limit in bytes: the shaped data goes through
+ * `tree(max, …)` or `table(max, …)` (a lower-bound size check,
+ * `text-size.ts`) right before the writer, so a result that would expand
+ * past the limit is a 413 before it is built. CSV → JSON has no whole data
+ * to check: its writer stops at the limit by itself.
  */
 type Convert = (
   input: AsyncIterable<Uint8Array>,
   max: number,
-) => Promise<string>;
+) => Promise<string | AsyncIterable<string>> | AsyncIterable<string>;
+
+/**
+ * The result goes to the output in chunks of about this size: a write per
+ * CSV row would be a disk operation per row. Characters, not bytes.
+ */
+const CHUNK_LENGTH = 64 * 1024;
 
 /**
  * What the client gets per target format. The service sends `contentType`
@@ -73,9 +83,14 @@ export const TEXT_OUTPUT: Record<
   yaml: { contentType: 'application/yaml', extension: 'yaml' },
 };
 
-export const csvToJson = textTransformer('csv', 'json', async (input, max) =>
-  writeJson(tree(max, tableToRecords(await readCsv(input)))),
+// The only direction streamed from end to end: a JSON array of records can be
+// written while the CSV is still being read.
+export const csvToJson = textTransformer('csv', 'json', (input, max) =>
+  writeJsonArray(readCsvRecords(input), max),
 );
+// XML and YAML collect the table first: `XMLBuilder.build` and `stringify`
+// of `yaml` take one full tree and return one string, with no way to write
+// record by record.
 export const csvToXml = textTransformer('csv', 'xml', async (input, max) =>
   writeXml(tree(max, tableToXml(await readCsv(input)))),
 );
@@ -83,6 +98,9 @@ export const csvToYaml = textTransformer('csv', 'yaml', async (input, max) =>
   writeYaml(tree(max, tableToRecords(await readCsv(input)))),
 );
 
+// … → CSV collects the source first: JSON, XML and YAML are parsed as one tree
+// (Note 1), and every record must be known to have the first one's keys. Only
+// the output is written row by row.
 export const jsonToCsv = textTransformer('json', 'csv', async (input, max) =>
   writeCsv(table(max, recordsToTable(await readJson(input)))),
 );
@@ -141,12 +159,14 @@ export const TEXT_TRANSFORMERS: readonly Transformer<unknown>[] = [
  *
  * Outcomes:
  * - a broken or wrongly shaped file (`TextFormatError`) → `error` with its
- *   safe code, nothing written. Never thrown: a bad file is expected;
+ *   safe code. Never thrown: a bad file is expected. A streamed direction
+ *   can find the problem after some output: `output` is destroyed then, and
+ *   its partial file is never sent and goes with the attempt's temporary
+ *   folder;
  * - a result over the operation's limit → `payload_too_large`, in two
  *   places: before writing, when a lower bound of its size is already over
  *   `maxOutputBytes` (so a small file that expands into gigabytes never
- *   gets built), and while writing, when the output stream
- *   (`LimitedFileWriteStream`) refuses the bytes past the exact limit;
+ *   gets built), and while writing, at the exact limit (`encodeResult`);
  * - anything else (a bug, a disk error) is thrown, and the runner records a
  *   neutral code without the message.
  */
@@ -169,28 +189,25 @@ function textTransformer(
       output: Writable,
       { maxOutputBytes }: TransformLimits,
     ): Promise<TransformerResult> {
-      let result: Buffer;
+      const written = { bytes: 0 };
       try {
-        // Note 1: the whole result is built in memory first; the input
-        // limit keeps it bounded. Encoding before writing means a failed
-        // conversion writes no partial file.
-        result = encodeUtf8(await convert(input, maxOutputBytes));
+        // Reads only as fast as `output` can write. Resolves once the bytes
+        // are flushed, so `success` means a complete file. On any error it
+        // destroys both streams, which frees their file handles.
+        await pipeline(
+          input,
+          (source: AsyncIterable<Uint8Array>) =>
+            encodeResult(
+              convert(source, maxOutputBytes),
+              maxOutputBytes,
+              written,
+            ),
+          output,
+        );
       } catch (error) {
         if (error instanceof TextFormatError) {
           return { outcome: 'error', code: error.code };
         }
-        throw error;
-      } finally {
-        // Frees the file handle if the reader stopped early.
-        input.destroy();
-      }
-
-      try {
-        output.end(result);
-        // Resolves once the bytes are flushed, so `success` means a
-        // complete file.
-        await finished(output);
-      } catch (error) {
         if (error instanceof ResultTooLargeError) {
           return {
             outcome: 'error',
@@ -203,8 +220,45 @@ function textTransformer(
         outcome: 'success',
         contentType,
         extension,
-        size: result.length,
+        size: written.bytes,
       };
     },
   };
+}
+
+/**
+ * The result text as UTF-8 chunks of about `CHUNK_LENGTH`, counted into
+ * `written`.
+ *
+ * Over `maxBytes` nothing more is written, but the text is still read to its
+ * end before the `ResultTooLargeError`. So the answer doesn't depend on how
+ * far the output got: a broken row or a lone surrogate (`encodeUtf8`) after
+ * the limit is still a 400, not a 413.
+ */
+async function* encodeResult(
+  result: ReturnType<Convert>,
+  maxBytes: number,
+  written: { bytes: number },
+): AsyncGenerator<Buffer> {
+  const text = await result;
+  let pending = '';
+  for await (const piece of typeof text === 'string' ? [text] : text) {
+    pending += piece;
+    if (pending.length < CHUNK_LENGTH) {
+      continue;
+    }
+    const chunk = encodeUtf8(pending);
+    pending = '';
+    written.bytes += chunk.length;
+    if (written.bytes <= maxBytes) {
+      yield chunk;
+    }
+  }
+
+  const rest = encodeUtf8(pending);
+  written.bytes += rest.length;
+  if (written.bytes > maxBytes) {
+    throw new ResultTooLargeError(maxBytes);
+  }
+  yield rest;
 }

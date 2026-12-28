@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { text as readText } from 'node:stream/consumers';
 
 import { TransformerErrorCode } from '../transformer.types';
 import { readCsv, writeCsv, type CsvTable } from './csv-format';
@@ -233,15 +234,16 @@ describe('round trips through the real readers and writers', () => {
 
   it('CSV → XML → CSV gives the same file', async () => {
     const xml = writeXml(tableToXml(await readCsv(file(csv))));
-    expect(writeCsv(xmlToTable(await readXml(file(xml))))).toBe(csv);
+    const table = xmlToTable(await readXml(file(xml)));
+    expect(await readText(writeCsv(table))).toBe(csv);
   });
 
   it('CSV → JSON → CSV and CSV → YAML → CSV give the same file', async () => {
     const records = tableToRecords(await readCsv(file(csv)));
     const fromJson = await readJson(file(writeJson(records)));
     const fromYaml = await readYaml(file(writeYaml(records)));
-    expect(writeCsv(recordsToTable(fromJson))).toBe(csv);
-    expect(writeCsv(recordsToTable(fromYaml))).toBe(csv);
+    expect(await readText(writeCsv(recordsToTable(fromJson)))).toBe(csv);
+    expect(await readText(writeCsv(recordsToTable(fromYaml)))).toBe(csv);
   });
 
   it('JSON → YAML → JSON keeps the data types', async () => {

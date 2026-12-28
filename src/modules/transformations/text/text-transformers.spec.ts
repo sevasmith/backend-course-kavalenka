@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 
 import { runJob } from '../transformation-process';
+import { ResultTooLargeError } from '../limited-file-write-stream';
 import { TransformationType } from '../transformation.types';
 import type { Transformer, TransformerResult } from '../transformer.types';
 import {
@@ -21,7 +22,6 @@ import {
   yamlToJson,
   yamlToXml,
 } from './text-transformers';
-import * as jsonFormat from './json-format';
 import * as xmlFormat from './xml-format';
 import * as yamlFormat from './yaml-format';
 
@@ -179,7 +179,7 @@ describe('text transformers', () => {
     },
   );
 
-  describe('returns bad_request without writing, never throws', () => {
+  describe('returns bad_request without a result, never throws', () => {
     it.each<[string, Transformer<unknown>, string | Buffer]>([
       ['an empty file', csvToJson, ''],
       ['invalid UTF-8', csvToJson, Buffer.from([0x61, 0x0a, 0xff, 0x0a])],
@@ -236,7 +236,6 @@ describe('text transformers', () => {
     afterEach(() => jest.restoreAllMocks());
 
     it.each([
-      [csvToJson, jsonFormat, 'writeJson'],
       [csvToXml, xmlFormat, 'writeXml'],
       [csvToYaml, yamlFormat, 'writeYaml'],
     ] as const)(
@@ -255,9 +254,16 @@ describe('text transformers', () => {
     );
 
     it('(control) the writer spy sees a call when the result fits', async () => {
-      const write = jest.spyOn(jsonFormat, 'writeJson');
-      await run(csvToJson, SAMPLE.csv, MIB);
+      const write = jest.spyOn(yamlFormat, 'writeYaml');
+      await run(csvToYaml, SAMPLE.csv, MIB);
       expect(write).toHaveBeenCalledTimes(1);
+    });
+
+    it('CSV → JSON: payload_too_large, never writing past the limit', async () => {
+      const { result, text } = await run(csvToJson, csvBomb, MIB);
+
+      expect(result).toEqual({ outcome: 'error', code: 'payload_too_large' });
+      expect(text.length).toBeLessThanOrEqual(MIB);
     });
 
     it('YAML aliases: one 2 MiB value used 40 times → payload_too_large', async () => {
@@ -298,6 +304,192 @@ describe('text transformers', () => {
     });
   });
 
+  describe('streaming', () => {
+    const ROWS = 20_000;
+    /** Several output chunks, with characters of 1 to 4 bytes. */
+    const records = Array.from({ length: ROWS }, (_, i) => ({
+      id: String(i),
+      note: `é, "${i}" 😀`,
+    }));
+    const csv = `id,note\r\n${records
+      .map(({ id, note }) => `${id},"${note.replaceAll('"', '""')}"\r\n`)
+      .join('')}`;
+    const json = JSON.stringify(records, null, 2);
+    const jsonWithLastNote = (note: string) =>
+      JSON.stringify([...records, { id: 'last', note }]);
+
+    /** Runs with a limited output, as the real one; keeps the streams. */
+    async function runStreams(
+      transformer: Transformer<unknown>,
+      content: string,
+      maxOutputBytes = RESULT_LIMIT,
+    ) {
+      const data = Buffer.from(content);
+      // An odd size, so characters are cut between chunks.
+      const input = Readable.from(
+        Array.from({ length: Math.ceil(data.length / 9973) }, (_, i) =>
+          data.subarray(i * 9973, (i + 1) * 9973),
+        ),
+      );
+      const chunks: Buffer[] = [];
+      const output = new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          chunks.push(chunk);
+          // Slower than the parser, as a disk is.
+          setImmediate(callback);
+        },
+      });
+      const result = await transformer.transform(input, {}, output, {
+        maxOutputBytes,
+      });
+      return { result, input, output, written: Buffer.concat(chunks), chunks };
+    }
+
+    it.each([
+      ['CSV → JSON', csvToJson, csv, json],
+      ['JSON → CSV', jsonToCsv, json, csv],
+    ])(
+      '%s: writes in chunks, with the same bytes as one text',
+      async (_, transformer, input, expected) => {
+        const { result, written, chunks } = await runStreams(
+          transformer,
+          input,
+        );
+        expect(written.equals(Buffer.from(expected))).toBe(true);
+        expect(result).toMatchObject({
+          outcome: 'success',
+          size: written.length,
+        });
+        expect(chunks.length).toBeGreaterThan(3);
+        // Batched: not a write per row either.
+        expect(chunks.length).toBeLessThan(100);
+      },
+    );
+
+    const badCsv = `${csv}only-one-field\r\n`;
+    const loneSurrogate = jsonWithLastNote('\ud83d');
+
+    it.each([
+      ['a bad CSV row', csvToJson, badCsv],
+      ['a lone surrogate in a CSV cell', jsonToCsv, loneSurrogate],
+    ])(
+      '%s at the end: bad_request after some output, both streams closed',
+      async (_, transformer, content) => {
+        const { result, input, output, written } = await runStreams(
+          transformer,
+          content,
+        );
+        expect(result).toEqual({ outcome: 'error', code: 'bad_request' });
+        // Really the late case: a part was already written.
+        expect(written.length).toBeGreaterThan(0);
+        expect(input.destroyed).toBe(true);
+        expect(output.destroyed).toBe(true);
+        expect(output.writableFinished).toBe(false);
+      },
+    );
+
+    it.each([
+      ['a bad CSV row', csvToJson, badCsv],
+      ['a lone surrogate in a CSV cell', jsonToCsv, loneSurrogate],
+    ])(
+      '%s after the result limit: still bad_request, not payload_too_large',
+      async (_, transformer, content) => {
+        // Two chunks less than the CSV, so the limit is crossed well before
+        // the bad data, but still over the lower bound of the size (which
+        // counts no quotes and line breaks and is checked first).
+        const limit = Buffer.byteLength(csv) - 2 * 64 * 1024;
+        const { result } = await runStreams(transformer, content, limit);
+        expect(result).toEqual({ outcome: 'error', code: 'bad_request' });
+      },
+    );
+
+    it.each([
+      ['CSV → JSON', csvToJson, csv, json],
+      ['JSON → CSV', jsonToCsv, json, csv],
+    ])(
+      '%s: a result one byte over the limit is payload_too_large, at the limit it passes',
+      async (_, transformer, content, expected) => {
+        const size = Buffer.byteLength(expected);
+        const over = await runStreams(transformer, content, size - 1);
+        expect(over.result).toEqual({
+          outcome: 'error',
+          code: 'payload_too_large',
+        });
+        expect(over.written.length).toBeGreaterThan(0);
+        expect(over.written.length).toBeLessThan(size);
+        expect(over.input.destroyed).toBe(true);
+        expect(over.output.destroyed).toBe(true);
+
+        const exact = await runStreams(transformer, content, size);
+        expect(exact.result).toMatchObject({ outcome: 'success', size });
+      },
+    );
+
+    it('CSV → JSON: stops reading while the output is stuck', async () => {
+      const TOTAL = 1000;
+      let read = 0;
+      const input = Readable.from(
+        (function* () {
+          yield Buffer.from('id,note\r\n');
+          for (; read < TOTAL; read += 1) {
+            yield Buffer.from('1,some text\r\n'.repeat(700)); // ~9 KB
+          }
+        })(),
+      );
+      // Takes the first chunk and never finishes it.
+      const output = new Writable({ write: () => undefined });
+      const transforming = csvToJson.transform(input, {}, output, {
+        maxOutputBytes: RESULT_LIMIT,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(read).toBeGreaterThan(0);
+      expect(read).toBeLessThan(50);
+
+      const failure = new Error('disk is gone');
+      output.destroy(failure);
+      await expect(transforming).rejects.toBe(failure);
+      expect(input.destroyed).toBe(true);
+    });
+
+    it.each([
+      ['CSV → JSON', csvToJson, csv],
+      ['JSON → CSV', jsonToCsv, json],
+    ])(
+      '%s: a write error after some output is thrown and closes the input',
+      async (_, transformer, content) => {
+        const failure = new Error('disk is full');
+        let writes = 0;
+        const input = Readable.from([Buffer.from(content)]);
+        const output = new Writable({
+          write(_chunk, _encoding, callback) {
+            writes += 1;
+            setImmediate(callback, writes > 2 ? failure : null);
+          },
+        });
+        await expect(
+          transformer.transform(input, {}, output, {
+            maxOutputBytes: RESULT_LIMIT,
+          }),
+        ).rejects.toBe(failure);
+        expect(writes).toBe(3);
+        expect(input.destroyed).toBe(true);
+      },
+    );
+
+    it('reports the limit of the output stream itself as payload_too_large', async () => {
+      const output = new Writable({
+        write(_chunk, _encoding, callback) {
+          callback(new ResultTooLargeError(1));
+        },
+      });
+      await expect(
+        csvToJson.transform(Readable.from([Buffer.from(csv)]), {}, output, {
+          maxOutputBytes: RESULT_LIMIT,
+        }),
+      ).resolves.toEqual({ outcome: 'error', code: 'payload_too_large' });
+    });
+  });
+
   describe('in the worker (runJob)', () => {
     let dir: string;
 
@@ -333,6 +525,23 @@ describe('text transformers', () => {
         kind: 'done',
         result: { outcome: 'error', code: 'payload_too_large' },
       });
+    });
+
+    it('a bad last row: bad_request, even though a part is on the disk', async () => {
+      await writeFile(
+        path.join(dir, 'input'),
+        `a,b\n${'1,some text\n'.repeat(20_000)}1\n`,
+      );
+      await expect(
+        runJob({ ...job(RESULT_LIMIT), target: 'json' }),
+      ).resolves.toEqual({
+        kind: 'done',
+        result: { outcome: 'error', code: 'bad_request' },
+      });
+      // The attempt's folder, this file included, is deleted by the service.
+      const partial = await readFile(path.join(dir, 'output'), 'utf8');
+      expect(partial.length).toBeGreaterThan(0);
+      expect(() => JSON.parse(partial) as unknown).toThrow(SyntaxError);
     });
   });
 });

@@ -93,6 +93,37 @@ export function writeJson(data: JsonValue): string {
 }
 
 /**
+ * Writes a JSON array item by item: together the pieces are exactly what
+ * `writeJson` returns for the whole array, but only one item is in memory
+ * at a time.
+ *
+ * `maxBytes` is the result limit. An object can be much longer than its CSV
+ * row (it repeats every column name), so past the limit no more items are
+ * written. The rest is still read to its end: a broken record there is a
+ * 400, which wins over the 413 (the caller counts the bytes and reports it).
+ */
+export async function* writeJsonArray(
+  items: AsyncIterable<JsonValue>,
+  maxBytes: number,
+): AsyncGenerator<string> {
+  let isEmpty = true;
+  // UTF-16 units, never more than the UTF-8 bytes (`text-size.ts`).
+  let length = 0;
+  for await (const item of items) {
+    if (length > maxBytes) {
+      continue;
+    }
+    // `[\n  item\n]` without the brackets: the item, already indented.
+    const text = writeJson([item]).slice(1, -2);
+    const piece = (isEmpty ? '[' : ',') + text;
+    isEmpty = false;
+    length += piece.length;
+    yield piece;
+  }
+  yield isEmpty ? '[]' : '\n]';
+}
+
+/**
  * `JSON.stringify` replacer: passes JSON values through, throws on the
  * rest. It reads the original value from `holder`, because `value` has
  * already been through `toJSON` (a `Date` would arrive as a string).

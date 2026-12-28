@@ -1,7 +1,13 @@
 import { Readable } from 'node:stream';
+import { text as readText } from 'node:stream/consumers';
 
 import { TransformerErrorCode } from '../transformer.types';
-import { readJson, writeJson, type JsonValue } from './json-format';
+import {
+  readJson,
+  writeJson,
+  writeJsonArray,
+  type JsonValue,
+} from './json-format';
 import { TextFormatError } from './text-format-error';
 
 /** The file as a byte stream, optionally cut into several chunks. */
@@ -126,5 +132,45 @@ describe('writeJson', () => {
     ['a function', () => 1],
   ])('rejects %s instead of changing it', (_case, data) => {
     expect(() => writeJson(data as JsonValue)).toThrow(TextFormatError);
+  });
+});
+
+describe('writeJsonArray', () => {
+  const write = (items: JsonValue[], maxBytes = Infinity) =>
+    readText(writeJsonArray(Readable.from(items), maxBytes));
+
+  it.each<[string, JsonValue[]]>([
+    ['no items', []],
+    ['one item', [{ a: '1' }]],
+    [
+      'several items',
+      [
+        { a: '1', b: '' },
+        { a: 'é😀', b: '"\n\u0000' },
+      ],
+    ],
+    ['keys JS reorders', [{ b: 'x', 2: 'y', 1: 'z' }]],
+    ['a lone surrogate', [{ a: '\ud800' }]],
+    ['nested and empty items', [{ a: [1, { b: [] }] }, {}, [], 'x', 1, true]],
+  ])('writes the same text as writeJson: %s', async (_, items) => {
+    expect(await write(items)).toBe(writeJson(items));
+  });
+
+  it('writes no more items past the limit, but reads them all', async () => {
+    let read = 0;
+    const items = (async function* () {
+      for (; read < 1000; read += 1) {
+        yield await Promise.resolve({ a: 'x'.repeat(100) });
+      }
+    })();
+    const text = await readText(writeJsonArray(items, 1000));
+
+    expect(read).toBe(1000);
+    expect(text.length).toBeGreaterThan(1000);
+    expect(text.length).toBeLessThan(1300);
+  });
+
+  it('rejects an item that is not a JSON value', async () => {
+    await expectBadRequest(write([{ a: '1' }, { a: Infinity }]));
   });
 });
