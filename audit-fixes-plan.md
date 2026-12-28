@@ -7,7 +7,7 @@ The work from [`audit-compliance.md`](audit-compliance.md), split into tasks tha
 | Session | Tasks | Size | Done |
 | :-: | --- | --- | :-: |
 | 1 | A1, A2 | S + M | [x] |
-| 2 | A3, A4 | M + M | [ ] |
+| 2 | A3, A4 | M + M | [x] |
 | 3 | A5, A6 | L + M | [ ] |
 | 4 | A7 | M | [ ] |
 | 5 | A8 | L | [ ] |
@@ -19,7 +19,7 @@ To start a session, write: **"Do session 1 from `audit-fixes-plan.md`"**. Sessio
 
 ## Current state
 
-Session 1 is done.
+Sessions 1–2 are done.
 
 ## Rules for every session
 
@@ -71,7 +71,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 **Check:** a bad `itemId` gives `401` without a session, `403` without the right, then `400`.
 
-### [ ] A3. Health, docs and CSRF (M)
+### [x] A3. Health, docs and CSRF (M)
 
 **Audit:** OPS-01, SEC-03 (`/docs`), SEC-01 (`isSameOrigin`)
 
@@ -85,7 +85,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 **Check:** `http://` on the API's own host is rejected when the API is `https://`. `/docs` gives `404` in production.
 
-### [ ] A4. Proxy, login limit and first admin (M)
+### [x] A4. Proxy, login limit and first admin (M)
 
 **Audit:** ARCH-01 (`trustProxy`), AUTH-04 and AUTH-06 (global cap), RBAC-03
 
@@ -240,3 +240,4 @@ Rule: where both documents can be met at once, do that. Where they exclude each 
 
 - 2026-12-28: plan written, nothing started.
 - 2026-12-28: session 1 (A1, A2) done: `/api` prefix on the transformation routes; `ParamFormatPipe` puts `400` after `401`/`403`; a bad history cursor is `bad_request`. For A12: `docs/plans/` 2.3 and 2.4 still describe the old behavior.
+- 2026-12-28: session 2 (A3, A4) done: `/health` can't be switched off; no `/docs` in production (checked inside `setupOpenApi()`, so a test covers it); CSRF compares with `PUBLIC_API_BASE_URL`; `TRUST_PROXY` (at most 10 hops, our choice); login and refresh have only their own limit; bootstrap needs an `active` admin. For A12: `docs/plans/1.1_rbac.md` still says the admin only has to exist.

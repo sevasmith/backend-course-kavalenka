@@ -23,8 +23,8 @@ export const LOGIN_THROTTLER = 'login';
 const LOGIN_THROTTLE_KEY = 'throttler:login';
 
 /**
- * Adds the `login` limit (THROTTLE_LOGIN_*, 30 per IP per minute) on top of
- * the global one. Counts every request, before the body is validated. Used by
+ * Replaces the global limit with the `login` one (THROTTLE_LOGIN_*, 30 per IP
+ * per minute). Counts every request, before the body is validated. Used by
  * `POST /auth/login` and `POST /auth/refresh`; each route has its own counter.
  */
 export const LoginThrottle = () => SetMetadata(LOGIN_THROTTLE_KEY, true);

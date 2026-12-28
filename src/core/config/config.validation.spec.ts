@@ -793,6 +793,41 @@ describe('configValidationSchema', () => {
       expect(error?.message).toContain('invalid origin');
     });
   });
+
+  describe('TRUST_PROXY', () => {
+    it.each([undefined, ''])('is not set for %p', (value) => {
+      expect(
+        parse({ ...validEnv, TRUST_PROXY: value }).TRUST_PROXY,
+      ).toBeUndefined();
+    });
+
+    // Text, not the parsed value: `createFastifyOptions()` parses it.
+    it.each(['0', '1', '10.0.0.5', '10.0.0.0/8, ::1'])(
+      'accepts %p',
+      (value) => {
+        expect(parse({ ...validEnv, TRUST_PROXY: value }).TRUST_PROXY).toBe(
+          value,
+        );
+      },
+    );
+
+    // The formats one by one are in `trust-proxy.spec.ts`.
+    it.each(['true', 'garbage', '10.0.0.0/99', '0.0.0.0/0', '-1'])(
+      'rejects %p and says what is allowed',
+      (value) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          TRUST_PROXY: value,
+        });
+
+        expect(error?.message).toBe(
+          'TRUST_PROXY must be a number of proxies (0-10) or a ' +
+            'comma-separated list of IP addresses and CIDR ranges, never "true"',
+        );
+      },
+    );
+  });
+
   describe('AUTH_COOKIE_SAME_SITE', () => {
     it('is strict by default', () => {
       expect(parse(validEnv).AUTH_COOKIE_SAME_SITE).toBe('strict');

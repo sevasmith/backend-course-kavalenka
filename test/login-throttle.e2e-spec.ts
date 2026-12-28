@@ -4,19 +4,26 @@ import request from 'supertest';
 import { createTestApp } from './create-test-app';
 
 /**
- * The IP limit on login (30 per minute by default, 2 here). The bodies are
+ * The IP limits with their default numbers: 30 login requests per minute
+ * (`task.md`) and, on other routes, the global 10 per window. The bodies are
  * invalid on purpose: the guard runs before validation, so they count and no
  * password is checked.
  */
 describe('Login IP rate limit (e2e)', () => {
+  const globalLimit = 10;
+  const loginLimit = 30;
+
   let app: NestFastifyApplication;
 
   beforeAll(async () => {
     ({ app } = await createTestApp({
-      THROTTLE_GLOBAL_LIMIT: '1000',
+      THROTTLE_GLOBAL_LIMIT: String(globalLimit),
+      // Longer than the default 10 s, so a slow run can't start a new window.
+      THROTTLE_GLOBAL_TTL: '60000',
       THROTTLE_REGISTRATION_LIMIT: '1000',
-      THROTTLE_LOGIN_LIMIT: '2',
+      THROTTLE_LOGIN_LIMIT: String(loginLimit),
       THROTTLE_LOGIN_TTL: '60000',
+      TRUST_PROXY: '',
     }));
   });
 
@@ -27,9 +34,11 @@ describe('Login IP rate limit (e2e)', () => {
   const post = (path: string) =>
     request(app.getHttpServer()).post(path).send({});
 
-  it('returns 429 after the configured number of login requests', async () => {
-    await post('/auth/login').expect(400);
-    await post('/auth/login').expect(400);
+  // The 11th request passes too: the global limit doesn't apply to login.
+  it('returns 429 on login only after 30 requests', async () => {
+    for (let i = 0; i < loginLimit; i++) {
+      await post('/auth/login').expect(400);
+    }
 
     const res = await post('/auth/login').expect(429);
     // Our shape and text, not the library's "ThrottlerException: ...".
@@ -44,10 +53,17 @@ describe('Login IP rate limit (e2e)', () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
+  // The limit is used up by the test above. With no trusted proxy, a new
+  // `X-Forwarded-For` must not give a new counter.
+  it('is not avoided with a fake X-Forwarded-For', async () => {
+    await post('/auth/login').set('X-Forwarded-For', '1.2.3.4').expect(429);
+  });
+
   // Same limit, own counter per route. No cookie: 401, but it still counts.
-  it('returns 429 on refresh after the configured number of requests', async () => {
-    await post('/auth/refresh').expect(401);
-    await post('/auth/refresh').expect(401);
+  it('returns 429 on refresh only after 30 requests', async () => {
+    for (let i = 0; i < loginLimit; i++) {
+      await post('/auth/refresh').expect(401);
+    }
 
     const res = await post('/auth/refresh').expect(429);
     expect(res.body).toMatchObject({
@@ -56,9 +72,14 @@ describe('Login IP rate limit (e2e)', () => {
     });
   });
 
-  it('does not apply to register', async () => {
-    for (let i = 0; i < 3; i++) {
-      await post('/auth/register').expect(400);
-    }
-  });
+  it.each(['/auth/register', '/auth/login/confirm'])(
+    'keeps the global limit on %s',
+    async (path) => {
+      for (let i = 0; i < globalLimit; i++) {
+        await post(path).expect(400);
+      }
+
+      await post(path).expect(429);
+    },
+  );
 });

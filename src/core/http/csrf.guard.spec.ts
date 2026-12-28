@@ -19,6 +19,16 @@ describe('CsrfGuard', () => {
   const trusted = 'https://app.example.com';
   const apiHost = 'api.example.com';
 
+  const guardWith = (publicApiBaseUrl: string) => {
+    const config: Record<string, unknown> = {
+      TRUSTED_ORIGINS: [trusted],
+      PUBLIC_API_BASE_URL: publicApiBaseUrl,
+    };
+    return new CsrfGuard({
+      get: (key: string) => config[key],
+    } as unknown as ConfigService);
+  };
+
   let guard: CsrfGuard;
   let warn: jest.SpyInstance;
 
@@ -26,9 +36,7 @@ describe('CsrfGuard', () => {
 
   beforeEach(() => {
     warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
-    guard = new CsrfGuard({
-      get: () => [trusted],
-    } as unknown as ConfigService);
+    guard = guardWith(`https://${apiHost}`);
   });
 
   const check = (method: string, headers: TestRequest['headers']) =>
@@ -64,10 +72,42 @@ describe('CsrfGuard', () => {
     expect(check('POST', { origin: `https://${apiHost}` })).toBe(true);
   });
 
-  it('compares the host case-insensitively', () => {
+  it('takes only the origin from a base URL with a path', () => {
+    guard = guardWith(`https://${apiHost}/v1`);
+
+    expect(check('POST', { origin: `https://${apiHost}` })).toBe(true);
+  });
+
+  it('compares a non-default port', () => {
+    guard = guardWith('http://localhost:3007');
+
+    expect(check('POST', { origin: 'http://localhost:3007' })).toBe(true);
+    expectRejected('POST', { origin: 'http://localhost:4200' });
+  });
+
+  it('does not need Host to match (a proxy may rewrite it)', () => {
     expect(
-      check('POST', { origin: `https://${apiHost}`, host: 'API.example.com' }),
+      check('POST', { origin: `https://${apiHost}`, host: 'app:3007' }),
     ).toBe(true);
+  });
+
+  it.each([
+    ['the scheme', `http://${apiHost}`],
+    ['the port', `https://${apiHost}:8443`],
+  ])("rejects the API's own host when %s differs", (_name, origin) => {
+    expectRejected('POST', {
+      origin,
+      host: new URL(origin).host,
+      'x-csrf-protection': '1',
+    });
+  });
+
+  it('rejects an origin that only matches the Host header', () => {
+    expectRejected('POST', {
+      origin: 'https://evil.example',
+      host: 'evil.example',
+      'x-csrf-protection': '1',
+    });
   });
 
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
@@ -130,12 +170,5 @@ describe('CsrfGuard', () => {
 
   it('rejects Origin: null', () => {
     expectRejected('POST', { origin: 'null', 'x-csrf-protection': '1' });
-  });
-
-  it('rejects when Host is missing, so it cannot look same-origin', () => {
-    expectRejected('POST', {
-      origin: `https://${apiHost}`,
-      host: undefined,
-    });
   });
 });

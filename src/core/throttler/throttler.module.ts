@@ -22,9 +22,15 @@ import {
         const limit = Number(config.get('THROTTLE_GLOBAL_LIMIT'));
 
         return [
+          /**
+           * The default limit of every route, except where the login limit
+           * replaces it: 10 requests per 10 s would answer 429 long before
+           * the 30 per minute that `task.md` allows.
+           */
           {
             ttl,
             limit,
+            skipIf: isLoginThrottled,
           },
           /**
            * Every named throttler applies to every route, so this one is

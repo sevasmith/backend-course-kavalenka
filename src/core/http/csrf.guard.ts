@@ -26,7 +26,7 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * - No `Origin` header: passes. Browsers always send `Origin` on a
  *   cross-origin POST/PUT/PATCH/DELETE, so a request without it isn't a
  *   cross-site forgery; it comes from a non-browser client (curl, tests).
- * - Same origin (`Origin` host equals the `Host` header): passes.
+ * - Same origin (`Origin` equals the origin of `PUBLIC_API_BASE_URL`): passes.
  * - Another origin: the exact `Origin` must be in `TRUSTED_ORIGINS` and the
  *   request must carry `X-CSRF-Protection: 1`. Otherwise 403 `csrf_rejected`.
  *   This holds even for a same-site origin (`app.example.com` calling
@@ -44,8 +44,17 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 export class CsrfGuard implements CanActivate {
   private readonly logger = new Logger(CsrfGuard.name);
   private readonly trustedOrigins: ReadonlySet<string>;
+  /**
+   * The API's own origin: scheme, host and port. It comes from the config,
+   * not from the request: behind a proxy that ends TLS the app sees plain
+   * HTTP, and `Host` is just a header. With `Host`, a page on `http://` of
+   * the API's own host would pass as same-origin, and such a page can be
+   * planted by anyone who controls the network.
+   */
+  private readonly apiOrigin: string;
 
   constructor(configService: ConfigService) {
+    this.apiOrigin = new URL(configService.get('PUBLIC_API_BASE_URL')).origin;
     this.trustedOrigins = new Set(configService.get('TRUSTED_ORIGINS'));
   }
 
@@ -60,7 +69,9 @@ export class CsrfGuard implements CanActivate {
     if (origin === undefined) {
       return true;
     }
-    if (isSameOrigin(origin, request.headers.host)) {
+    // An exact match, like `TRUSTED_ORIGINS`: a browser sends the same
+    // serialized form as `URL.origin` (lower case, no default port).
+    if (origin === this.apiOrigin) {
       return true;
     }
 
@@ -87,26 +98,5 @@ export class CsrfGuard implements CanActivate {
     throw new ForbiddenException(
       apiError(ErrorCode.CSRF_REJECTED, 'Cross-origin request rejected'),
     );
-  }
-}
-
-/**
- * `Origin` names the page that sent the request, `Host` the server it was
- * sent to. Equal hosts mean the page and the API share one origin.
- *
- * Only the host (with port) is compared, not the scheme: behind a proxy that
- * ends TLS, the API itself sees plain HTTP. If a proxy rewrites `Host`, a
- * same-origin request just looks cross-origin and must pass the full check,
- * so this fails closed. An `Origin` of `null` (sandboxed page, some
- * redirects) isn't a URL and is treated as untrusted.
- */
-function isSameOrigin(origin: string, host: string | undefined): boolean {
-  if (!host) {
-    return false;
-  }
-  try {
-    return new URL(origin).host === host.toLowerCase();
-  } catch {
-    return false;
   }
 }

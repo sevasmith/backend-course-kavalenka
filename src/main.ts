@@ -51,6 +51,7 @@ async function bootstrap() {
     secret: configService.get('COOKIE_SECRET'),
   });
 
+  // Does nothing in production.
   setupOpenApi(app);
 
   const port = configService.get('PORT');

@@ -1,23 +1,8 @@
 # Health Module
 
-The Health module provides a health check endpoint at `GET /health`
+The Health module provides a health check endpoint at `GET /health`.
 
-## Enable / Disable
-
-The health check is controlled by the `HEALTH_CHECK_ENABLED` environment variable:
-
-| Value   | Behavior                                 |
-| ------- | ---------------------------------------- |
-| `true`  | Full health check is performed (default) |
-| `false` | Returns an empty response                |
-
-Add to your `.env` file:
-
-```env
-HEALTH_CHECK_ENABLED=true
-```
-
-**Note:** When disabled, the endpoint still responds but skips all health indicators and returns `{ status: 'ok', details: {} }`. That includes the RBAC readiness check, so keep it enabled wherever `/health` is used as the readiness probe.
+It is the readiness probe and can't be switched off: it answers `200` only when every check below passes, and `503` otherwise.
 
 ## Checks
 

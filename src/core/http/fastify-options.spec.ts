@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import Fastify, { FastifyInstance } from 'fastify';
 
 import { generateRequestId } from '@/core/logging/request-context';
@@ -46,5 +50,117 @@ describe('createFastifyOptions', () => {
     await plain.close();
 
     expect(response.statusCode).toBe(404);
+  });
+});
+
+/** Who `request.ip` is, asked from the real Fastify. */
+describe('createFastifyOptions: TRUST_PROXY', () => {
+  const proxy = '10.0.0.5';
+  const stranger = '203.0.113.7';
+  const client = '198.51.100.1';
+  const fake = '1.2.3.4';
+
+  let savedTrustProxy: string | undefined;
+
+  beforeEach(() => {
+    savedTrustProxy = process.env.TRUST_PROXY;
+    delete process.env.TRUST_PROXY;
+  });
+
+  afterEach(() => {
+    delete process.env.TRUST_PROXY;
+    if (savedTrustProxy !== undefined) {
+      process.env.TRUST_PROXY = savedTrustProxy;
+    }
+  });
+
+  /** `request.ip` for a connection from `from` with this `X-Forwarded-For`. */
+  const ipOf = async (
+    from: string,
+    forwardedFor: string,
+    createOptions = createFastifyOptions,
+  ) => {
+    const app = Fastify(createOptions());
+    app.get('/ip', (request) => request.ip);
+    const response = await app.inject({
+      url: '/ip',
+      remoteAddress: from,
+      headers: { 'x-forwarded-for': forwardedFor },
+    });
+    await app.close();
+    return response.body;
+  };
+
+  it('ignores X-Forwarded-For by default', async () => {
+    expect(await ipOf(stranger, fake)).toBe(stranger);
+  });
+
+  it.each([proxy, '10.0.0.0/8', `::1, ${proxy}`])(
+    'believes only the listed proxy (%s)',
+    async (value) => {
+      process.env.TRUST_PROXY = value;
+
+      expect(await ipOf(proxy, client)).toBe(client);
+      expect(await ipOf(stranger, fake)).toBe(stranger);
+    },
+  );
+
+  it('knows a listed IPv4 proxy on an IPv6 socket', async () => {
+    process.env.TRUST_PROXY = proxy;
+
+    expect(await ipOf(`::ffff:${proxy}`, client)).toBe(client);
+  });
+
+  // A proxy appends the address it saw, so what the client wrote is on the left.
+  it.each([proxy, '1'])(
+    'takes the address the proxy added, not the one the client sent (%s)',
+    async (value) => {
+      process.env.TRUST_PROXY = value;
+
+      expect(await ipOf(proxy, `${fake}, ${client}`)).toBe(client);
+    },
+  );
+
+  it('counts hops: 2 skips one more proxy', async () => {
+    process.env.TRUST_PROXY = '2';
+
+    expect(await ipOf(proxy, `${fake}, ${client}, 10.0.0.9`)).toBe(client);
+  });
+
+  it('trusts nobody with 0 hops', async () => {
+    process.env.TRUST_PROXY = '0';
+
+    expect(await ipOf(stranger, fake)).toBe(stranger);
+  });
+
+  it('throws on a value that trusts everyone', () => {
+    process.env.TRUST_PROXY = 'true';
+
+    expect(() => createFastifyOptions()).toThrow('TRUST_PROXY must be');
+  });
+
+  it('applies a value set only in .env', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'trust-proxy-'));
+    const cwd = process.cwd();
+    try {
+      writeFileSync(path.join(dir, '.env'), `TRUST_PROXY=${proxy}\n`);
+      process.chdir(dir);
+
+      // A fresh copy of the module, as when `main.ts` starts in that folder.
+      let fresh: typeof import('./fastify-options') | undefined;
+      jest.isolateModules(() => {
+        fresh =
+          jest.requireActual<typeof import('./fastify-options')>(
+            './fastify-options',
+          );
+      });
+
+      expect(await ipOf(proxy, client, fresh?.createFastifyOptions)).toBe(
+        client,
+      );
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

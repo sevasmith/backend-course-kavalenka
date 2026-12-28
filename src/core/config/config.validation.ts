@@ -2,6 +2,7 @@ import Joi from 'joi';
 import path from 'node:path';
 
 import { Config } from './config.types';
+import { parseTrustProxy } from './trust-proxy';
 
 const MIN_SECRET_BYTES = 32;
 
@@ -238,6 +239,22 @@ const publicApiBaseUrl = () =>
       'string.httpsOnly': '{{#label}} must use https',
     });
 
+/**
+ * `TRUST_PROXY`, checked with the same parser `createFastifyOptions()` uses.
+ * The value stays text on purpose: Fastify's options are built before
+ * `ConfigService` exists, so they parse `process.env.TRUST_PROXY` themselves.
+ */
+const trustProxySetting = () =>
+  Joi.string()
+    .empty('')
+    .optional()
+    .custom((value: string) => {
+      parseTrustProxy(value);
+      return value;
+    })
+    // The parser's own message: it names the variable and the valid formats.
+    .messages({ 'any.custom': '{{#error.message}}' });
+
 /** A cursor key id: short, non-secret, safe to put into the cursor payload. */
 const CURSOR_KID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -417,10 +434,9 @@ export const configValidationSchema = Joi.object<Config>({
   COOKIE_SECRET: Joi.string().required(),
 
   /**
-   * Health check options. On by default: `/health` is the readiness check,
-   * and it must fail while the RBAC policy is unavailable (1.1 RBAC).
+   * Proxies in front of the app. Not set: trust nobody.
    */
-  HEALTH_CHECK_ENABLED: Joi.boolean().optional().default(true),
+  TRUST_PROXY: trustProxySetting(),
 
   /**
    * Throttler options

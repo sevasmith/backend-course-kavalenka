@@ -4,12 +4,19 @@ import type {
   OperationObject,
   ResponseObject,
 } from '@nestjs/swagger';
+import {
+  FastifyAdapter,
+  NestFastifyApplication,
+} from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
+
+import { ConfigService } from '@/core/config/config.service';
 
 import {
   ApiProtected,
   ApiProtectedWrite,
   buildOpenApiDocument,
+  setupOpenApi,
 } from './openapi';
 
 /** Test-only routes: one of each kind the shared decorators describe. */
@@ -85,5 +92,53 @@ describe('Protected route OpenAPI decorators', () => {
         (p) => 'name' in p && p.name === 'X-CSRF-Protection',
       ),
     ).toBe(true);
+  });
+});
+
+describe('setupOpenApi', () => {
+  let app: NestFastifyApplication;
+
+  /** The real Fastify app with the docs set up like in `main.ts`. */
+  const startIn = async (nodeEnv: string) => {
+    const module = await Test.createTestingModule({
+      controllers: [DocsTestController],
+      providers: [
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: string) => (key === 'NODE_ENV' ? nodeEnv : undefined),
+          },
+        },
+      ],
+    }).compile();
+    app = module.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
+    setupOpenApi(app);
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+  };
+
+  const statusOf = async (url: string) =>
+    (await app.inject({ method: 'GET', url })).statusCode;
+
+  afterEach(() => app.close());
+
+  it.each(['/docs', '/docs-json', '/docs-yaml'])(
+    'answers 404 on %s in production',
+    async (url) => {
+      await startIn('production');
+
+      expect(await statusOf(url)).toBe(404);
+      // The app itself works: only the docs are missing.
+      expect(await statusOf('/docs-test/public')).toBe(200);
+    },
+  );
+
+  it.each(['development', 'test'])('serves the docs in %s', async (nodeEnv) => {
+    await startIn(nodeEnv);
+
+    expect(await statusOf('/docs')).toBe(200);
+    expect(await statusOf('/docs-json')).toBe(200);
   });
 });

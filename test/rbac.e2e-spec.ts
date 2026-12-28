@@ -51,7 +51,6 @@ describe('RBAC (e2e)', () => {
       POSTGRES_DB: DB_NAME,
       RBAC_BOOTSTRAP_ADMIN_USER_ID: adminId,
       REGISTRATION_EMAIL_CONFIRMATION_ENABLED: 'false',
-      HEALTH_CHECK_ENABLED: 'true',
       // High enough that the IP limits never get in the way here.
       THROTTLE_GLOBAL_LIMIT: '1000',
       THROTTLE_REGISTRATION_LIMIT: '1000',

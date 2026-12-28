@@ -36,7 +36,6 @@ function repositoryMock() {
     insert: jest.fn().mockResolvedValue(undefined),
     update: jest.fn().mockResolvedValue(undefined),
     exists: jest.fn().mockResolvedValue(false),
-    existsBy: jest.fn().mockResolvedValue(true),
     findOne: jest.fn(),
     query: jest.fn().mockResolvedValue([]),
   };
@@ -59,6 +58,10 @@ describe('RbacBootstrapService', () => {
   beforeEach(async () => {
     config = { get: jest.fn().mockReturnValue(ADMIN_ID) };
     users = repositoryMock();
+    users.findOne.mockResolvedValue({
+      id: ADMIN_ID,
+      status: UserStatus.ACTIVE,
+    });
     roles = repositoryMock();
     permissions = repositoryMock();
     permissionActions = repositoryMock();
@@ -162,15 +165,37 @@ describe('RbacBootstrapService', () => {
   });
 
   it('skips everything when the admin user does not exist', async () => {
-    users.existsBy.mockResolvedValue(false);
+    users.findOne.mockResolvedValue(null);
 
     await expect(service.bootstrapIfEmpty()).resolves.toEqual({
       status: 'skipped',
       reason: 'admin_not_found',
     });
-    expect(users.existsBy).toHaveBeenCalledWith({ id: ADMIN_ID });
+    expect(users.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: ADMIN_ID } }),
+    );
     expect(permissions.save).not.toHaveBeenCalled();
     expect(roles.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    UserStatus.PENDING,
+    UserStatus.BLOCKED,
+    UserStatus.DELETING,
+    UserStatus.DELETED,
+  ])('skips everything when the admin user is %s', async (status) => {
+    users.findOne.mockResolvedValue({ id: ADMIN_ID, status });
+
+    await expect(service.bootstrapIfEmpty()).resolves.toEqual({
+      status: 'skipped',
+      reason: 'admin_not_active',
+    });
+    expect(permissions.save).not.toHaveBeenCalled();
+    expect(roles.save).not.toHaveBeenCalled();
+    expect(grants.save).not.toHaveBeenCalled();
+    expect(userRoles.insert).not.toHaveBeenCalled();
+    expect(userRoles.query).not.toHaveBeenCalled();
+    expect(policyState.update).not.toHaveBeenCalled();
   });
 
   describe('on an empty RBAC with an existing admin', () => {
@@ -296,6 +321,20 @@ describe('RbacBootstrapService', () => {
 
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining('reason=admin_not_configured'),
+      );
+    });
+
+    it('logs why when the admin is not active', async () => {
+      users.findOne.mockResolvedValue({
+        id: ADMIN_ID,
+        status: UserStatus.BLOCKED,
+      });
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+      await service.onModuleInit();
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('reason=admin_not_active'),
       );
     });
 

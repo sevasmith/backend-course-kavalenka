@@ -17,9 +17,11 @@ export interface Config {
   COOKIE_SECRET: string;
 
   /**
-   * Health check options
+   * Proxies allowed to name the client in `X-Forwarded-For`: a hop count or
+   * a list of IPs/CIDRs. Raw text: `createFastifyOptions()` reads it with
+   * `parseTrustProxy()`. Not set: trust nobody.
    */
-  HEALTH_CHECK_ENABLED?: boolean;
+  TRUST_PROXY?: string;
 
   /**
    * Throttler options
@@ -154,8 +156,8 @@ export interface Config {
    */
   /**
    * The address clients use to reach this API, without a trailing slash.
-   * `photoUrl` = this + `/users/{id}/photo`. HTTPS; HTTP only outside
-   * production.
+   * `photoUrl` = this + `/users/{id}/photo`, and `CsrfGuard` takes the API's
+   * own origin from it. HTTPS; HTTP only outside production.
    */
   PUBLIC_API_BASE_URL: string;
 
