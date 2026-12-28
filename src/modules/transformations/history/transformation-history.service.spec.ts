@@ -142,7 +142,7 @@ describe('TransformationHistoryService', () => {
   });
 
   it('rejects a bad cursor with its 400 before touching the database', async () => {
-    const invalid = new BadRequestException('invalid_cursor');
+    const invalid = new BadRequestException('bad cursor');
     codec.decode.mockImplementation(() => {
       throw invalid;
     });

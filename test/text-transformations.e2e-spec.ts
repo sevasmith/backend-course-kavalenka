@@ -22,9 +22,10 @@ import { createTestApp } from './create-test-app';
 import { createTestDatabase, dropTestDatabase } from './test-database';
 
 /**
- * The error mapping of `POST /convert` end to end (2.1 §1.4, plan task 13):
- * every status the route can answer with, its `code`, and that no error
- * body carries the file's contents, a path, the JWT, a cookie or a stack.
+ * The error mapping of `POST /api/convert` end to end (2.1 §1.4, plan
+ * task 13): every status the route can answer with, its `code`, and that no
+ * error body carries the file's contents, a path, the JWT, a cookie or a
+ * stack.
  *
  * The real app, with small input and result limits so the 413 cases need
  * only a few KiB. Two switches stand in for failures a test can't cause
@@ -200,7 +201,7 @@ describe('Text transformations error mapping (e2e)', () => {
     { content, filename, contentType, fields = {} }: Upload,
   ) => {
     let req = http()
-      .post('/convert')
+      .post('/api/convert')
       .set('Cookie', `access_token=${tokenOf(userId)}`);
     for (const [name, value] of Object.entries(fields)) {
       req = req.field(name, value);
@@ -413,9 +414,9 @@ describe('Text transformations error mapping (e2e)', () => {
       expect(body.toString('utf8')).toBe('- name: Зоя 😀\n  city: Zürich\n');
     });
 
-    it('lists the directions of §1.3.3 at GET /convert/formats', async () => {
+    it('lists the directions of §1.3.3 at GET /api/convert/formats', async () => {
       const res = await http()
-        .get('/convert/formats')
+        .get('/api/convert/formats')
         .set('Cookie', `access_token=${tokenOf(aliceId)}`);
 
       expect(res.status).toBe(200);
@@ -428,7 +429,21 @@ describe('Text transformations error mapping (e2e)', () => {
     });
 
     it('401 on the formats list without a session', async () => {
-      expectError(await http().get('/convert/formats'), 401, 'invalid_session');
+      expectError(
+        await http().get('/api/convert/formats'),
+        401,
+        'invalid_session',
+      );
+    });
+
+    it('404 without the /api prefix', async () => {
+      const cookie = `access_token=${tokenOf(aliceId)}`;
+      const responses = [
+        await http().post('/convert').set('Cookie', cookie),
+        await http().get('/convert/formats').set('Cookie', cookie),
+      ];
+
+      expect(responses.map(({ status }) => status)).toEqual([404, 404]);
     });
   });
 
@@ -442,7 +457,7 @@ describe('Text transformations error mapping (e2e)', () => {
     it('refuses a request without a file', async () => {
       expectError(
         await http()
-          .post('/convert')
+          .post('/api/convert')
           .set('Cookie', `access_token=${tokenOf(aliceId)}`)
           .field('targetFormat', 'json'),
         400,
@@ -549,7 +564,7 @@ describe('Text transformations error mapping (e2e)', () => {
   describe('401 and 403, before the body is read', () => {
     it('401 without a session', async () => {
       const res = await http()
-        .post('/convert')
+        .post('/api/convert')
         .field('targetFormat', 'json')
         .attach('file', Buffer.from(`a\n${MARKER}\n`), 'data.csv');
 
@@ -558,7 +573,7 @@ describe('Text transformations error mapping (e2e)', () => {
 
     it('401 with a broken token', async () => {
       const res = await http()
-        .post('/convert')
+        .post('/api/convert')
         .set('Cookie', 'access_token=not-a-jwt')
         .field('targetFormat', 'json')
         .attach('file', Buffer.from(`a\n${MARKER}\n`), 'data.csv');
@@ -611,7 +626,7 @@ describe('Text transformations error mapping (e2e)', () => {
     it('403 permission_denied on the formats list too', async () => {
       expectError(
         await http()
-          .get('/convert/formats')
+          .get('/api/convert/formats')
           .set('Cookie', `access_token=${tokenOf(noRoleId)}`),
         403,
         'permission_denied',
@@ -700,7 +715,7 @@ describe('Text transformations error mapping (e2e)', () => {
     it('refuses a body that is not multipart/form-data', async () => {
       expectError(
         await http()
-          .post('/convert')
+          .post('/api/convert')
           .set('Cookie', `access_token=${tokenOf(aliceId)}`)
           .set('Content-Type', 'text/csv')
           .send(`a\n${MARKER}\n`),
@@ -875,7 +890,7 @@ describe('Text transformations error mapping (e2e)', () => {
         fields: { targetFormat: 'json' },
       });
       await http()
-        .post('/convert')
+        .post('/api/convert')
         .set('Cookie', `access_token=${tokenOf(aliceId)}`)
         .set('Content-Type', 'text/csv')
         .send(`a\n${MARKER}\n`);

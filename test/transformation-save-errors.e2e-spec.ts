@@ -36,7 +36,7 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  *   worker, `available`, the download by Self and Admin, the deadline;
  * - `X-Save-Status` for every `save` value and for a failed copy;
  * - a waiting copy lost before the save worker ran: `error`;
- * - what a storage outage does to `POST /convert`: nothing.
+ * - what a storage outage does to `POST /api/convert`: nothing.
  *
  * Covered elsewhere: the convert routes' own errors (a bad `save`, 401,
  * 403) by `text-transformations` and `image-transformations`, the deletion
@@ -179,7 +179,7 @@ describe('Saved transformations (e2e)', () => {
     `access_token=${app.get(TokenService).signAccess(userId)}`;
 
   const selfUrl = (itemId: string) =>
-    `/transformations/history/${itemId}/download`;
+    `/api/transformations/history/${itemId}/download`;
   const adminUrl = (userId: string, itemId: string) =>
     `/admin/users/${userId}/transformations/history/${itemId}/download`;
 
@@ -191,7 +191,7 @@ describe('Saved transformations (e2e)', () => {
   /** Alice converts a CSV to JSON; without `save` the field is not sent. */
   const convert = (save?: 'true' | 'false') =>
     http()
-      .post('/convert')
+      .post('/api/convert')
       .set('Cookie', cookieOf(aliceId))
       .field({ targetFormat: 'json', ...(save && { save }) })
       .attach('file', Buffer.from('a,b\n1,2\n'), {
@@ -201,7 +201,7 @@ describe('Saved transformations (e2e)', () => {
 
   /** The save state of Alice's item, as her history shows it. */
   const saveStateOf = async (itemId: string) => {
-    const res = await get('/transformations/history', aliceId);
+    const res = await get('/api/transformations/history', aliceId);
     expect(res.status).toBe(200);
     const item = (res.body as TransformationHistoryPage).items.find(
       ({ id }) => id === itemId,
@@ -236,7 +236,13 @@ describe('Saved transformations (e2e)', () => {
       withoutRight: () => aliceId,
     },
   ])('$route download', ({ url, actor, withoutRight }) => {
-    it('400 bad_request for an itemId that is not a UUID', async () => {
+    it('401, then 403, then 400 bad_request for an itemId that is not a UUID', async () => {
+      expectError(await get(url('abc')), 401, 'invalid_session');
+      expectError(
+        await get(url('abc'), withoutRight()),
+        403,
+        'permission_denied',
+      );
       expectError(await get(url('abc'), actor()), 400, 'bad_request');
     });
 
@@ -303,12 +309,12 @@ describe('Saved transformations (e2e)', () => {
   });
 
   describe('Admin download, the target user', () => {
-    it('400 bad_request for a userId in a wrong format', async () => {
-      expectError(
-        await get(adminUrl('a b', randomUUID()), adminId),
-        400,
-        'bad_request',
-      );
+    it('401, then 403, then 400 bad_request for a userId in a wrong format', async () => {
+      const url = adminUrl('a b', randomUUID());
+
+      expectError(await get(url), 401, 'invalid_session');
+      expectError(await get(url, aliceId), 403, 'permission_denied');
+      expectError(await get(url, adminId), 400, 'bad_request');
     });
 
     it('404 not_found for a missing user, but 403 without download_any', async () => {
@@ -327,7 +333,7 @@ describe('Saved transformations (e2e)', () => {
     /** Alice converts a PNG to JPEG: a result that is not text. */
     const convertImage = async () =>
       http()
-        .post('/images/convert')
+        .post('/api/images/convert')
         .set('Cookie', cookieOf(aliceId))
         .field({ targetFormat: 'jpeg', save: 'true' })
         .attach(
@@ -343,13 +349,13 @@ describe('Saved transformations (e2e)', () => {
 
     it.each([
       {
-        route: 'POST /convert',
+        route: 'POST /api/convert',
         save: async () => convert('true').responseType('blob'),
         contentType: 'application/json',
         filename: 'converted.json',
       },
       {
-        route: 'POST /images/convert',
+        route: 'POST /api/images/convert',
         save: convertImage,
         contentType: 'image/jpeg',
         filename: 'converted.jpeg',
@@ -488,7 +494,7 @@ describe('Saved transformations (e2e)', () => {
     });
   });
 
-  describe('POST /convert while storage does not answer', () => {
+  describe('POST /api/convert while storage does not answer', () => {
     beforeEach(async () => {
       await db.query('DELETE FROM transformations');
     });

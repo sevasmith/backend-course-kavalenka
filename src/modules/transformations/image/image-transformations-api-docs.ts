@@ -164,7 +164,7 @@ export const ApiImageFormatsDocs = () =>
       summary: 'List the supported image conversion directions',
       description:
         'Built from the registered transformers: each source format with ' +
-        'the formats `POST /images/convert` can turn it into.',
+        'the formats `POST /api/images/convert` can turn it into.',
     }),
     ApiTransformationFormatsResponse({
       description: 'Three source formats and their targets, four pairs.',

@@ -32,7 +32,8 @@ export const TransformationHistoryScopeOf = (
 /**
  * Why a history request failed (theory 2.3 §1.5), by safe category. Fixed
  * names only, never the error message or the failed check:
- * - `invalid_params`: a 400 from the query rules;
+ * - `invalid_params`: a 400 from the query rules or for the `userId`
+ *   format;
  * - `invalid_cursor`: a 400 for the cursor; which check failed is not
  *   logged either, the same as in the answer;
  * - `not_found`: the admin target does not exist (404);

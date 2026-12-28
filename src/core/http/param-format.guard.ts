@@ -47,7 +47,7 @@ export const HeaderFormat = (rules: ParamFormatRules) =>
  *
  * Why a guard and not a pipe: Nest runs pipes after all guards, so a pipe's
  * 400 would come after the 401 / 403. Registered in `AppModule` as the first
- * global guard.
+ * global guard. A route that needs that later 400 uses `ParamFormatPipe`.
  *
  * Checking the format first leaks nothing: the rule is public and the check
  * never looks at any data. The value is not transformed: the handler gets
@@ -92,11 +92,22 @@ function checkValues(
   read: (name: string) => unknown,
 ): void {
   for (const [name, pattern] of Object.entries(rules ?? {})) {
-    const value = read(name);
-    if (typeof value !== 'string' || !pattern.test(value)) {
-      throw new BadRequestException(
-        apiError(ErrorCode.BAD_REQUEST, `Invalid ${name}`),
-      );
-    }
+    assertFormat(name, read(name), pattern);
+  }
+}
+
+/**
+ * 400 `bad_request` unless the whole value matches. Shared with
+ * `ParamFormatPipe`, so both give the same answer.
+ */
+export function assertFormat(
+  name: string,
+  value: unknown,
+  pattern: RegExp,
+): asserts value is string {
+  if (typeof value !== 'string' || !pattern.test(value)) {
+    throw new BadRequestException(
+      apiError(ErrorCode.BAD_REQUEST, `Invalid ${name}`),
+    );
   }
 }

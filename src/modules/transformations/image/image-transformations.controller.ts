@@ -36,10 +36,10 @@ import {
  * inside it (by the common service), so a refused request is never parsed
  * (§1.3.1 step 2: 403 before parsing the file).
  *
- * `GET /images/convert/formats` has the same chain; as a `GET` it changes
+ * `GET /api/images/convert/formats` has the same chain; as a `GET` it changes
  * nothing, so `CsrfGuard` lets it through.
  */
-@Controller('images/convert')
+@Controller('api/images/convert')
 export class ImageTransformationsController {
   constructor(
     private readonly transformations: TransformationService,
@@ -52,7 +52,7 @@ export class ImageTransformationsController {
    * with its targets.
    *
    * Built from the registry on every call, so the list always shows exactly
-   * what `POST /images/convert` can run.
+   * what `POST /api/images/convert` can run.
    */
   @Get('formats')
   @RequirePermission('transformations', 'convert')

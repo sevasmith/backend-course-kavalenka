@@ -62,10 +62,12 @@ const PERMISSION_DENIED_DESCRIPTION =
   '`permission_denied`: the user lacks `users@read`. Returned before any ' +
   'lookup, so it never reveals whether the user exists.';
 
-/** 400 of every `{userId}` route: `ParamFormatGuard`, before authentication. */
-export const BAD_USER_ID_DESCRIPTION =
-  '`bad_request`: `userId` is not 1–128 ASCII letters, digits, `_` or `-`. ' +
-  'Checked before authentication.';
+/** The `userId` rule alone, for routes that check it after the rights. */
+export const USER_ID_FORMAT_DESCRIPTION =
+  '`bad_request`: `userId` is not 1–128 ASCII letters, digits, `_` or `-`.';
+
+/** 400 of every `/users/{userId}` route, from `ParamFormatGuard`. */
+export const BAD_USER_ID_DESCRIPTION = `${USER_ID_FORMAT_DESCRIPTION} Checked before authentication.`;
 
 const RATE_LIMIT_DESCRIPTION =
   'too many reads by this user: 120/min for their own data, 60/min for ' +

@@ -10,6 +10,7 @@ import { ErrorCode } from '@/core/http/api-error';
 import {
   HISTORY_CURSOR_TTL_MS,
   TransformationHistoryCursorCodec,
+  TransformationHistoryCursorInvalidError,
   TransformationHistoryCursorPosition,
   TransformationHistoryCursorUnavailableError,
 } from './transformation-history-cursor';
@@ -99,9 +100,10 @@ const errorOf = (fn: () => unknown): unknown => {
 
 const expectInvalid = (fn: () => unknown): void => {
   const error = errorOf(fn);
-  expect(error).toBeInstanceOf(BadRequestException);
+  // The class is what the audit log knows a bad cursor by.
+  expect(error).toBeInstanceOf(TransformationHistoryCursorInvalidError);
   expect((error as BadRequestException).getResponse()).toMatchObject({
-    code: ErrorCode.INVALID_CURSOR,
+    code: ErrorCode.BAD_REQUEST,
   });
 };
 
@@ -230,7 +232,7 @@ describe('TransformationHistoryCursorCodec', () => {
       );
     });
 
-    describe('rejects with 400 invalid_cursor', () => {
+    describe('rejects with 400 bad_request', () => {
       const valid = payloadOf(cursor);
       const [segment, signature] = cursor.split('.');
 
@@ -440,7 +442,7 @@ describe('TransformationHistoryCursorCodec', () => {
           bodyOf(() => codec.decode(cursor, { ...query, limit: 50 }, now)),
         ];
 
-        expect(bodies[0]).toMatchObject({ code: ErrorCode.INVALID_CURSOR });
+        expect(bodies[0]).toMatchObject({ code: ErrorCode.BAD_REQUEST });
         for (const body of bodies) {
           expect(body).toEqual(bodies[0]);
         }

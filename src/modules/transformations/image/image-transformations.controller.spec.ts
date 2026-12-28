@@ -38,7 +38,7 @@ describe('ImageTransformationsController', () => {
     header.mockReset().mockReturnValue(reply);
   });
 
-  describe('POST /images/convert', () => {
+  describe('POST /api/images/convert', () => {
     it('requires transformations@convert', () => {
       expect(
         Reflect.getMetadata(
@@ -82,7 +82,7 @@ describe('ImageTransformationsController', () => {
     });
   });
 
-  describe('GET /images/convert/formats', () => {
+  describe('GET /api/images/convert/formats', () => {
     it('requires transformations@convert', () => {
       expect(
         Reflect.getMetadata(

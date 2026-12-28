@@ -1,10 +1,15 @@
 import { Readable } from 'node:stream';
 
 import { NotFoundException, RequestMethod } from '@nestjs/common';
-import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import {
+  METHOD_METADATA,
+  PATH_METADATA,
+  ROUTE_ARGS_METADATA,
+} from '@nestjs/common/constants';
 import type { FastifyReply } from 'fastify';
 
 import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
+import { ParamFormatPipe } from '@/core/http/param-format.pipe';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import type { UsersService } from '@/modules/users/users.service';
@@ -46,11 +51,20 @@ describe('AdminTransformationDownloadController', () => {
     );
   });
 
-  it('checks both id formats before authentication (ParamFormatGuard)', () => {
-    expect(Reflect.getMetadata(PARAM_FORMAT_KEY, handler)).toEqual({
-      userId: USER_ID_PATTERN,
-      itemId: TRANSFORMATION_ID_PATTERN,
-    });
+  it('checks both id formats in a pipe, so after every guard', () => {
+    const args = Reflect.getMetadata(
+      ROUTE_ARGS_METADATA,
+      AdminTransformationDownloadController,
+      'downloadOfUser',
+    ) as Record<string, { data?: string; pipes?: unknown[] }>;
+    const pipesOf = (name: string) =>
+      Object.values(args).find((arg) => arg.data === name)?.pipes;
+
+    expect(pipesOf('userId')).toEqual([new ParamFormatPipe(USER_ID_PATTERN)]);
+    expect(pipesOf('itemId')).toEqual([
+      new ParamFormatPipe(TRANSFORMATION_ID_PATTERN),
+    ]);
+    expect(Reflect.getMetadata(PARAM_FORMAT_KEY, handler)).toBeUndefined();
   });
 
   it('needs transformations@download_any (the global RbacGuard reads it)', () => {

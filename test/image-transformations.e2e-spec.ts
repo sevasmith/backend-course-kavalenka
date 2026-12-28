@@ -20,9 +20,9 @@ import { createTestApp } from './create-test-app';
 import { createTestDatabase, dropTestDatabase } from './test-database';
 
 /**
- * `POST /images/convert` and `GET /images/convert/formats` end to end (2.2
- * plan, task 15): what only shows over HTTP, on the real app and the real
- * worker processes. The transformers' details (every size rule, every
+ * `POST /api/images/convert` and `GET /api/images/convert/formats` end to end
+ * (2.2 plan, task 15): what only shows over HTTP, on the real app and the
+ * real worker processes. The transformers' details (every size rule, every
  * dangerous SVG construct, every corrupted file) are in the unit specs
  * next to them; here each case is checked once through the whole chain:
  * guards, upload, checks, worker process, history row, headers.
@@ -300,7 +300,7 @@ describe('Image transformations (e2e)', () => {
     { content, filename, contentType, fields = {} }: Upload,
   ) => {
     let req = http()
-      .post('/images/convert')
+      .post('/api/images/convert')
       .set('Cookie', `access_token=${tokenOf(userId)}`);
     for (const [name, value] of Object.entries(fields)) {
       req = req.field(name, value);
@@ -911,7 +911,7 @@ describe('Image transformations (e2e)', () => {
   describe('401 and 403, before the file is parsed', () => {
     it('401 without a session', async () => {
       const res = await http()
-        .post('/images/convert')
+        .post('/api/images/convert')
         .field('targetFormat', 'jpeg')
         .attach('file', Buffer.from(MARKER), 'picture.png');
 
@@ -1078,10 +1078,10 @@ describe('Image transformations (e2e)', () => {
 
   // --- the formats list -------------------------------------------------------
 
-  describe('GET /images/convert/formats', () => {
+  describe('GET /api/images/convert/formats', () => {
     it('lists exactly the four directions of §1.3.4, in its order', async () => {
       const res = await http()
-        .get('/images/convert/formats')
+        .get('/api/images/convert/formats')
         .set('Cookie', `access_token=${tokenOf(aliceId)}`);
 
       expect(res.status).toBe(200);
@@ -1094,7 +1094,7 @@ describe('Image transformations (e2e)', () => {
 
     it('leaves the text list of 2.1 as it was', async () => {
       const res = await http()
-        .get('/convert/formats')
+        .get('/api/convert/formats')
         .set('Cookie', `access_token=${tokenOf(aliceId)}`);
 
       expect(res.status).toBe(200);
@@ -1106,9 +1106,19 @@ describe('Image transformations (e2e)', () => {
       ]);
     });
 
+    it('404 without the /api prefix, here and for the conversion', async () => {
+      const cookie = `access_token=${tokenOf(aliceId)}`;
+      const responses = [
+        await http().post('/images/convert').set('Cookie', cookie),
+        await http().get('/images/convert/formats').set('Cookie', cookie),
+      ];
+
+      expect(responses.map(({ status }) => status)).toEqual([404, 404]);
+    });
+
     it('401 without a session', async () => {
       expectError(
-        await http().get('/images/convert/formats'),
+        await http().get('/api/images/convert/formats'),
         401,
         'invalid_session',
       );
@@ -1117,7 +1127,7 @@ describe('Image transformations (e2e)', () => {
     it('403 without transformations@convert', async () => {
       expectError(
         await http()
-          .get('/images/convert/formats')
+          .get('/api/images/convert/formats')
           .set('Cookie', `access_token=${tokenOf(noRoleId)}`),
         403,
         'permission_denied',

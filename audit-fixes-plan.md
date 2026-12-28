@@ -6,7 +6,7 @@ The work from [`audit-compliance.md`](audit-compliance.md), split into tasks tha
 
 | Session | Tasks | Size | Done |
 | :-: | --- | --- | :-: |
-| 1 | A1, A2 | S + M | [ ] |
+| 1 | A1, A2 | S + M | [x] |
 | 2 | A3, A4 | M + M | [ ] |
 | 3 | A5, A6 | L + M | [ ] |
 | 4 | A7 | M | [ ] |
@@ -19,7 +19,7 @@ To start a session, write: **"Do session 1 from `audit-fixes-plan.md`"**. Sessio
 
 ## Current state
 
-No task is started. The code is the same as in commit `8bcb8c1`.
+Session 1 is done.
 
 ## Rules for every session
 
@@ -37,7 +37,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 ## Tasks
 
-### [ ] A1. Add the `/api` prefix (S)
+### [x] A1. Add the `/api` prefix (S)
 
 **Audit:** CONV-02, CONV-03, CONV-04, CONV-05, CONV-07
 
@@ -53,7 +53,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 **Check:** `POST /convert` gives `404`, `POST /api/convert` works. Text, image and history e2e pass.
 
-### [ ] A2. History and download errors (M)
+### [x] A2. History and download errors (M)
 
 **Audit:** SEC-01 (early format check), SEC-02 (`invalid_cursor` on history)
 
@@ -239,3 +239,4 @@ Rule: where both documents can be met at once, do that. Where they exclude each 
 ## Log
 
 - 2026-12-28: plan written, nothing started.
+- 2026-12-28: session 1 (A1, A2) done: `/api` prefix on the transformation routes; `ParamFormatPipe` puts `400` after `401`/`403`; a bad history cursor is `bad_request`. For A12: `docs/plans/` 2.3 and 2.4 still describe the old behavior.

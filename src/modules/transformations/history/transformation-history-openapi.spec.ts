@@ -24,7 +24,7 @@ import { TransformationHistoryThrottleGuard } from './transformation-history-thr
 import { TransformationHistoryController } from './transformation-history.controller';
 import { TransformationHistoryService } from './transformation-history.service';
 
-const SELF = '/transformations/history';
+const SELF = '/api/transformations/history';
 const ADMIN = '/admin/users/{userId}/transformations/history';
 
 /**
@@ -141,7 +141,13 @@ describe('Transformation history OpenAPI document', () => {
 
     it('documents 400, 401, 403, 429 and 503 with their codes, no CSRF', () => {
       expect(response(path, '400').description).toContain('`bad_request`');
-      expect(response(path, '400').description).toContain('`invalid_cursor`');
+      // One 400 for the query and the cursor, always after the rights.
+      expect(response(path, '400').description).toContain('`cursor`');
+      expect(response(path, '400').description).not.toContain('invalid_cursor');
+      expect(response(path, '400').description).toContain('after the rights');
+      expect(response(path, '400').description).not.toContain(
+        'before authentication',
+      );
       expect(response(path, '401').description).toContain('`invalid_session`');
       expect(response(path, '403').description).toContain(
         '`permission_denied`',

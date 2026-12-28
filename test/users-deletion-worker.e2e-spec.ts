@@ -425,7 +425,7 @@ describe('Users deletion worker (e2e)', () => {
       const copiesBefore = readdirSync(join(pendingDir, 'transformations'));
 
       const res = await http()
-        .post('/convert')
+        .post('/api/convert')
         .set('Cookie', cookieOf(userId))
         .field('targetFormat', 'json')
         .field('save', 'true')

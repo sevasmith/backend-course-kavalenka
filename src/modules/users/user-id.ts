@@ -6,6 +6,8 @@
  * Wider than a UUID on purpose: a valid-format id that is not a UUID (e.g.
  * `abc`) passes and becomes 404 after the rights checks.
  *
- * Checked by `ParamFormatGuard` before authentication.
+ * Checked by `ParamFormatGuard` before authentication on the `/users`
+ * routes, and by `ParamFormatPipe` after the rights on the admin
+ * transformation routes (2.3, 2.4).
  */
 export const USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;

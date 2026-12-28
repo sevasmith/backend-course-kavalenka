@@ -9,7 +9,7 @@ import {
 import type { FastifyReply } from 'fastify';
 
 import { apiError, ErrorCode } from '@/core/http/api-error';
-import { ParamFormat } from '@/core/http/param-format.guard';
+import { ParamFormatPipe } from '@/core/http/param-format.pipe';
 import { RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import { UsersService } from '@/modules/users/users.service';
@@ -24,11 +24,11 @@ import { TransformationDownloadService } from './transformation-download.service
  * `GET /admin/users/{userId}/transformations/history/{itemId}/download`).
  *
  * The order of checks:
- * 1. `ParamFormatGuard`: the `userId` and `itemId` formats, or 400.
- * 2. `AccessCheckGuard`: access cookie and an `active` actor, or 401.
- * 3. `RbacGuard`: `transformations@download_any`, or 403
+ * 1. `AccessCheckGuard`: access cookie and an `active` actor, or 401.
+ * 2. `RbacGuard`: `transformations@download_any`, or 403
  *    `permission_denied`. The own `download` right is not enough, even for
  *    the actor's own id.
+ * 3. `ParamFormatPipe`: the `userId` and `itemId` formats, or 400.
  * 4. Only now the target lookup: 404 when there is no such user.
  * 5. The same service as Self, with the target as owner. An item of a third
  *    user is therefore a 404, not a file under the wrong user's URL.
@@ -48,13 +48,13 @@ export class AdminTransformationDownloadController {
   ) {}
 
   @Get(':userId/transformations/history/:itemId/download')
-  @ParamFormat({ userId: USER_ID_PATTERN, itemId: TRANSFORMATION_ID_PATTERN })
   @RequirePermission('transformations', 'download_any')
   @TransformationDownloadAudit('admin')
   @ApiAdminTransformationDownloadDocs()
   async downloadOfUser(
-    @Param('userId') userId: string,
-    @Param('itemId') itemId: string,
+    @Param('userId', new ParamFormatPipe(USER_ID_PATTERN)) userId: string,
+    @Param('itemId', new ParamFormatPipe(TRANSFORMATION_ID_PATTERN))
+    itemId: string,
     // `passthrough`: Nest still sends the returned file itself.
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<StreamableFile> {

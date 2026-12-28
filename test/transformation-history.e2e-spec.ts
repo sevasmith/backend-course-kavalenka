@@ -29,7 +29,7 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
 
 /**
  * Viewing the transformation history (2.3, plan task 14) in the real app:
- * `GET /transformations/history` (Self) and
+ * `GET /api/transformations/history` (Self) and
  * `GET /admin/users/{userId}/transformations/history` (Admin) with the real
  * guards, RBAC, throttler, cursor keys and database.
  *
@@ -49,7 +49,7 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  */
 const DB_NAME = 'app_e2e_transformation_history';
 const DOMAIN = 'transformation-history.e2e.test';
-const SELF_URL = '/transformations/history';
+const SELF_URL = '/api/transformations/history';
 const adminUrl = (userId: string) =>
   `/admin/users/${userId}/transformations/history`;
 
@@ -465,6 +465,20 @@ describe('Transformation history (e2e)', () => {
       );
     });
 
+    it('is 404 without the /api prefix, the download too', async () => {
+      const responses = [
+        await get('/transformations/history', aliceId),
+        await get(`/transformations/history/${randomUUID()}/download`, aliceId),
+      ];
+
+      // The router's own 404, not `not_found` of an item.
+      expect(responses.map(({ body }) => body.message)).toEqual([
+        'Cannot GET /transformations/history',
+        expect.stringMatching(/^Cannot GET /),
+      ]);
+      expect(responses.map(({ status }) => status)).toEqual([404, 404]);
+    });
+
     it("never returns another user's rows", async () => {
       const { ids } = await walk((q) => self(aliceId, q), { limit: 4 });
 
@@ -559,7 +573,7 @@ describe('Transformation history (e2e)', () => {
     });
   });
 
-  describe('400 invalid_cursor', () => {
+  describe('400 bad_request for a bad cursor', () => {
     const query = { type: 'file', limit: 2 };
     let cursor: string;
 
@@ -577,7 +591,7 @@ describe('Transformation history (e2e)', () => {
       expectError(
         await self(aliceId, { ...query, ...change, cursor }),
         400,
-        'invalid_cursor',
+        'bad_request',
       );
     });
 
@@ -585,7 +599,7 @@ describe('Transformation history (e2e)', () => {
       expectError(
         await self(aliceId, { limit: 2, cursor }),
         400,
-        'invalid_cursor',
+        'bad_request',
       );
     });
 
@@ -600,7 +614,7 @@ describe('Transformation history (e2e)', () => {
       expectError(
         await self(aliceId, { ...query, cursor: `${changed}.${signature}` }),
         400,
-        'invalid_cursor',
+        'bad_request',
       );
     });
 
@@ -608,7 +622,7 @@ describe('Transformation history (e2e)', () => {
       expectError(
         await self(aliceId, { ...query, cursor: 'not-a-cursor' }),
         400,
-        'invalid_cursor',
+        'bad_request',
       );
     });
 
@@ -752,13 +766,12 @@ describe('Transformation history (e2e)', () => {
       expectError(await admin(adminId, 'not-a-uuid'), 404, 'not_found');
     });
 
-    it('answers 400 for a userId in a bad format, before the session', async () => {
-      expectError(await admin(adminId, 'x'.repeat(129)), 400, 'bad_request');
-      expectError(
-        await get(adminUrl('x'.repeat(129)), null),
-        400,
-        'bad_request',
-      );
+    it('answers a userId in a bad format with 401, then 403, then 400', async () => {
+      const url = adminUrl('x'.repeat(129));
+
+      expectError(await get(url, null), 401, 'invalid_session');
+      expectError(await get(url, erinId), 403, 'permission_denied');
+      expectError(await get(url, adminId), 400, 'bad_request');
     });
   });
 

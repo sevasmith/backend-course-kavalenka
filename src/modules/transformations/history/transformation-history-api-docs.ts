@@ -13,7 +13,7 @@ import {
   ApiRateLimitResponse,
   AUTHORIZATION_UNAVAILABLE_DESCRIPTION,
 } from '@/core/http/openapi';
-import { BAD_USER_ID_DESCRIPTION } from '@/modules/users/users-api-docs';
+import { USER_ID_FORMAT_DESCRIPTION } from '@/modules/users/users-api-docs';
 import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import { IMAGE_DIRECTIONS } from '../image/image-transformers.registrar';
 import { TEXT_TRANSFORMERS } from '../text/text-transformers';
@@ -140,10 +140,10 @@ const BAD_QUERY_DESCRIPTION =
   '`bad_request`: an unknown or repeated parameter (`userId` included), an ' +
   `empty \`cursor\`, \`limit\` outside 1–${HISTORY_MAX_LIMIT}, a value ` +
   'outside the enums (a format must also belong to `type` when it is ' +
-  'given), a date that is not UTC, or `createdAtFrom` not before ' +
-  '`createdAtTo`. Or `invalid_cursor`: the cursor is malformed, tampered ' +
-  'with, expired or made for another `limit` or filters (one answer for ' +
-  'all). Checked after the rights.';
+  'given), a date that is not UTC, `createdAtFrom` not before ' +
+  '`createdAtTo`, or a `cursor` that is malformed, tampered with, expired ' +
+  'or made for another `limit` or filters (one answer for all). Checked ' +
+  'after the rights.';
 
 const RATE_LIMIT_DESCRIPTION =
   'more than 60 requests a minute by this user, both history routes ' +
@@ -221,7 +221,7 @@ export const ApiAdminTransformationHistoryDocs = () =>
     ),
     ApiErrorResponse(
       400,
-      `${BAD_USER_ID_DESCRIPTION} Or ${BAD_QUERY_DESCRIPTION}`,
+      `${USER_ID_FORMAT_DESCRIPTION} Or ${BAD_QUERY_DESCRIPTION}`,
     ),
     ApiErrorResponse(
       404,

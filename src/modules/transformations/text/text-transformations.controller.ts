@@ -36,10 +36,10 @@ import {
  * inside it (by the common service), so a refused request is never parsed
  * (§1.3.1 step 2: 403 before parsing the file).
  *
- * `GET /convert/formats` has the same chain; as a `GET` it changes nothing,
+ * `GET /api/convert/formats` has the same chain; as a `GET` it changes nothing,
  * so `CsrfGuard` lets it through.
  */
-@Controller('convert')
+@Controller('api/convert')
 export class TextTransformationsController {
   constructor(
     private readonly transformations: TransformationService,
@@ -52,7 +52,7 @@ export class TextTransformationsController {
    * with its targets.
    *
    * Built from the registry on every call, not written by hand, so the list
-   * always shows exactly what `POST /convert` can run: a direction added or
+   * always shows exactly what `POST /api/convert` can run: a direction added or
    * removed in `text-transformers.ts` shows up here without another change.
    */
   @Get('formats')

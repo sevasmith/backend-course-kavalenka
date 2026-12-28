@@ -11,8 +11,7 @@ import { TransformationHistoryService } from './transformation-history.service';
 
 /**
  * The caller's own transformation history (theory 2.3 §1.3.2,
- * `GET /api/transformations/history`; mounted without `/api`, like
- * `/convert`).
+ * `GET /api/transformations/history`).
  *
  * The order of checks comes from Nest: guards, then pipes, then the handler.
  * 1. Global guards: `AccessCheckGuard` (access cookie, `active` actor,
@@ -23,9 +22,8 @@ import { TransformationHistoryService } from './transformation-history.service';
  * 2. `TransformationHistoryParamsPipe`: the query whitelist and the field
  *    rules (400). After the RBAC check, so a caller without the right
  *    learns nothing about the query. `userId` is not on the whitelist.
- * 3. `TransformationHistoryService.readPage`: the cursor (400
- *    `invalid_cursor`, 503 when the keys are not ready), then the database
- *    (503).
+ * 3. `TransformationHistoryService.readPage`: the cursor (400, or 503 when
+ *    the keys are not ready), then the database (503).
  *
  * `TransformationHistoryAuditInterceptor` wraps steps 2–3 and writes one
  * audit line with the outcome (theory 2.3 §1.5).
@@ -33,7 +31,7 @@ import { TransformationHistoryService } from './transformation-history.service';
  * The owner is always the verified `sub` (`@ActorUserId()`), never a
  * client value, so the query can only ever see the caller's own rows.
  */
-@Controller('transformations')
+@Controller('api/transformations')
 export class TransformationHistoryController {
   constructor(private readonly history: TransformationHistoryService) {}
 
