@@ -18,13 +18,19 @@ export type UserListOrder = 'asc' | 'desc';
 
 /**
  * The list query as it arrives from validation (task 5): every field is
- * optional, `searchBy` and `q` are both present or both absent.
+ * optional, `searchBy` and `q` are both present or both absent, and never
+ * together with `searchText`. The dates are already canonical (see
+ * `parseUtcDateTime`).
  */
 export interface UserListQueryInput {
   limit?: number;
   searchBy?: UserListSearchBy;
   q?: string;
+  /** The `search` parameter. */
+  searchText?: string;
   status?: UserStatus;
+  createdAfter?: string;
+  createdBefore?: string;
   sort?: UserListSort;
   order?: UserListOrder;
 }
@@ -39,11 +45,21 @@ export interface UserListSearch {
  * The canonical form of a list query: defaults filled in, `q` normalized,
  * absent filters as `null`. Two requests that mean the same search have
  * equal canonical queries, and so equal `queryTag`s.
+ *
+ * `createdAfter` is inclusive and `createdBefore` exclusive, like the period
+ * of the transformation history: neighbouring periods share a boundary with
+ * no gap and no overlap. `task.md` names the filters but not their edges.
+ * Both are UTC text with microseconds, never a `Date`, which would drop them.
  */
 export interface UserListQuery {
   limit: number;
+  /** The theory's search: `searchBy` + `q`, one field. */
   search: UserListSearch | null;
+  /** The search of `task.md`: a substring of `email` or `displayName`. */
+  searchText: string | null;
   status: UserStatus | null;
+  createdAfter: string | null;
+  createdBefore: string | null;
   sort: UserListSort;
   order: UserListOrder;
 }
@@ -66,7 +82,7 @@ function normalizeSearchValue(by: UserListSearchBy, q: string): string {
   }
 }
 
-/** Fills in the defaults and normalizes `q`. Validation is not done here. */
+/** Fills in the defaults and normalizes the searches. Validation is not done here. */
 export function normalizeUserListQuery(
   input: UserListQueryInput,
 ): UserListQuery {
@@ -81,7 +97,14 @@ export function normalizeUserListQuery(
   return {
     limit: input.limit ?? USER_LIST_DEFAULT_LIMIT,
     search,
+    // Trim + NFC, like a `displayName` search; the SQL applies `lower()`.
+    searchText:
+      input.searchText !== undefined
+        ? (normalizeDisplayName(input.searchText) as string)
+        : null,
     status: input.status ?? null,
+    createdAfter: input.createdAfter ?? null,
+    createdBefore: input.createdBefore ?? null,
     sort: input.sort ?? 'createdAt',
     order: input.order ?? 'desc',
   };
@@ -90,7 +113,11 @@ export function normalizeUserListQuery(
 /**
  * One fixed serialization of the canonical query. A JSON array, not an
  * object: the position, not key order, says which field is which, and JSON
- * escaping means no `q` can fake a field boundary.
+ * escaping means no search value can fake a field boundary.
+ *
+ * Adding a field here changes every tag, so the cursors issued before a
+ * deploy answer 400 `invalid_cursor` and the client starts again from the
+ * first page. They live 15 minutes anyway.
  */
 function serializeUserListQuery(query: UserListQuery): string {
   return JSON.stringify([
@@ -100,6 +127,9 @@ function serializeUserListQuery(query: UserListQuery): string {
     query.status,
     query.sort,
     query.order,
+    query.searchText,
+    query.createdAfter,
+    query.createdBefore,
   ]);
 }
 

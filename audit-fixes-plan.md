@@ -12,14 +12,14 @@ The work from [`audit-compliance.md`](audit-compliance.md), split into tasks tha
 | 4 | A7 | M | [x] |
 | 5 | A8 | L | [x] |
 | 6 | A9, A10 | M + M | [x] |
-| 7 | A11 | L | [ ] |
+| 7 | A11 | L | [x] |
 | 8 | A12 | M | [ ] |
 
 To start a session, write: **"Do session 1 from `audit-fixes-plan.md`"**. Sessions go in order. Only session 8 needs all the others first.
 
 ## Current state
 
-Sessions 1–6 are done.
+Sessions 1–7 are done.
 
 ## Rules for every session
 
@@ -191,7 +191,7 @@ In zsh, quote globs: `grep -r x src '--include=*.ts'`.
 
 **Check:** a repeat without a key, or with a new one, returns the existing `jobId` and creates no second job.
 
-### [ ] A11. User list filters (L)
+### [x] A11. User list filters (L)
 
 **Audit:** USER-07
 
@@ -245,3 +245,4 @@ Rule: where both documents can be met at once, do that. Where they exclude each 
 - 2026-12-28: session 4 (A7) done: CSV → JSON streams from end to end, and CSV output is written row by row. XML and YAML still need the full tree. Output is byte-for-byte the same. Peak memory for a 10 MiB CSV → JSON: 308 → 130 MB with 8 columns, 705 → 201 MB with 1.3M short rows (own measurement; the file behind the audit's 996 MB is not known).
 - 2026-12-28: session 5 (A8) done: each instance saves only the copies in its own folder, as a stream; an advisory lock stops two processes with one folder from saving a file twice; a lost copy becomes `error` after the maximum age; copies without a row are deleted after 1 hour. S3 uploads send `ContentLength` without the SDK's extra checksum; not tested against a real S3 or MinIO. For A12: Notes 4–5 and tasks 5 and 15 in `docs/plans/` 2.4.
 - 2026-12-28: session 6 (A9, A10) done: register and confirm return the 7-field Safe Profile; the registration link is `attemptId.secret` (links already sent get the usual `400`, they live 10 minutes); the two deletion routes strip unknown fields; `Idempotency-Key` is optional on an admin's `DELETE`. The index on the link's hash is unused now but stays. For A12: `docs/plans/` 1.2 (line 58) and 1.6 (task 11, line 60).
+- 2026-12-28: session 7 (A11) done: `search`, `created_after` (inclusive) and `created_before` (exclusive) on `GET /admin/users`, all part of the cursor's tag. `search` has a `pg_trgm` index: without it a search with no match takes 3–5 s at 1M users, over the 2 s timeout. For A12: `docs/plans/` 1.7 (lines 26–34, 50); the database user must be allowed to create `pg_trgm`.

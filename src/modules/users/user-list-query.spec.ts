@@ -16,7 +16,10 @@ describe('normalizeUserListQuery', () => {
     expect(normalizeUserListQuery({})).toEqual({
       limit: 20,
       search: null,
+      searchText: null,
       status: null,
+      createdAfter: null,
+      createdBefore: null,
       sort: 'createdAt',
       order: 'desc',
     });
@@ -37,6 +40,12 @@ describe('normalizeUserListQuery', () => {
         q: `\u0085 ${decomposed} `,
       }).search,
     ).toEqual({ by: 'displayName', q: 'Renée' });
+  });
+
+  it('trims and applies NFC to a search text, keeping case', () => {
+    expect(
+      normalizeUserListQuery({ searchText: '\u0085 Rene\u0301e ' }).searchText,
+    ).toBe('Ren\u00e9e');
   });
 
   it('keeps an id search as sent', () => {
@@ -96,8 +105,30 @@ describe('userListQueryTag', () => {
   it.each<[string, UserListQueryInput]>([
     ['a search', { searchBy: 'email', q: 'ann' }],
     ['a status filter', { status: UserStatus.ACTIVE }],
+    ['a search text', { searchText: 'ann' }],
+    ['createdAfter', { createdAfter: '2026-01-01T00:00:00.000000Z' }],
+    ['createdBefore', { createdBefore: '2026-01-01T00:00:00.000000Z' }],
   ])('changes when %s is added to an empty query', (_name, change) => {
     expect(tagOf(change)).not.toBe(tagOf({}));
+  });
+
+  it('changes when a date moves from one bound to the other', () => {
+    const date = '2026-01-01T00:00:00.000000Z';
+    expect(tagOf({ createdAfter: date })).not.toBe(
+      tagOf({ createdBefore: date }),
+    );
+  });
+
+  it('changes when a date moves by one microsecond', () => {
+    expect(tagOf({ createdAfter: '2026-01-01T00:00:00.000000Z' })).not.toBe(
+      tagOf({ createdAfter: '2026-01-01T00:00:00.000001Z' }),
+    );
+  });
+
+  it('tells a search text from a searchBy search for the same value', () => {
+    expect(tagOf({ searchText: 'ann' })).not.toBe(
+      tagOf({ searchBy: 'displayName', q: 'ann' }),
+    );
   });
 
   it('changes when only the searchBy field changes for the same q', () => {

@@ -14,6 +14,7 @@ import {
   normalizeUserListQuery,
   UserListQueryInput,
 } from '../src/modules/users/user-list-query';
+import { buildUserListSql } from '../src/modules/users/user-list-sql';
 import { UserListService } from '../src/modules/users/user-list.service';
 import { createTestApp } from './create-test-app';
 import { createTestDatabase, dropTestDatabase } from './test-database';
@@ -403,6 +404,240 @@ describe('Users list (e2e)', () => {
     });
   });
 
+  describe('search over email and displayName', () => {
+    // Its own actor: these requests don't fit into the admin's 60 a minute.
+    let actorId: string;
+    const ids: Record<string, string> = {};
+    const names: Record<string, string | null> = {
+      'sub-alpha.wolf': null,
+      'sub-beta': 'Olga WOLFson',
+      'sub-gamma': 'Мария Волкова',
+      'sub-delta': '100%_real\\name',
+      'sub-epsilon': '100 real name',
+    };
+
+    beforeAll(async () => {
+      actorId = await newLister();
+      for (const [index, [email, name]] of Object.entries(names).entries()) {
+        ids[email] = await insertUser(
+          email,
+          email === 'sub-beta' ? 'blocked' : 'active',
+          `2022-01-0${index + 1}T00:00:00Z`,
+        );
+        await db.query(`UPDATE users SET display_name = $1 WHERE id = $2`, [
+          name,
+          ids[email],
+        ]);
+      }
+    });
+
+    const found = async (query: Query): Promise<string[]> => {
+      const page = await listOk(actorId, { order: 'asc', ...query });
+      return page.items.map(
+        (item) => Object.keys(ids).find((key) => ids[key] === item.id) ?? '?',
+      );
+    };
+
+    it('finds a substring of either field, in any case, name null included', async () => {
+      const both = ['sub-alpha.wolf', 'sub-beta'];
+
+      expect(await found({ search: 'wolf' })).toEqual(both);
+      expect(await found({ search: ' WoLF ' })).toEqual(both);
+    });
+
+    it('ignores the case of non-ASCII letters', async () => {
+      expect(await found({ search: 'ВОЛК' })).toEqual(['sub-gamma']);
+    });
+
+    it.each(['0%_', 'l\\n', '%_r'])('takes %j literally', async (search) => {
+      expect(await found({ search })).toEqual(['sub-delta']);
+    });
+
+    it.each(['1%name', '100_real', '%%%', '___'])(
+      'gives %j no wildcard meaning',
+      async (search) => {
+        expect(await found({ search })).toEqual([]);
+      },
+    );
+
+    it('combines with status and the period (AND)', async () => {
+      expect(await found({ search: 'wolf', status: 'blocked' })).toEqual([
+        'sub-beta',
+      ]);
+      expect(
+        await found({ search: 'wolf', created_before: '2022-01-02T00:00:00Z' }),
+      ).toEqual(['sub-alpha.wolf']);
+      expect(
+        await found({
+          search: 'wolf',
+          status: 'blocked',
+          created_before: '2022-01-02T00:00:00Z',
+        }),
+      ).toEqual([]);
+    });
+
+    it.each([
+      ['createdAt', 'desc'],
+      ['createdAt', 'asc'],
+      ['id', 'desc'],
+      ['id', 'asc'],
+    ])('pages with sort=%s order=%s', async (sort, order) => {
+      const query = {
+        search: 'sub-',
+        created_after: '2022-01-02T00:00:00Z',
+        sort,
+        order,
+      };
+      const { ids: walked, pages } = await walk(actorId, {
+        ...query,
+        limit: 3,
+      });
+      const whole = await listOk(actorId, query);
+
+      expect(walked).toEqual(whole.items.map((item) => item.id));
+      expect([...walked].sort()).toEqual(
+        Object.keys(names)
+          .slice(1)
+          .map((email) => ids[email])
+          .sort(),
+      );
+      expect(pages).toBe(2);
+    });
+
+    it.each<Query>([
+      { searchBy: 'email', q: 'wolf' },
+      { searchBy: 'email' },
+      { q: 'wolf' },
+    ])('answers 400 together with %j', async (other) => {
+      expectError(
+        await list(actorId, { search: 'wolf', ...other }),
+        400,
+        'bad_request',
+      );
+    });
+
+    it('answers 400 for an empty, short or repeated search', async () => {
+      expectError(await list(actorId, { search: '' }), 400, 'bad_request');
+      expectError(await list(actorId, { search: 'ab' }), 400, 'bad_request');
+      const repeated = await app.inject({
+        method: 'GET',
+        url: '/admin/users?search=wolf&search=wolf',
+        headers: { cookie: cookieOf(actorId) },
+        remoteAddress: nextIp(),
+      });
+      expect(repeated.statusCode).toBe(400);
+    });
+
+    it('finds a rare text through the trigram index', async () => {
+      const { sql, params } = buildUserListSql(
+        normalizeUserListQuery({ searchText: 'no-such-user' }),
+        // After every row, as on a real first page.
+        '2100-01-01T00:00:00Z',
+        null,
+      );
+
+      // A handful of users Postgres would simply read all, so the plan is made
+      // with 10 000, which are then rolled back.
+      const runner = db.createQueryRunner();
+      let plan: string;
+      try {
+        await runner.startTransaction();
+        await runner.query(
+          `INSERT INTO users (email, password_hash, display_name)
+           SELECT 'bulk-' || i || '@${DOMAIN}', 'x', 'Bulk ' || md5(i::text)
+           FROM generate_series(1, 10000) i`,
+        );
+        // New rows wait in the index's pending list, normally until a vacuum.
+        await runner.query(
+          `SELECT gin_clean_pending_list('users_list_search_trgm_idx')`,
+        );
+        await runner.query(`ANALYZE users`);
+        const rows = (await runner.query(`EXPLAIN ${sql}`, params)) as {
+          'QUERY PLAN': string;
+        }[];
+        plan = rows.map((row) => row['QUERY PLAN']).join('\n');
+      } finally {
+        await runner.rollbackTransaction();
+        await runner.release();
+      }
+
+      // Once for each side of the OR.
+      expect(plan.match(/on users_list_search_trgm_idx/g)).toHaveLength(2);
+    });
+  });
+
+  describe('created_after and created_before', () => {
+    // One microsecond apart: a JS `Date` would see one moment.
+    const times = [
+      '2019-06-01T00:00:00.000000Z',
+      '2019-06-01T00:00:00.000001Z',
+      '2019-06-01T00:00:00.000002Z',
+      '2019-07-01T00:00:00.000000Z',
+    ];
+    let actorId: string;
+    const ids: string[] = [];
+
+    beforeAll(async () => {
+      actorId = await newLister();
+      for (const [i, time] of times.entries()) {
+        ids.push(await insertUser(`period-${i}`, 'active', time));
+      }
+    });
+
+    it('includes the first bound and excludes the second', async () => {
+      const page = await listOk(actorId, {
+        created_after: times[1],
+        created_before: times[2],
+      });
+
+      expect(page.items.map((item) => item.id)).toEqual([ids[1]]);
+    });
+
+    it('splits neighbouring periods with no gap and no overlap', async () => {
+      const june = await walk(actorId, {
+        created_after: '2019-06-01T00:00:00Z',
+        created_before: '2019-07-01T00:00:00Z',
+        order: 'asc',
+        limit: 1,
+      });
+      const july = await walk(actorId, {
+        created_after: '2019-07-01T00:00:00Z',
+        created_before: '2019-08-01T00:00:00Z',
+      });
+
+      expect(june.ids).toEqual(ids.slice(0, 3));
+      expect(july.ids).toEqual([ids[3]]);
+    });
+
+    it('works with only one bound and with searchBy + q', async () => {
+      const before = await listOk(actorId, { created_before: times[1] });
+      const after = await listOk(actorId, {
+        created_after: times[2],
+        searchBy: 'email',
+        q: 'period-',
+      });
+
+      expect(before.items.map((item) => item.id)).toEqual([ids[0]]);
+      expect(after.items.map((item) => item.id)).toEqual([ids[3], ids[2]]);
+    });
+
+    it.each([
+      ['an impossible date', { created_after: '2019-02-30T00:00:00Z' }],
+      ['an offset', { created_before: '2019-06-01T00:00:00+03:00' }],
+      ['an empty value', { created_after: '' }],
+      [
+        'an inverted period',
+        { created_after: times[3], created_before: times[0] },
+      ],
+      [
+        'an empty period',
+        { created_after: times[0], created_before: times[0] },
+      ],
+    ])('answers 400 for %s', async (_name, query) => {
+      expectError(await list(actorId, query), 400, 'bad_request');
+    });
+  });
+
   describe('statuses', () => {
     const ids: Record<string, string> = {};
 
@@ -547,6 +782,45 @@ describe('Users list (e2e)', () => {
         400,
         'invalid_cursor',
       );
+    });
+
+    describe('with the search text and the period', () => {
+      const filters = {
+        search: 'tie-',
+        created_after: '2019-01-01T00:00:00Z',
+        created_before: '2021-01-01T00:00:00Z',
+        limit: 2,
+      };
+      let actorId: string;
+      let filtered: string;
+
+      beforeAll(async () => {
+        actorId = await newLister();
+        const page = await listOk(actorId, filters);
+        filtered = page.nextCursor as string;
+      });
+
+      it('accepts the same filters, also written another way', async () => {
+        await listOk(actorId, {
+          ...filters,
+          search: ' tie- ',
+          created_after: '2019-01-01T00:00:00.000Z',
+          cursor: filtered,
+        });
+      });
+
+      it.each([
+        ['search', 'tie-l'],
+        ['created_after', '2019-01-01T00:00:00.000001Z'],
+        ['created_before', '2021-01-01T00:00:00.000001Z'],
+      ])('rejects another %s, and none', async (name, value) => {
+        const without: Query = { ...filters, cursor: filtered };
+        delete without[name];
+
+        for (const query of [{ ...without, [name]: value }, without]) {
+          expectError(await list(actorId, query), 400, 'invalid_cursor');
+        }
+      });
     });
 
     describe('signed by the app with a chosen issue time', () => {

@@ -102,6 +102,19 @@ describe('Admin users OpenAPI document', () => {
     });
   });
 
+  it('documents search and the period with its edges', () => {
+    expect(parameter('search').schema).toMatchObject({ minLength: 3 });
+    expect(parameter('search').description).toContain('`searchBy`');
+    for (const name of ['created_after', 'created_before']) {
+      expect(parameter(name).schema).toEqual({
+        type: 'string',
+        format: 'date-time',
+      });
+    }
+    expect(parameter('created_after').description).toContain('Inclusive');
+    expect(parameter('created_before').description).toContain('Exclusive');
+  });
+
   it('describes the 200 page as { items, nextCursor } without totalCount', () => {
     const schema = response('200').content?.['application/json']?.schema;
     expect(schema).toEqual({

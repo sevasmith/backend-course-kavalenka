@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
 
+import { parseUtcDateTime } from '@/core/time/utc-date-time';
 import {
   TransformationStatus,
   TransformationType,
@@ -11,7 +12,6 @@ import {
 import {
   HISTORY_MAX_LIMIT,
   normalizeTransformationHistoryQuery,
-  parseUtcDateTime,
   TransformationHistoryQuery,
   TransformationHistoryQueryInput,
 } from './transformation-history-query';

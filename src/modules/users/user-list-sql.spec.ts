@@ -1,5 +1,5 @@
 import { normalizeUserListQuery, UserListQueryInput } from './user-list-query';
-import { buildUserListSql, likePrefix } from './user-list-sql';
+import { buildUserListSql, likePrefix, likeSubstring } from './user-list-sql';
 import { UserStatus } from './user.types';
 
 const SNAPSHOT = '2026-12-08T10:00:00.123456Z';
@@ -18,6 +18,12 @@ describe('likePrefix', () => {
 
   it('adds a trailing % to a plain value', () => {
     expect(likePrefix('ann')).toBe('ann%');
+  });
+});
+
+describe('likeSubstring', () => {
+  it('escapes the wildcards and adds % on both sides', () => {
+    expect(likeSubstring('a%b_c\\d')).toBe('%a\\%b\\_c\\\\d%');
   });
 });
 
@@ -174,6 +180,31 @@ describe('buildUserListSql', () => {
     expect(sql.toLowerCase()).not.toContain('drop');
   });
 
+  it('searches a literal substring of email or displayName', () => {
+    const { sql, params } = build({ searchText: ' Zo%ë ' });
+
+    expect(sql).toContain(
+      `(u.email LIKE lower($2) ESCAPE '\\' OR lower(normalize(u.display_name, NFC)) LIKE lower($2) ESCAPE '\\')`,
+    );
+    expect(params).toEqual([SNAPSHOT, '%Zo\\%ë%', 21]);
+  });
+
+  it('filters by a half-open period, down to the microsecond', () => {
+    const { sql, params } = build({
+      createdAfter: '2026-01-01T00:00:00.000001Z',
+      createdBefore: '2026-02-01T00:00:00.000002Z',
+    });
+
+    expect(sql).toContain('u.created_at >= $2::timestamptz');
+    expect(sql).toContain('u.created_at < $3::timestamptz');
+    expect(params).toEqual([
+      SNAPSHOT,
+      '2026-01-01T00:00:00.000001Z',
+      '2026-02-01T00:00:00.000002Z',
+      21,
+    ]);
+  });
+
   it('never puts input into the SQL text', () => {
     const { sql } = build(
       {
@@ -188,6 +219,34 @@ describe('buildUserListSql', () => {
     expect(sql).not.toContain("'; --");
     expect(sql).not.toContain(ID);
     expect(sql).not.toContain(SNAPSHOT);
+  });
+
+  it('never puts a search text into the SQL text', () => {
+    const { sql } = build({ searchText: "x'); DROP TABLE users; --" });
+
+    expect(sql.toLowerCase()).not.toContain('drop');
+  });
+
+  it('joins the search text and the period to the other conditions with AND', () => {
+    const { sql, params } = build(
+      {
+        status: UserStatus.ACTIVE,
+        searchText: 'ann',
+        createdAfter: '2026-01-01T00:00:00.000000Z',
+        createdBefore: '2026-02-01T00:00:00.000000Z',
+      },
+      { lastSortValue: CREATED, lastTieBreaker: ID },
+    );
+
+    expect(sql.slice(sql.indexOf('WHERE'), sql.indexOf('ORDER BY')))
+      .toBe(`WHERE u.created_at < $1::timestamptz
+  AND (u.created_at, u.id) < ($2::timestamptz, $3::uuid)
+  AND u.status = $4
+  AND (u.email LIKE lower($5) ESCAPE '\\' OR lower(normalize(u.display_name, NFC)) LIKE lower($5) ESCAPE '\\')
+  AND u.created_at >= $6::timestamptz
+  AND u.created_at < $7::timestamptz
+`);
+    expect(params).toHaveLength(8);
   });
 
   it('combines every condition with numbered parameters', () => {

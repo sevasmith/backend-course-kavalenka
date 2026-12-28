@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
 
+import { parseUtcDateTime } from '@/core/time/utc-date-time';
 import {
   EMAIL_MAX_LENGTH,
   normalizeDisplayName,
@@ -18,15 +19,20 @@ import {
 import { UserStatus } from './user.types';
 
 /**
- * The only query parameters `GET /admin/users` accepts (theory 1.7), in
- * their canonical order (the audit log lists the names used in this order).
+ * The only query parameters `GET /admin/users` accepts: those of theory 1.7,
+ * plus `search`, `created_after` and `created_before` of `task.md` §4 (spelled
+ * as there). In their canonical order (the audit log lists the names used in
+ * this order).
  */
 export const USER_LIST_PARAM_NAMES = [
   'cursor',
   'limit',
   'searchBy',
   'q',
+  'search',
   'status',
+  'created_after',
+  'created_before',
   'sort',
   'order',
 ] as const;
@@ -52,7 +58,10 @@ const STATUS_VALUES: readonly UserStatus[] = Object.values(UserStatus);
  */
 const LIMIT_PATTERN = /^[1-9]\d{0,2}$/;
 
-/** The shortest email and name prefix: shorter is too broad to search. */
+/**
+ * The shortest email prefix, name prefix and `search`: shorter is too broad
+ * to search, and a `search` under 3 characters can't use the trigram index.
+ */
 export const USER_LIST_SEARCH_MIN_LENGTH = 3;
 
 /** The longest name prefix: the `display_name` column limit. */
@@ -101,6 +110,21 @@ function isValidSearchValue(by: UserListSearchBy, q: string): boolean {
   }
 }
 
+/**
+ * Whether `search` can match something: long enough, and no longer than the
+ * longest field it searches (an email). Not only ASCII, since it may be a
+ * name. Measured in code points after normalization, like a name in `q`.
+ */
+function isValidSearchText(value: string): boolean {
+  const text = normalizeDisplayName(value) as string;
+  const length = [...text].length;
+  return (
+    length >= USER_LIST_SEARCH_MIN_LENGTH &&
+    length <= EMAIL_MAX_LENGTH &&
+    !CONTROL_CHARACTER.test(text)
+  );
+}
+
 function isOneOf<T extends string>(
   values: readonly T[],
   value: string,
@@ -113,14 +137,18 @@ function isOneOf<T extends string>(
  * (theory 1.7 §1.3.1, "Query parameters"). Every problem is collected, so
  * the client sees all of them in one 400.
  *
- * - only the 7 documented names; an unknown one is a 400;
+ * - only the documented names; an unknown one is a 400;
  * - each at most once: Fastify turns `?a=1&a=2` into an array, so an array
  *   is a repeat and a 400 (otherwise which value wins is a guess);
  * - `limit` 1–100, `searchBy` + `q` together, `q` by its field's rule,
- *   `status` / `sort` / `order` from their enums.
+ *   `status` / `sort` / `order` from their enums;
+ * - `search` alone, without `searchBy` or `q`: two searches in one request
+ *   would leave the client guessing how they combine;
+ * - `created_after` / `created_before`: UTC date-times, the first earlier
+ *   than the second (an empty period is a mistake, not an empty page).
  *
- * Messages name the parameter but never echo its value: `q` may be an email
- * or a name, and error bodies end up in logs.
+ * Messages name the parameter but never echo its value: a search may be an
+ * email or a name, and error bodies end up in logs.
  */
 export function parseUserListParams(raw: unknown): UserListParams {
   const params: Record<string, unknown> =
@@ -177,6 +205,21 @@ export function parseUserListParams(raw: unknown): UserListParams {
     }
   }
 
+  const search = values.get('search');
+  if (search !== undefined) {
+    // `in params`, not `values`: a repeated `q` is still a second search.
+    if ('searchBy' in params || 'q' in params) {
+      errors.push('search must not be combined with searchBy or q');
+    }
+    if (isValidSearchText(search)) {
+      input.searchText = search;
+    } else {
+      errors.push(
+        `search must be ${USER_LIST_SEARCH_MIN_LENGTH}-${EMAIL_MAX_LENGTH} characters after trimming, without control characters`,
+      );
+    }
+  }
+
   const status = values.get('status');
   if (status !== undefined) {
     if (isOneOf(STATUS_VALUES, status)) {
@@ -184,6 +227,32 @@ export function parseUserListParams(raw: unknown): UserListParams {
     } else {
       errors.push(`status must be one of: ${STATUS_VALUES.join(', ')}`);
     }
+  }
+
+  for (const [name, field] of [
+    ['created_after', 'createdAfter'],
+    ['created_before', 'createdBefore'],
+  ] as const) {
+    const value = values.get(name);
+    if (value === undefined) {
+      continue;
+    }
+    const parsed = parseUtcDateTime(value);
+    if (parsed === null) {
+      errors.push(`${name} must be a UTC date-time, e.g. 2026-01-31T00:00:00Z`);
+    } else {
+      input[field] = parsed;
+    }
+  }
+
+  // Both are in the same fixed-width form, so comparing the strings
+  // compares the moments, down to the microsecond.
+  if (
+    input.createdAfter !== undefined &&
+    input.createdBefore !== undefined &&
+    input.createdAfter >= input.createdBefore
+  ) {
+    errors.push('created_after must be earlier than created_before');
   }
 
   const sort = values.get('sort');

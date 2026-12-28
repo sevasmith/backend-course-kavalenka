@@ -29,6 +29,16 @@ describe('usedParamNames', () => {
     ).toBe('cursor,searchBy,q,order');
   });
 
+  it('lists search and the dates by name only', () => {
+    expect(
+      usedParamNames({
+        created_before: '2026-02-01T00:00:00Z',
+        created_after: '2026-01-01T00:00:00Z',
+        search: Q,
+      }),
+    ).toBe('search,created_after,created_before');
+  });
+
   it('never writes a name outside the allowlist', () => {
     expect(usedParamNames({ 'evil\nname': '1', limit: '5' })).toBe('limit');
   });
@@ -242,6 +252,11 @@ describe('UsersListAuditInterceptor', () => {
     }
     interceptor = new UsersListAuditInterceptor(logger);
     const query = { cursor: CURSOR, searchBy: 'displayName', q: 'Ann Lee' };
+    const filters = {
+      search: 'Ann Lee',
+      created_after: '2026-01-01T00:00:00Z',
+      created_before: '2026-02-01T00:00:00Z',
+    };
     const page = {
       items: [{ email: 'ann@secret.test', displayName: 'Ann Lee' }],
       nextCursor: 'next.cursor',
@@ -255,9 +270,13 @@ describe('UsersListAuditInterceptor', () => {
       ),
     );
 
-    expect(lines).toHaveLength(2);
+    await runWith(filters, handlerReturning(page));
+
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toContain('params=search,created_after,created_before ');
     for (const line of lines) {
       expect(line).not.toContain('Ann');
+      expect(line).not.toMatch(/2026-0[12]/);
       expect(line).not.toContain(CURSOR);
       expect(line).not.toContain('next.cursor');
       expect(line).not.toContain('secret');

@@ -788,11 +788,15 @@ const LIST_PERMISSION_DENIED_DESCRIPTION =
   '`permission_denied`: the user lacks `users@list`. Returned before the ' +
   'query is validated and before any user is read.';
 
+const LIST_DATE_TIME_RULE =
+  'UTC only (`Z`, no offset), at most 6 fraction digits, e.g. ' +
+  '`2026-01-31T00:00:00Z`.';
+
 const backticked = (values: readonly string[]) =>
   values.map((value) => `\`${value}\``).join(', ');
 
 /**
- * `GET /admin/users`: the cookie, the 7 query parameters (the only ones
+ * `GET /admin/users`: the cookie, the query parameters (the only ones
  * accepted), the page and every answer. The 400 comes after 401, 403 and
  * 429: the query pipe runs after every guard.
  */
@@ -824,7 +828,8 @@ export const ApiUsersListDocs = () =>
       name: 'searchBy',
       required: false,
       description:
-        'The one field to search; requires `q`. `id` is an exact match, ' +
+        'The one field to search; requires `q`, not allowed with `search`. ' +
+        '`id` is an exact match, ' +
         '`email` and `displayName` a case-insensitive prefix match.',
       schema: { type: 'string', enum: [...USER_LIST_SEARCH_BY_VALUES] },
     }),
@@ -842,10 +847,35 @@ export const ApiUsersListDocs = () =>
       schema: { type: 'string', minLength: 1 },
     }),
     ApiQuery({
+      name: 'search',
+      required: false,
+      description:
+        'Users whose `email` or `displayName` contains this text, ' +
+        'case-insensitive. Not allowed with `searchBy` or `q`. ' +
+        `${USER_LIST_SEARCH_MIN_LENGTH}–${EMAIL_MAX_LENGTH} characters after ` +
+        'trimming, no control characters. `%` and `_` are literal, not ' +
+        'wildcards.',
+      schema: { type: 'string', minLength: USER_LIST_SEARCH_MIN_LENGTH },
+    }),
+    ApiQuery({
       name: 'status',
       required: false,
       description: 'Only users with this status. All statuses when omitted.',
       schema: { type: 'string', enum: Object.values(UserStatus) },
+    }),
+    ApiQuery({
+      name: 'created_after',
+      required: false,
+      description: `Inclusive lower bound of \`createdAt\`. ${LIST_DATE_TIME_RULE}`,
+      schema: { type: 'string', format: 'date-time' },
+    }),
+    ApiQuery({
+      name: 'created_before',
+      required: false,
+      description:
+        'Exclusive upper bound of `createdAt`; must be after ' +
+        `\`created_after\`. ${LIST_DATE_TIME_RULE}`,
+      schema: { type: 'string', format: 'date-time' },
     }),
     ApiQuery({
       name: 'sort',
@@ -878,7 +908,9 @@ export const ApiUsersListDocs = () =>
       400,
       '`bad_request`: an unknown or repeated parameter, an empty `cursor`, ' +
         `\`limit\` outside 1–${USER_LIST_MAX_LIMIT}, \`searchBy\` without ` +
-        '`q` (or the reverse), `q` breaking its field rule, or a value ' +
+        '`q` (or the reverse), `q` or `search` breaking its rule, `search` ' +
+        'together with `searchBy` or `q`, a date that is not UTC, ' +
+        '`created_after` not before `created_before`, or a value ' +
         `outside the enums (${backticked(USER_LIST_SEARCH_BY_VALUES)}; ` +
         `${backticked(Object.values(UserStatus))}; ` +
         `${backticked(USER_LIST_SORT_VALUES)}; ` +
