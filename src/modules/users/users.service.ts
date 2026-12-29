@@ -19,6 +19,8 @@ import { RbacPolicyChangeService } from '@/modules/rbac/rbac-policy-change.servi
 import { UserStatus } from './user.types';
 import type { CreateUserData, UserProfileChanges } from './user.types';
 import { UserProfileSource } from './dto/user-profile.dto';
+import { DeletionChallengeService } from './deletion-challenge.service';
+import { DeletionChallengeConsumedReason } from './deletion-challenge.types';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { EmailChangeChallengeConsumedReason } from './email-change-challenge.types';
 import { UsersReadUnavailableError } from './users-read-audit';
@@ -93,6 +95,7 @@ export class UsersService {
     private readonly loginChallengesRepository: Repository<LoginChallenge>,
     @InjectRepository(EmailChangeChallenge)
     private readonly emailChallengesRepository: Repository<EmailChangeChallenge>,
+    private readonly deletionChallenges: DeletionChallengeService,
     // A replaced photo's object is deleted later by the cleanup worker.
     @InjectRepository(StorageCleanupJob)
     private readonly cleanupJobsRepository: Repository<StorageCleanupJob>,
@@ -122,10 +125,14 @@ export class UsersService {
    *
    * `FOR NO KEY UPDATE`, not `FOR UPDATE`: it still blocks other writers of
    * this row, but not the foreign key checks of inserts that reference it
-   * (e.g. `user_roles`). With `FOR UPDATE`, a confirmation (user row, then
-   * the RBAC state row) and an admin role change for the same user (state
-   * row, then the user's FK check) could deadlock. Enough here, because the
-   * id is never changed.
+   * (e.g. `user_roles`), so those don't wait for nothing. Enough here, because
+   * the id is never changed.
+   *
+   * The lock mode does not prevent deadlocks: an admin role change also locks
+   * this row (`FOR SHARE`), and that one does conflict. The lock order does:
+   * RBAC policy state (`RbacPolicyChangeService.lockPolicy()`), then the user,
+   * then the user's challenges. A transaction that needs the policy lock must
+   * take it before calling this.
    */
   findByIdForUpdate(id: string): Promise<User | null> {
     return this.usersRepository.findOne({
@@ -248,6 +255,12 @@ export class UsersService {
       // A blocked user can't finish a login or an email change. Access and
       // refresh already stop working through the status check.
       await this.consumeChallengesOfInactiveUser(user.id);
+      // Nor a deletion: without this, a code emailed before the block would
+      // work again after an unblock.
+      await this.deletionChallenges.consumeAllForUser(
+        user.id,
+        DeletionChallengeConsumedReason.USER_INACTIVE,
+      );
     }
 
     // `active` <-> `blocked` (theory 1.5 §1.5): the only status change a
@@ -491,6 +504,9 @@ export class UsersService {
    * consume their open login and email-change challenges as `user_inactive`,
    * so neither can be finished. Must run in the transaction that changes
    * the status, with the user row locked.
+   *
+   * The deletion challenge is left to the caller, because the reason differs:
+   * `user_inactive` for a block, `job_exists` for an accepted deletion.
    */
   async consumeChallengesOfInactiveUser(userId: string): Promise<void> {
     await this.consumeLoginChallenges(userId);

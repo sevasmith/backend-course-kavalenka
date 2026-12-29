@@ -22,7 +22,10 @@ import {
   usedFilterNames,
 } from './transformation-history-audit';
 import { TransformationHistoryAuditInterceptor } from './transformation-history-audit.interceptor';
-import { TransformationHistoryCursorUnavailableError } from './transformation-history-cursor';
+import {
+  TransformationHistoryCursorInvalidError,
+  TransformationHistoryCursorUnavailableError,
+} from './transformation-history-cursor';
 import { TransformationHistoryController } from './transformation-history.controller';
 import { TransformationHistoryUnavailableError } from './transformation-history.service';
 
@@ -218,7 +221,7 @@ describe('TransformationHistoryAuditInterceptor', () => {
   it.each([
     [
       'a bad cursor',
-      new BadRequestException(apiError(ErrorCode.INVALID_CURSOR, 'x')),
+      new TransformationHistoryCursorInvalidError(),
       { result: 400, reason: 'invalid_cursor' },
     ],
     [
@@ -334,9 +337,7 @@ describe('TransformationHistoryAuditInterceptor', () => {
     await runWith(query, handlerReturning(page), 'admin');
     await runWith(
       query,
-      handlerThrowing(
-        new BadRequestException(apiError(ErrorCode.INVALID_CURSOR, 'x')),
-      ),
+      handlerThrowing(new TransformationHistoryCursorInvalidError()),
     );
 
     expect(lines).toHaveLength(2);

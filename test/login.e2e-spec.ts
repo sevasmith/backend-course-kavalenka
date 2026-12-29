@@ -4,6 +4,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
+import { PasswordService } from '../src/modules/auth/password.service';
 import { createTestApp } from './create-test-app';
 
 /**
@@ -138,6 +139,25 @@ describe('Direct login (e2e)', () => {
         retryAfterSeconds: expect.any(Number) as number,
       });
       expect(setCookies(res)).toHaveLength(0);
+    });
+
+    it('checks at most 5 passwords for 6 parallel wrong logins', async () => {
+      const email = await createUser();
+      const verify = jest.spyOn(app.get(PasswordService), 'verify');
+      try {
+        const results = await Promise.all(
+          Array.from({ length: 6 }, () =>
+            login({ email, password: 'wrong123' }),
+          ),
+        );
+
+        expect(results.map(({ status }) => status).sort()).toEqual([
+          401, 401, 401, 401, 401, 429,
+        ]);
+        expect(verify).toHaveBeenCalledTimes(5);
+      } finally {
+        verify.mockRestore();
+      }
     });
 
     it('treats an unknown email the same way', async () => {

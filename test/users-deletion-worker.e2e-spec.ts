@@ -415,7 +415,7 @@ describe('Users deletion worker (e2e)', () => {
     it('a transformation still running when its user is deleted: 401, no row, no copy', async () => {
       const userId = nextTarget();
       const area = app.get(TransformationPendingArea);
-      const put = area.put.bind(area) as TransformationPendingArea['put'];
+      const put = area.put.bind(area);
       // The whole deletion happens between the guard and the history write.
       jest.spyOn(area, 'put').mockImplementationOnce(async (key, source) => {
         await adminDelete(userId, newKey()).expect(202);
@@ -425,7 +425,7 @@ describe('Users deletion worker (e2e)', () => {
       const copiesBefore = readdirSync(join(pendingDir, 'transformations'));
 
       const res = await http()
-        .post('/convert')
+        .post('/api/convert')
         .set('Cookie', cookieOf(userId))
         .field('targetFormat', 'json')
         .field('save', 'true')

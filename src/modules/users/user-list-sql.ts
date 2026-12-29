@@ -69,13 +69,22 @@ const ORDER_BY: Record<UserListSort, Record<UserListOrder, string>> = {
 /** `desc` continues with smaller tuples, `asc` with larger ones. */
 const AFTER: Record<UserListOrder, '<' | '>'> = { asc: '>', desc: '<' };
 
+/** Escapes `\`, `%` and `_`, so in a `LIKE` they match only themselves. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 /**
- * Makes `q` a literal `LIKE` prefix: `\`, `%` and `_` are escaped, so they
- * match only themselves, then `%` is added at the end. Without this,
- * `q=a%` would match every email starting with `a`.
+ * Makes `q` a literal `LIKE` prefix. Without the escaping, `q=a%` would match
+ * every email starting with `a`.
  */
 export function likePrefix(q: string): string {
-  return `${q.replace(/[\\%_]/g, '\\$&')}%`;
+  return `${escapeLike(q)}%`;
+}
+
+/** Makes `search` a literal `LIKE` substring. */
+export function likeSubstring(text: string): string {
+  return `%${escapeLike(text)}%`;
 }
 
 export interface UserListSql {
@@ -88,8 +97,8 @@ export interface UserListSql {
  *
  * Every fragment is a fixed string chosen by `query.sort` / `query.order` /
  * `query.search.by`; every value (`snapshotAt`, the position, `q`,
- * `status`, the limit) is a `$n` parameter. So no input can change the
- * SQL itself.
+ * `search`, `status`, the dates, the limit) is a `$n` parameter. So no input
+ * can change the SQL itself.
  *
  * - `created_at < snapshotAt` on every page: users created after the first
  *   page never show up mid-traversal;
@@ -145,6 +154,23 @@ export function buildUserListSql(
         );
         break;
     }
+  }
+
+  if (query.searchText !== null) {
+    // Both columns are in `users_list_search_trgm_idx`. The name expression
+    // must stay the same as there. A user without a name can still match by
+    // email: `true OR NULL` is true. Emails are stored in lower case.
+    const pattern = `lower(${param(likeSubstring(query.searchText))})`;
+    where.push(
+      `(u.email LIKE ${pattern} ESCAPE '\\' OR lower(normalize(u.display_name, NFC)) LIKE ${pattern} ESCAPE '\\')`,
+    );
+  }
+
+  if (query.createdAfter !== null) {
+    where.push(`u.created_at >= ${param(query.createdAfter, 'timestamptz')}`);
+  }
+  if (query.createdBefore !== null) {
+    where.push(`u.created_at < ${param(query.createdBefore, 'timestamptz')}`);
   }
 
   const sql = `SELECT ${SELECT_COLUMNS}

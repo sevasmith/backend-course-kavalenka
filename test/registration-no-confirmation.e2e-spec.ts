@@ -4,6 +4,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
+import { TokenService } from '../src/modules/auth/token.service';
 import { createTestApp, FakeMailService } from './create-test-app';
 
 /**
@@ -47,8 +48,19 @@ describe('Registration without confirmation (e2e)', () => {
     expect(res.body).toEqual({
       id: expect.any(String) as string,
       email,
+      displayName: null,
+      photoUrl: null,
       status: 'active',
+      createdAt: expect.stringMatching(/Z$/) as string,
+      updatedAt: expect.stringMatching(/Z$/) as string,
     });
+    // The same profile as the user reads later.
+    const { id } = res.body as { id: string };
+    const profile = await http()
+      .get(`/users/${id}`)
+      .set('Cookie', `access_token=${app.get(TokenService).signAccess(id)}`)
+      .expect(200);
+    expect(res.body).toEqual(profile.body);
     const rows: { status: string }[] = await db.query(
       `SELECT status FROM users WHERE email = $1`,
       [email],

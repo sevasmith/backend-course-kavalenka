@@ -1,13 +1,7 @@
-import { UserStatus } from '@/modules/users/user.types';
+import type { UserProfileSource } from '@/modules/users/dto/user-profile.dto';
 import { RegistrationChallengeMethod } from './registration-challenge.types';
 import { LoginChallengeMethod } from './login-challenge.types';
 import type { LoginChallenge } from './login-challenge.entity';
-
-export interface RegisterResult {
-  id: string;
-  email: string;
-  status: UserStatus;
-}
 
 export interface RegisterPendingResult {
   confirmationRequired: true;
@@ -16,11 +10,6 @@ export interface RegisterPendingResult {
   expiresInSeconds: number;
   resendAfterSeconds: number;
 }
-
-/**
- * 200 body of a successful confirmation: the same safe profile as the 201.
- */
-export type ConfirmRegistrationResult = RegisterResult;
 
 /**
  * Why a confirmation failed. Only for the log: the client gets the shared 400
@@ -39,7 +28,7 @@ export type ConfirmationFailureReason =
  * a throw inside the transaction would roll back the wrong-code counter.
  */
 export type ConfirmationOutcome =
-  | { confirmed: true; attemptId: string; user: ConfirmRegistrationResult }
+  | { confirmed: true; attemptId: string; user: UserProfileSource }
   | {
       confirmed: false;
       reason: ConfirmationFailureReason;

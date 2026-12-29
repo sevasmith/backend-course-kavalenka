@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 
 import {
+  BadRequestException,
   CallHandler,
   ConflictException,
   ExecutionContext,
@@ -154,6 +155,7 @@ describe('TransformationDownloadAuditInterceptor', () => {
   });
 
   it.each([
+    [new BadRequestException(), 'refused', 'invalid_params'],
     [new NotFoundException(), 'refused', 'not_found'],
     [new ConflictException(), 'refused', 'file_not_ready'],
     [

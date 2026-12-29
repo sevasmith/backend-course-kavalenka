@@ -10,13 +10,17 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
+import { sizeCheckedStream } from './size-checked-stream';
 import type {
+  SizedStream,
   StorageAdapter,
   StorageDeleteResult,
   StorageListResult,
   StorageObjectInfo,
   StorageReadResult,
+  StorageWriteData,
   StorageWriteResult,
 } from './storage.types';
 
@@ -77,9 +81,31 @@ export class LocalStorageAdapter implements StorageAdapter {
    * Writes to a temporary file next to the target, then renames it. A rename
    * in one folder is atomic, so a parallel `read()` sees either no file or
    * the whole file, and a crash mid-write leaves only a `.tmp` file, never
-   * a broken object under the real key.
+   * a broken object under the real key. A stream is renamed only if it had
+   * exactly its `size`.
    */
-  async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+  async write(
+    key: string,
+    data: StorageWriteData,
+  ): Promise<StorageWriteResult> {
+    if (!Buffer.isBuffer(data)) {
+      // The stream may fail before `writeStream` listens to it, and an error
+      // nobody listens to would crash the process. It is seen there anyway.
+      data.stream.on('error', () => undefined);
+    }
+    try {
+      return await this.writeAtomically(key, data);
+    } finally {
+      if (!Buffer.isBuffer(data)) {
+        data.stream.destroy();
+      }
+    }
+  }
+
+  private async writeAtomically(
+    key: string,
+    data: StorageWriteData,
+  ): Promise<StorageWriteResult> {
     const filePath = this.resolveKey(key);
     // A key outside the root can't be stored. Our keys are generated, so
     // this is a bug; the caller treats it like any other failed write.
@@ -98,7 +124,11 @@ export class LocalStorageAdapter implements StorageAdapter {
       // Keys may have a folder prefix, e.g. `avatars/<id>.webp`.
       await mkdir(path.dirname(filePath), { recursive: true });
       // `wx`: fail instead of overwriting, in case the name is ever reused.
-      await writeFile(tmpPath, data, { flag: 'wx' });
+      if (Buffer.isBuffer(data)) {
+        await writeFile(tmpPath, data, { flag: 'wx' });
+      } else {
+        await this.writeStream(tmpPath, data);
+      }
       await rename(tmpPath, filePath);
       return { status: 'written' };
     } catch {
@@ -106,6 +136,20 @@ export class LocalStorageAdapter implements StorageAdapter {
       await unlink(tmpPath).catch(() => undefined);
       return { status: 'unavailable' };
     }
+  }
+
+  /**
+   * Fails unless exactly `data.size` bytes were written. The file is opened
+   * first: a stream that fails at once can't leave a file created after the
+   * caller's cleanup.
+   */
+  private async writeStream(
+    filePath: string,
+    data: SizedStream,
+  ): Promise<void> {
+    const handle = await open(filePath, 'wx');
+    // The write stream closes the handle when it ends, fails or is destroyed.
+    await pipeline(sizeCheckedStream(data), handle.createWriteStream());
   }
 
   async delete(key: string): Promise<StorageDeleteResult> {

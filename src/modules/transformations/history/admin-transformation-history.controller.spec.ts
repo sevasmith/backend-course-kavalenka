@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common/constants';
 
 import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
+import { ParamFormatPipe } from '@/core/http/param-format.pipe';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import type { UsersService } from '@/modules/users/users.service';
@@ -45,13 +46,10 @@ describe('AdminTransformationHistoryController', () => {
     );
   });
 
-  it('checks the userId format before authentication (ParamFormatGuard)', () => {
-    expect(
-      Reflect.getMetadata(
-        PARAM_FORMAT_KEY,
-        AdminTransformationHistoryController,
-      ),
-    ).toEqual({ userId: USER_ID_PATTERN });
+  it('has no format check before authentication', () => {
+    for (const target of [AdminTransformationHistoryController, handler]) {
+      expect(Reflect.getMetadata(PARAM_FORMAT_KEY, target)).toBeUndefined();
+    }
   });
 
   it('needs transformations@history_any (the global RbacGuard reads it)', () => {
@@ -61,14 +59,18 @@ describe('AdminTransformationHistoryController', () => {
     });
   });
 
-  it('validates the query with the Self pipe, so after every guard', () => {
+  it('validates the userId and the query in pipes, so after every guard', () => {
     const args = Reflect.getMetadata(
       ROUTE_ARGS_METADATA,
       AdminTransformationHistoryController,
       'userHistory',
-    ) as Record<string, { pipes?: unknown[] }>;
-    const pipes = Object.values(args).flatMap((arg) => arg.pipes ?? []);
-    expect(pipes).toEqual([TransformationHistoryParamsPipe]);
+    ) as Record<string, { data?: string; pipes?: unknown[] }>;
+    const pipesOf = (name?: string) =>
+      Object.values(args).find((arg) => arg.data === name)?.pipes;
+
+    expect(pipesOf('userId')).toEqual([new ParamFormatPipe(USER_ID_PATTERN)]);
+    // The whole query, checked by the same pipe as Self.
+    expect(pipesOf(undefined)).toEqual([TransformationHistoryParamsPipe]);
   });
 
   it('reads the page of the target user once it exists', async () => {

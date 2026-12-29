@@ -107,6 +107,38 @@ describe('S3StorageAdapter', () => {
       });
     });
 
+    // What goes over the network is tested in `storage.module.spec.ts`.
+    it('sends a stream with its size as ContentLength', async () => {
+      const received: Buffer[] = [];
+      s3.on(PutObjectCommand).callsFake(async (input: { Body: Readable }) => {
+        received.push(await readAll(input.Body));
+        return {};
+      });
+
+      expect(
+        await adapter.write('a', {
+          stream: Readable.from([bytes]),
+          size: bytes.length,
+        }),
+      ).toEqual({ status: 'written' });
+      expect(received).toEqual([bytes]);
+      expect(s3.commandCalls(PutObjectCommand)[0].args[0].input).toMatchObject({
+        Bucket: BUCKET,
+        Key: 'a',
+        ContentLength: bytes.length,
+      });
+    });
+
+    it('closes the stream for an empty key without calling S3', async () => {
+      const stream = Readable.from([bytes]);
+
+      expect(await adapter.write('', { stream, size: bytes.length })).toEqual({
+        status: 'unavailable',
+      });
+      expect(s3.calls()).toHaveLength(0);
+      expect(stream.destroyed).toBe(true);
+    });
+
     it.each([
       ['a missing bucket', s3Error('NoSuchBucket', 404)],
       ['access denied', s3Error('AccessDenied', 403)],

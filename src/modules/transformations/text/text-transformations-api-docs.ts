@@ -118,7 +118,7 @@ export const ApiTextFormatsDocs = () =>
       summary: 'List the supported text conversion directions',
       description:
         'Built from the registered transformers: each source format with ' +
-        'the formats `POST /convert` can turn it into.',
+        'the formats `POST /api/convert` can turn it into.',
     }),
     ApiTransformationFormatsResponse({
       description: 'Four source formats with three targets each.',

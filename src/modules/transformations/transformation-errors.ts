@@ -28,9 +28,9 @@ import { TransformerErrorCode } from './transformer.types';
  * | 401    | `invalid_session`        | `AccessCheckGuard`, before the body is read; history write, if the user stopped being `active` meanwhile |
  * | 403    | `csrf_rejected`          | `CsrfGuard`, before the body is read           |
  * | 403    | `permission_denied`      | `RbacGuard`, before the body is read           |
- * | 413    | `payload_too_large`      | upload reader (input), runner/temp area (result) |
+ * | 413    | `payload_too_large`      | upload reader (input), runner/temp area (result), runner (heap limit) |
  * | 415    | `unsupported_media_type` | upload reader, registry, a transformer's `unsupported_media_type` |
- * | 503    | `service_unavailable`    | temp area, history write, a library that can't load, app shutting down |
+ * | 503    | `service_unavailable`    | temp area, history write, a library that can't load, too many waiting jobs, app shutting down |
  * | 504    | `gateway_timeout`        | runner                                         |
  * | 500    | `internal_error`         | a crashed transformer or a bug (Note 5)        |
  *
@@ -67,6 +67,13 @@ export const TransformationErrors = {
     );
   },
 
+  /** The file reached the heap limit of its process. */
+  tooMuchMemory(): PayloadTooLargeException {
+    return TransformationErrors.payloadTooLarge(
+      'The file needs too much memory to convert: send a smaller or simpler file',
+    );
+  },
+
   unsupportedMediaType(message: string): UnsupportedMediaTypeException {
     return new UnsupportedMediaTypeException(
       apiError(ErrorCode.UNSUPPORTED_MEDIA_TYPE, message),
@@ -81,8 +88,8 @@ export const TransformationErrors = {
   },
 
   /**
-   * The temporary area, the history, the runner or a transformer's library
-   * (e.g. `sharp` failed to load) can't serve now.
+   * The temporary area, the history, the runner (too many waiting jobs) or
+   * a transformer's library (e.g. `sharp` failed to load) can't serve now.
    */
   unavailable(): ServiceUnavailableException {
     return new ServiceUnavailableException(

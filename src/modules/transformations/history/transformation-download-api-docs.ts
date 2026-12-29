@@ -6,7 +6,7 @@ import {
   ApiProtected,
   AUTHORIZATION_UNAVAILABLE_DESCRIPTION,
 } from '@/core/http/openapi';
-import { BAD_USER_ID_DESCRIPTION } from '@/modules/users/users-api-docs';
+import { USER_ID_FORMAT_DESCRIPTION } from '@/modules/users/users-api-docs';
 import { IMAGE_OUTPUT } from '../image/image-output';
 import { TEXT_OUTPUT } from '../text/text-transformers';
 import { ApiConvertedFileResponse } from '../transformations-api-docs';
@@ -22,7 +22,7 @@ const ApiItemIdParam = () =>
   });
 
 const BAD_ITEM_ID_DESCRIPTION =
-  '`bad_request`: `itemId` is not a UUID. Checked before authentication.';
+  '`bad_request`: `itemId` is not a UUID. Checked after the rights.';
 
 const NO_SAVED_FILE_DESCRIPTION =
   'the item does not exist or belongs to another user, its result was not ' +
@@ -117,7 +117,7 @@ export const ApiAdminTransformationDownloadDocs = () =>
     ApiSavedFile(),
     ApiErrorResponse(
       400,
-      `${BAD_USER_ID_DESCRIPTION} Or ${BAD_ITEM_ID_DESCRIPTION}`,
+      `${USER_ID_FORMAT_DESCRIPTION} Or ${BAD_ITEM_ID_DESCRIPTION}`,
     ),
     ApiErrorResponse(
       404,

@@ -22,7 +22,8 @@ export const DELETION_CHALLENGE_THROTTLER = 'deletion_challenge';
  *
  * Called before any write in the transaction, so a 429 rolls back nothing.
  * A slot is spent even if the commit or SMTP then fails: the safe side for
- * a limit that protects the user's mailbox.
+ * a limit that protects the user's mailbox. The storage has its own
+ * connections, so the count is not part of the transaction.
  */
 @Injectable()
 export class DeletionChallengeSendLimiter {

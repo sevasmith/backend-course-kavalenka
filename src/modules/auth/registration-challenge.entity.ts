@@ -14,9 +14,10 @@ import {
 } from './registration-challenge.types';
 
 /**
- * A magic link attempt is found by the HMAC of its token, so the lookup needs
- * an index. It is unique and partial: two OTP attempts can have the same
- * 6-digit code and therefore the same HMAC, but a 32-byte token cannot repeat.
+ * The index is from when a magic link attempt was found by the HMAC of its
+ * token. Now both methods find the attempt by id, so no query needs it; it
+ * only guards that two magic links never share a secret. Partial, because two
+ * OTP attempts can have the same 6-digit code and therefore the same HMAC.
  */
 @Index('IDX_registration_challenges_magic_link_secret_hash', ['secretHash'], {
   unique: true,
@@ -43,7 +44,7 @@ export class RegistrationChallenge {
   method: RegistrationChallengeMethod;
 
   /**
-   * HMAC-SHA256 of the OTP code or magic link token. The secret itself is never stored.
+   * HMAC-SHA256 of the OTP code or magic link secret. The secret itself is never stored.
    */
   @Column({ name: 'secret_hash', type: 'text' })
   secretHash: string;

@@ -34,7 +34,7 @@ export const DELETION_STATUS_THROTTLER = 'deletion_status';
  * target or the branch doesn't reset it.
  *
  * The IP is `request.ip`, the same tracker the global throttler uses. The
- * counters live in the shared throttler storage (process memory).
+ * counters live in the shared throttler storage (PostgreSQL).
  */
 @Injectable()
 export class DeletionStatusThrottleGuard implements CanActivate {

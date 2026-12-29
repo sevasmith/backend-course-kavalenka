@@ -9,17 +9,16 @@ export type StorageDriver = 'local' | 's3';
 
 export interface Config {
   PORT: number;
+  /** The address the HTTP server listens on; `localhost` by default. */
+  HOST: string;
   NODE_ENV: 'development' | 'production' | 'test';
 
   /**
-   * Cookie secret
+   * Proxies allowed to name the client in `X-Forwarded-For`: a
+   * list of IPs/CIDRs. Raw text: `createFastifyOptions()` reads it with
+   * `parseTrustProxy()`. Not set: trust nobody.
    */
-  COOKIE_SECRET: string;
-
-  /**
-   * Health check options
-   */
-  HEALTH_CHECK_ENABLED?: boolean;
+  TRUST_PROXY?: string;
 
   /**
    * Throttler options
@@ -90,7 +89,9 @@ export interface Config {
   LOGIN_CHALLENGE_HMAC_KEY: string;
   /**
    * HMAC-SHA256 key for the log identifier of an unknown email, so attacks
-   * can be correlated without logging the address. At least 32 bytes.
+   * can be correlated without logging the address. Also hashes the keys of
+   * the shared rate-limit counters, so all instances need the same value.
+   * At least 32 bytes.
    */
   AUDIT_LOG_HMAC_KEY: string;
   /** Page the login magic link opens; the token goes after `#`. */
@@ -154,8 +155,8 @@ export interface Config {
    */
   /**
    * The address clients use to reach this API, without a trailing slash.
-   * `photoUrl` = this + `/users/{id}/photo`. HTTPS; HTTP only outside
-   * production.
+   * `photoUrl` = this + `/users/{id}/photo`, and `CsrfGuard` takes the API's
+   * own origin from it. HTTPS; HTTP only outside production.
    */
   PUBLIC_API_BASE_URL: string;
 
@@ -186,6 +187,13 @@ export interface Config {
   TRANSFORMATION_TIMEOUT_MS: number;
   /** Number of worker processes that run transformers outside the app. */
   TRANSFORMATION_WORKER_POOL_SIZE: number;
+  /** Jobs that may wait for a free process (503 above it); 0: none wait. */
+  TRANSFORMATION_MAX_WAITING: number;
+  /**
+   * Heap limit of one worker process, MiB (413 above it). The processes
+   * together can use this times `TRANSFORMATION_WORKER_POOL_SIZE`.
+   */
+  TRANSFORMATION_WORKER_MAX_HEAP_MB: number;
 
   /**
    * Transformation history options (2.3)
@@ -209,13 +217,14 @@ export interface Config {
    * through the `STORAGE_*` adapter.
    */
   /**
-   * Private folder for copies of results waiting to be saved. Must not
-   * overlap `STORAGE_LOCAL_DIR` or `TRANSFORMATION_TMP_DIR`.
+   * Private folder for copies of results waiting to be saved, on this
+   * instance's own disk: each instance saves only the copies in its folder.
+   * Must not overlap `STORAGE_LOCAL_DIR` or `TRANSFORMATION_TMP_DIR`.
    */
   TRANSFORMATION_SAVE_PENDING_DIR: string;
   /** How often the save worker runs, ms (10 s by default, our choice). */
   TRANSFORMATION_SAVE_INTERVAL_MS: number;
-  /** `pending` rows the save worker takes per batch (10, at most 100). */
+  /** Waiting copies the save worker saves per run (10, at most 100). */
   TRANSFORMATION_SAVE_BATCH_SIZE: number;
   /**
    * A `pending` row older than this becomes `error`, ms (24 h by default,

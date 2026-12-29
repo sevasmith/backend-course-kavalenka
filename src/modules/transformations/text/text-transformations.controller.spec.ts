@@ -56,7 +56,7 @@ describe('TextTransformationsController', () => {
     header.mockReset().mockReturnValue(reply);
   });
 
-  describe('POST /convert', () => {
+  describe('POST /api/convert', () => {
     it('requires transformations@convert', () => {
       expect(
         Reflect.getMetadata(
@@ -109,7 +109,7 @@ describe('TextTransformationsController', () => {
     });
   });
 
-  describe('GET /convert/formats', () => {
+  describe('GET /api/convert/formats', () => {
     it('requires transformations@convert', () => {
       expect(
         Reflect.getMetadata(

@@ -37,13 +37,13 @@ export const TRANSFORMATION_HISTORY_THROTTLER = 'transformation_history';
  *   it, so Self and Admin requests use up the same budget, and an admin
  *   can't get more by switching `userId`.
  *
- * A route guard, so it runs after the global chain: a 400 for the `userId`
- * format, a 401 and an RBAC 403 are decided first and never counted, and
- * `request.user` is already set. It runs before the query pipe, so a
- * request with a bad query is counted too (like 1.7).
+ * A route guard, so it runs after the global chain: a 401 and an RBAC 403
+ * are decided first and never counted, and `request.user` is already set.
+ * It runs before the pipes, so a request with a bad query or `userId` is
+ * counted too (like a bad query in 1.7).
  *
- * The counters live in the shared throttler storage (process memory): with
- * several instances each one counts on its own.
+ * The counters live in the shared throttler storage (PostgreSQL), so all
+ * instances count together.
  *
  * A 429 never reaches `TransformationHistoryAuditInterceptor` (guards run
  * first), so this guard writes its audit line itself.

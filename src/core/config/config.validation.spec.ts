@@ -18,7 +18,6 @@ describe('configValidationSchema', () => {
   const validEnv = {
     PORT: '3007',
     NODE_ENV: 'test',
-    COOKIE_SECRET: 'secret',
     REGISTRATION_CHALLENGE_HMAC_KEY: 'x'.repeat(32),
     JWT_ACCESS_SECRET: 'a'.repeat(32),
     JWT_REFRESH_SECRET: 'r'.repeat(32),
@@ -58,6 +57,65 @@ describe('configValidationSchema', () => {
     STORAGE_S3_ACCESS_KEY_ID: 'access-key',
     STORAGE_S3_SECRET_ACCESS_KEY: 'secret-key',
   };
+
+  describe('HOST', () => {
+    it('defaults to localhost', () => {
+      expect(parse(validEnv).HOST).toBe('localhost');
+    });
+
+    it.each(['0.0.0.0', '127.0.0.1', '::', 'app.internal'])(
+      'accepts %p',
+      (host) => {
+        expect(parse({ ...validEnv, HOST: host }).HOST).toBe(host);
+      },
+    );
+
+    it.each(['', 'http://localhost', '0.0.0.0:3007', 'my host'])(
+      'rejects %p',
+      (host) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          HOST: host,
+        });
+
+        expect(error?.message).toContain('HOST');
+      },
+    );
+  });
+
+  describe('POSTGRES_SYNCHRONIZE', () => {
+    it.each(['true', 'TRUE'])('rejects %p in production', (synchronize) => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        NODE_ENV: 'production',
+        POSTGRES_SYNCHRONIZE: synchronize,
+      });
+
+      expect(error?.message).toBe(
+        '"POSTGRES_SYNCHRONIZE" must be false in production',
+      );
+    });
+
+    it.each([undefined, 'false'])('accepts %p in production', (synchronize) => {
+      const config = parse({
+        ...s3Env,
+        NODE_ENV: 'production',
+        POSTGRES_SYNCHRONIZE: synchronize,
+      });
+
+      expect(config.POSTGRES_SYNCHRONIZE).toBe(false);
+    });
+
+    it.each(['development', 'test'])('accepts true in %s', (env) => {
+      const config = parse({
+        ...validEnv,
+        NODE_ENV: env,
+        POSTGRES_SYNCHRONIZE: 'true',
+      });
+
+      expect(config.POSTGRES_SYNCHRONIZE).toBe(true);
+    });
+  });
 
   describe('RBAC_BOOTSTRAP_ADMIN_USER_ID', () => {
     it('is optional', () => {
@@ -793,6 +851,38 @@ describe('configValidationSchema', () => {
       expect(error?.message).toContain('invalid origin');
     });
   });
+
+  describe('TRUST_PROXY', () => {
+    it.each([undefined, ''])('is not set for %p', (value) => {
+      expect(
+        parse({ ...validEnv, TRUST_PROXY: value }).TRUST_PROXY,
+      ).toBeUndefined();
+    });
+
+    // Text, not the parsed value: `createFastifyOptions()` parses it.
+    it.each(['10.0.0.5', '10.0.0.0/8, ::1'])('accepts %p', (value) => {
+      expect(parse({ ...validEnv, TRUST_PROXY: value }).TRUST_PROXY).toBe(
+        value,
+      );
+    });
+
+    // The formats one by one are in `trust-proxy.spec.ts`.
+    it.each(['true', 'garbage', '10.0.0.0/99', '0.0.0.0/0', '1'])(
+      'rejects %p and says what is allowed',
+      (value) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          TRUST_PROXY: value,
+        });
+
+        expect(error?.message).toBe(
+          'TRUST_PROXY must be a comma-separated list of IP addresses and ' +
+            'CIDR ranges, never "true" or a number of proxies',
+        );
+      },
+    );
+  });
+
   describe('AUTH_COOKIE_SAME_SITE', () => {
     it('is strict by default', () => {
       expect(parse(validEnv).AUTH_COOKIE_SAME_SITE).toBe('strict');
@@ -1017,6 +1107,41 @@ describe('configValidationSchema', () => {
       });
 
       expect(error?.message).toContain('TRANSFORMATION_WORKER_POOL_SIZE');
+    });
+
+    it('defaults the runner limits to 10 waiting jobs and a 4 GiB heap', () => {
+      const value = parse(validEnv);
+
+      expect(value.TRANSFORMATION_MAX_WAITING).toBe(10);
+      expect(value.TRANSFORMATION_WORKER_MAX_HEAP_MB).toBe(4096);
+    });
+
+    it.each([
+      ['TRANSFORMATION_MAX_WAITING', '0', 0],
+      ['TRANSFORMATION_MAX_WAITING', '1000', 1000],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '128', 128],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '65536', 65536],
+    ] as const)('accepts %s=%s', (name, value, expected) => {
+      expect(parse({ ...validEnv, [name]: value })[name]).toBe(expected);
+    });
+
+    it.each([
+      ['TRANSFORMATION_MAX_WAITING', '-1'],
+      ['TRANSFORMATION_MAX_WAITING', '1.5'],
+      ['TRANSFORMATION_MAX_WAITING', '1001'],
+      ['TRANSFORMATION_MAX_WAITING', 'abc'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '0'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '127'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '512.5'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '65537'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', 'abc'],
+    ])('rejects %s=%s', (name, value) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        [name]: value,
+      });
+
+      expect(error?.message).toContain(name);
     });
 
     it.each([

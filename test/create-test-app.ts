@@ -140,7 +140,10 @@ export async function createTestApp(
   await registerMultipart(app);
   setupCors(app);
   await app.init();
-  await app.getHttpAdapter().getInstance().ready();
+  // One fixed port on 127.0.0.1. Otherwise supertest opens a new port on all
+  // addresses for every request, and macOS allows that even if another local
+  // program already has the port on 127.0.0.1: that program then answers.
+  await app.listen(0, '127.0.0.1');
 
   return { app, mail };
 }

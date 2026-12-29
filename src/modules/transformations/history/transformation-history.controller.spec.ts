@@ -15,10 +15,10 @@ import type { TransformationHistoryService } from './transformation-history.serv
 describe('TransformationHistoryController', () => {
   const handler = TransformationHistoryController.prototype['ownHistory'];
 
-  it('is GET /transformations/history', () => {
+  it('is GET /api/transformations/history', () => {
     expect(
       Reflect.getMetadata(PATH_METADATA, TransformationHistoryController),
-    ).toBe('transformations');
+    ).toBe('api/transformations');
     expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe('history');
     expect(Reflect.getMetadata(METHOD_METADATA, handler)).toBe(
       RequestMethod.GET,

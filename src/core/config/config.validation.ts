@@ -2,11 +2,36 @@ import Joi from 'joi';
 import path from 'node:path';
 
 import { Config } from './config.types';
+import { parseTrustProxy } from './trust-proxy';
 
 const MIN_SECRET_BYTES = 32;
 
 /** task.md: a transformation running longer than 30 s ends with 504. */
 const MAX_TRANSFORMATION_TIMEOUT_MS = 30_000;
+
+/**
+ * Our choice: the docs give no number. With 2 processes the tenth waiting job
+ * starts in time if a job takes up to about 5 s; more would mostly wait for
+ * their own 504. Together they hold at most about 100 MiB of uploads.
+ */
+const DEFAULT_TRANSFORMATION_MAX_WAITING = 10;
+
+/** A longer line only hides a pool that is too small. */
+const MAX_TRANSFORMATION_MAX_WAITING = 1000;
+
+/**
+ * Our choice, measured: the costliest valid 10 MiB YAML files that finish in
+ * 30 s need a heap of up to about 3840 MiB. Valid files of the other formats
+ * kept the whole process under 2 GiB. It is also what Node picks by itself on
+ * a computer with 16 GiB.
+ */
+const DEFAULT_TRANSFORMATION_WORKER_MAX_HEAP_MB = 4096;
+
+/** Catches a value written in GiB; a small file needs less than this. */
+const MIN_TRANSFORMATION_WORKER_MAX_HEAP_MB = 128;
+
+/** Far over any need; catches a value written in KiB or bytes. */
+const MAX_TRANSFORMATION_WORKER_MAX_HEAP_MB = 65_536;
 
 const MIB = 1024 * 1024;
 
@@ -60,7 +85,7 @@ const MAX_SAVE_BATCH_SIZE = 100;
 /**
  * Our choice (plan 2.4, Note 5): a `pending` row older than this is a
  * permanent failure and becomes `error`. A day covers a long storage outage
- * while still giving the user an answer.
+ * or a stopped instance, while still giving the user an answer.
  */
 export const DEFAULT_SAVE_PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -238,6 +263,22 @@ const publicApiBaseUrl = () =>
       'string.httpsOnly': '{{#label}} must use https',
     });
 
+/**
+ * `TRUST_PROXY`, checked with the same parser `createFastifyOptions()` uses.
+ * The value stays text on purpose: Fastify's options are built before
+ * `ConfigService` exists, so they parse `process.env.TRUST_PROXY` themselves.
+ */
+const trustProxySetting = () =>
+  Joi.string()
+    .empty('')
+    .optional()
+    .custom((value: string) => {
+      parseTrustProxy(value);
+      return value;
+    })
+    // The parser's own message: it names the variable and the valid formats.
+    .messages({ 'any.custom': '{{#error.message}}' });
+
 /** A cursor key id: short, non-secret, safe to put into the cursor payload. */
 const CURSOR_KID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -409,18 +450,14 @@ function findSharedSecretKeys(
 
 export const configValidationSchema = Joi.object<Config>({
   PORT: Joi.number().port().required(),
+  // Not `0.0.0.0`: that would open a local app to everyone on its network.
+  HOST: Joi.string().hostname().optional().default('localhost'),
   NODE_ENV: Joi.string().valid('development', 'production', 'test').required(),
 
   /**
-   * Cookie secret
+   * Proxies in front of the app. Not set: trust nobody.
    */
-  COOKIE_SECRET: Joi.string().required(),
-
-  /**
-   * Health check options. On by default: `/health` is the readiness check,
-   * and it must fail while the RBAC policy is unavailable (1.1 RBAC).
-   */
-  HEALTH_CHECK_ENABLED: Joi.boolean().optional().default(true),
+  TRUST_PROXY: trustProxySetting(),
 
   /**
    * Throttler options
@@ -659,6 +696,7 @@ export const configValidationSchema = Joi.object<Config>({
    * File transformation core (2.0). The temp folder has no default, like
    * `STORAGE_LOCAL_DIR`: where private files go is an explicit choice.
    * The timeout can be lowered but not raised above the task.md limit.
+   * No waiting at all (0) is a valid choice: a busy pool answers 503 at once.
    */
   TRANSFORMATION_TMP_DIR: Joi.string().trim().required(),
   TRANSFORMATION_TIMEOUT_MS: Joi.number()
@@ -672,6 +710,18 @@ export const configValidationSchema = Joi.object<Config>({
     .positive()
     .optional()
     .default(2),
+  TRANSFORMATION_MAX_WAITING: Joi.number()
+    .integer()
+    .min(0)
+    .max(MAX_TRANSFORMATION_MAX_WAITING)
+    .optional()
+    .default(DEFAULT_TRANSFORMATION_MAX_WAITING),
+  TRANSFORMATION_WORKER_MAX_HEAP_MB: Joi.number()
+    .integer()
+    .min(MIN_TRANSFORMATION_WORKER_MAX_HEAP_MB)
+    .max(MAX_TRANSFORMATION_WORKER_MAX_HEAP_MB)
+    .optional()
+    .default(DEFAULT_TRANSFORMATION_WORKER_MAX_HEAP_MB),
 
   /**
    * Transformation history (2.3). The cursor has its own key ring, so a
@@ -793,7 +843,17 @@ export const configValidationSchema = Joi.object<Config>({
   POSTGRES_USER: Joi.string().required(),
   POSTGRES_PASSWORD: Joi.string().required(),
   POSTGRES_DB: Joi.string().required(),
-  POSTGRES_SYNCHRONIZE: Joi.boolean().optional().default(false),
+  // Theory 0.1: production changes its schema only by migrations. An
+  // automatic sync could drop a column together with its data.
+  POSTGRES_SYNCHRONIZE: Joi.boolean()
+    .optional()
+    .default(false)
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.invalid(true).messages({
+        'any.invalid': '{{#label}} must be false in production',
+      }),
+    }),
   POSTGRES_LOGGING: Joi.boolean().optional().default(false),
   POSTGRES_MIGRATIONS_RUN: Joi.boolean().optional().default(false),
 })

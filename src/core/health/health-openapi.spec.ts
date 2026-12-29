@@ -2,7 +2,6 @@ import { INestApplication } from '@nestjs/common';
 import type { OpenAPIObject } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 
-import { ConfigService } from '@/core/config/config.service';
 import { buildOpenApiDocument } from '@/core/http/openapi';
 import { HealthController } from './health.controller';
 import { HealthService } from './health.service';
@@ -14,10 +13,7 @@ describe('Health OpenAPI document', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       controllers: [HealthController],
-      providers: [
-        { provide: HealthService, useValue: {} },
-        { provide: ConfigService, useValue: { get: () => true } },
-      ],
+      providers: [{ provide: HealthService, useValue: {} }],
     }).compile();
 
     app = module.createNestApplication();

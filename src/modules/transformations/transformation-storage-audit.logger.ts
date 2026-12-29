@@ -31,11 +31,13 @@ interface StorageAuditBase {
  * Why a save has to be tried again:
  * - `storage_unavailable`: storage did not take the file;
  * - `copy_unreadable`: the waiting copy on the local disk can't be read now;
+ * - `copy_size_mismatch`: the waiting copy is not `output_size` bytes long;
  * - `database_unavailable`: the outcome could not be recorded in the row.
  */
 export type SaveRetryReason =
   | 'storage_unavailable'
   | 'copy_unreadable'
+  | 'copy_size_mismatch'
   | 'database_unavailable';
 
 /** One try to move a result into storage. */
@@ -49,11 +51,13 @@ export interface SaveAuditEvent extends StorageAuditBase {
 /**
  * Why a download did not end with the whole file. Fixed names only. The
  * 503 ones come from `TransformationDownloadUnavailableError`; besides them:
+ * - `invalid_params`: `itemId` or `userId` is in a wrong format (400);
  * - `target_lookup`: the admin target could not be looked up (503);
  * - `storage_stream`: storage failed while the file was being sent;
  * - `internal_error`: anything unexpected (500).
  */
 export type DownloadAuditReason =
+  | 'invalid_params'
   | 'not_found'
   | 'file_not_ready'
   | 'database'

@@ -19,6 +19,7 @@ import { LocalStorageAdapter } from '../src/core/storage/local-storage.adapter';
 import { STORAGE_ADAPTER } from '../src/core/storage/storage.types';
 import type {
   StorageReadResult,
+  StorageWriteData,
   StorageWriteResult,
 } from '../src/core/storage/storage.types';
 import { TokenService } from '../src/modules/auth/token.service';
@@ -35,15 +36,18 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  * - the life of a saved file over HTTP: `pending` in the history, the save
  *   worker, `available`, the download by Self and Admin, the deadline;
  * - `X-Save-Status` for every `save` value and for a failed copy;
- * - a waiting copy lost before the save worker ran: `error`;
- * - what a storage outage does to `POST /convert`: nothing.
+ * - a waiting copy lost before the save worker ran: `pending` until the
+ *   maximum age, then `error`;
+ * - what a storage outage does to `POST /api/convert`: nothing.
  *
  * Covered elsewhere: the convert routes' own errors (a bad `save`, 401,
  * 403) by `text-transformations` and `image-transformations`, the deletion
- * of expired files by `transformation-history`.
+ * of expired files by `transformation-history`, several instances by
+ * `transformation-save-worker`.
  */
 const DB_NAME = 'app_e2e_transformation_save_errors';
 const RETENTION_DAYS = 90;
+const PENDING_MAX_AGE_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Real local storage that can be `down` or never answer (`hanging`). */
@@ -57,7 +61,10 @@ class SwitchableStorage extends LocalStorageAdapter {
     return (await this.answers()) ? super.read(key) : { status: 'unavailable' };
   }
 
-  override async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+  override async write(
+    key: string,
+    data: StorageWriteData,
+  ): Promise<StorageWriteResult> {
     return (await this.answers())
       ? super.write(key, data)
       : { status: 'unavailable' };
@@ -150,6 +157,7 @@ describe('Saved transformations (e2e)', () => {
         TRANSFORMATION_SAVE_PENDING_DIR: join(filesDir, 'pending'),
         // Set here so `.env` can't change it.
         TRANSFORMATION_SAVED_FILE_RETENTION_DAYS: String(RETENTION_DAYS),
+        TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS: String(PENDING_MAX_AGE_MS),
         THROTTLE_GLOBAL_LIMIT: '1000',
       },
       [],
@@ -179,7 +187,7 @@ describe('Saved transformations (e2e)', () => {
     `access_token=${app.get(TokenService).signAccess(userId)}`;
 
   const selfUrl = (itemId: string) =>
-    `/transformations/history/${itemId}/download`;
+    `/api/transformations/history/${itemId}/download`;
   const adminUrl = (userId: string, itemId: string) =>
     `/admin/users/${userId}/transformations/history/${itemId}/download`;
 
@@ -191,7 +199,7 @@ describe('Saved transformations (e2e)', () => {
   /** Alice converts a CSV to JSON; without `save` the field is not sent. */
   const convert = (save?: 'true' | 'false') =>
     http()
-      .post('/convert')
+      .post('/api/convert')
       .set('Cookie', cookieOf(aliceId))
       .field({ targetFormat: 'json', ...(save && { save }) })
       .attach('file', Buffer.from('a,b\n1,2\n'), {
@@ -201,7 +209,7 @@ describe('Saved transformations (e2e)', () => {
 
   /** The save state of Alice's item, as her history shows it. */
   const saveStateOf = async (itemId: string) => {
-    const res = await get('/transformations/history', aliceId);
+    const res = await get('/api/transformations/history', aliceId);
     expect(res.status).toBe(200);
     const item = (res.body as TransformationHistoryPage).items.find(
       ({ id }) => id === itemId,
@@ -236,7 +244,13 @@ describe('Saved transformations (e2e)', () => {
       withoutRight: () => aliceId,
     },
   ])('$route download', ({ url, actor, withoutRight }) => {
-    it('400 bad_request for an itemId that is not a UUID', async () => {
+    it('401, then 403, then 400 bad_request for an itemId that is not a UUID', async () => {
+      expectError(await get(url('abc')), 401, 'invalid_session');
+      expectError(
+        await get(url('abc'), withoutRight()),
+        403,
+        'permission_denied',
+      );
       expectError(await get(url('abc'), actor()), 400, 'bad_request');
     });
 
@@ -303,12 +317,12 @@ describe('Saved transformations (e2e)', () => {
   });
 
   describe('Admin download, the target user', () => {
-    it('400 bad_request for a userId in a wrong format', async () => {
-      expectError(
-        await get(adminUrl('a b', randomUUID()), adminId),
-        400,
-        'bad_request',
-      );
+    it('401, then 403, then 400 bad_request for a userId in a wrong format', async () => {
+      const url = adminUrl('a b', randomUUID());
+
+      expectError(await get(url), 401, 'invalid_session');
+      expectError(await get(url, aliceId), 403, 'permission_denied');
+      expectError(await get(url, adminId), 400, 'bad_request');
     });
 
     it('404 not_found for a missing user, but 403 without download_any', async () => {
@@ -327,7 +341,7 @@ describe('Saved transformations (e2e)', () => {
     /** Alice converts a PNG to JPEG: a result that is not text. */
     const convertImage = async () =>
       http()
-        .post('/images/convert')
+        .post('/api/images/convert')
         .set('Cookie', cookieOf(aliceId))
         .field({ targetFormat: 'jpeg', save: 'true' })
         .attach(
@@ -343,13 +357,13 @@ describe('Saved transformations (e2e)', () => {
 
     it.each([
       {
-        route: 'POST /convert',
+        route: 'POST /api/convert',
         save: async () => convert('true').responseType('blob'),
         contentType: 'application/json',
         filename: 'converted.json',
       },
       {
-        route: 'POST /images/convert',
+        route: 'POST /api/images/convert',
         save: convertImage,
         contentType: 'image/jpeg',
         filename: 'converted.jpeg',
@@ -446,7 +460,7 @@ describe('Saved transformations (e2e)', () => {
       expectError(await get(selfUrl(itemId), aliceId), 404, 'not_found');
     });
 
-    it('a copy lost before the save: error in the history, nothing to download', async () => {
+    it('a copy lost before the save: pending until the maximum age, then error', async () => {
       const converted = await convert('true');
       expect(converted.headers['x-save-status']).toBe('pending');
       const itemId = converted.headers['x-transformation-id'];
@@ -457,6 +471,20 @@ describe('Saved transformations (e2e)', () => {
       // Without `force`: fails if the copy is not where the test expects it.
       rmSync(join(filesDir, 'pending', key));
 
+      // Not an error yet: the copy may be on another instance's disk.
+      expect(await worker.runOnce()).toEqual([]);
+      expect(await saveStateOf(itemId)).toMatchObject({
+        storageStatus: 'pending',
+      });
+      expectError(await get(selfUrl(itemId), aliceId), 409, 'file_not_ready');
+
+      await db.query(
+        `UPDATE transformations
+         SET created_at = created_at - make_interval(secs => $2),
+             completed_at = completed_at - make_interval(secs => $2)
+         WHERE id = $1`,
+        [itemId, PENDING_MAX_AGE_MS / 1000 + 1],
+      );
       expect(await worker.runOnce()).toEqual(['error']);
 
       expect(await saveStateOf(itemId)).toEqual({
@@ -474,7 +502,7 @@ describe('Saved transformations (e2e)', () => {
           [itemId],
         ),
       ).toEqual([
-        { stored_file_key: null, storage_error_code: 'copy_missing' },
+        { stored_file_key: null, storage_error_code: 'save_timed_out' },
       ]);
       expect(
         await db.query(
@@ -488,7 +516,7 @@ describe('Saved transformations (e2e)', () => {
     });
   });
 
-  describe('POST /convert while storage does not answer', () => {
+  describe('POST /api/convert while storage does not answer', () => {
     beforeEach(async () => {
       await db.query('DELETE FROM transformations');
     });

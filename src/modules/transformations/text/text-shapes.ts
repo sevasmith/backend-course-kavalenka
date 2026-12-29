@@ -13,7 +13,8 @@ import { TextFormatError } from './text-format-error';
  *
  * | from → to         | rule                                   |
  * | ----------------- | -------------------------------------- |
- * | CSV → JSON/YAML   | `tableToRecords`: array of objects     |
+ * | CSV → JSON        | none: the CSV records are the array's objects |
+ * | CSV → YAML        | `tableToRecords`: array of objects     |
  * | JSON/YAML → CSV   | `recordsToTable`: array of flat objects with the same keys |
  * | CSV → XML         | `tableToXml`: `rows → row → field name="…"` |
  * | XML → CSV         | `xmlToTable`: only that `rows/row/field` shape |
@@ -41,8 +42,9 @@ const XML_ITEM = 'item';
 type JsonObject = { [key: string]: JsonValue };
 
 /**
- * CSV → JSON/YAML: one object per record, keys in header order, values
- * strings (`001` stays `"001"`).
+ * CSV → YAML: one object per record, keys in header order, values strings
+ * (`001` stays `"001"`). CSV → JSON gives the same objects one by one, from
+ * `readCsvRecords`.
  *
  * A header-only CSV gives `[]`: an empty array has no keys, so the header
  * is lost, and the reverse direction refuses `[]` (no columns).

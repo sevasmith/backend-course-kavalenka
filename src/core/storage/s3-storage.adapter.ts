@@ -9,13 +9,16 @@ import {
 import { OnModuleDestroy } from '@nestjs/common';
 import { Readable } from 'node:stream';
 
+import { sizeCheckedStream } from './size-checked-stream';
 import { s3WriteTimeoutMs } from './storage.types';
 import type {
+  SizedStream,
   StorageAdapter,
   StorageDeleteResult,
   StorageListResult,
   StorageObjectInfo,
   StorageReadResult,
+  StorageWriteData,
   StorageWriteResult,
 } from './storage.types';
 
@@ -69,31 +72,88 @@ export class S3StorageAdapter implements StorageAdapter, OnModuleDestroy {
   }
 
   /**
-   * One `PutObject` with the whole buffer. S3 stores an object only when all
-   * of its bytes arrived, so a failed upload never leaves a partial object.
-   * `ContentLength` is sent so the SDK doesn't need to measure the body.
-   * The timeout grows with the size: the client's own one would cut off a
-   * large upload that is still making progress.
+   * One `PutObject`. S3 stores an object only when all of its bytes arrived,
+   * so a failed upload never leaves a partial object. `ContentLength` is
+   * always sent: the SDK can't measure a stream, and S3 uses it to notice a
+   * cut-off body. The timeout grows with the size: the client's own one would
+   * cut off a large upload that is still making progress.
+   *
+   * Retries: a `Buffer` is sent again by the SDK (`S3_MAX_ATTEMPTS`). A
+   * stream can be read only once, and the SDK knows it: its retry step throws
+   * the first error at once when the body is a `Readable` (and prints "a
+   * non-retryable streaming request"). So the caller tries again with a new
+   * stream; for a saved result that is the next run of the save worker.
    */
-  async write(key: string, data: Buffer): Promise<StorageWriteResult> {
+  async write(
+    key: string,
+    data: StorageWriteData,
+  ): Promise<StorageWriteResult> {
+    if (!Buffer.isBuffer(data)) {
+      return this.writeStream(key, data);
+    }
     if (!key) {
       return { status: 'unavailable' };
     }
 
     try {
-      await this.client.send(
-        new PutObjectCommand({
-          Bucket: this.bucket,
-          Key: key,
-          Body: data,
-          ContentLength: data.length,
-        }),
-        { requestTimeout: s3WriteTimeoutMs(data.length) },
-      );
+      await this.client.send(this.putCommand(key, data, data.length), {
+        requestTimeout: s3WriteTimeoutMs(data.length),
+      });
       return { status: 'written' };
     } catch {
       return { status: 'unavailable' };
     }
+  }
+
+  /**
+   * The SDK pipes the body into the request and does not notice when the body
+   * fails: the request would wait for the missing bytes until the timeout.
+   * So a failed body aborts the request, and so does any other failure, or
+   * the unfinished upload would keep its connection.
+   */
+  private async writeStream(
+    key: string,
+    { stream, size }: SizedStream,
+  ): Promise<StorageWriteResult> {
+    const upload = new AbortController();
+    const body = sizeCheckedStream({ stream, size });
+    body.on('error', () => upload.abort());
+    let written = false;
+
+    try {
+      if (!key) {
+        return { status: 'unavailable' };
+      }
+      await this.client.send(this.putCommand(key, body, size), {
+        requestTimeout: s3WriteTimeoutMs(size),
+        abortSignal: upload.signal,
+      });
+      // `false` when the server answered before the whole file was read and
+      // its size checked: then it can't have stored the file.
+      written = body.writableFinished;
+      return { status: written ? 'written' : 'unavailable' };
+    } catch {
+      return { status: 'unavailable' };
+    } finally {
+      if (!written) {
+        upload.abort();
+      }
+      body.destroy();
+      stream.destroy();
+    }
+  }
+
+  private putCommand(
+    key: string,
+    body: Buffer | Readable,
+    size: number,
+  ): PutObjectCommand {
+    return new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: key,
+      Body: body,
+      ContentLength: size,
+    });
   }
 
   /**

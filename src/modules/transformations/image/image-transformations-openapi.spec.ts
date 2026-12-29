@@ -45,24 +45,26 @@ describe('Image transformations OpenAPI document', () => {
     if (!found) throw new Error(`${method} ${path} is not documented`);
     return found;
   };
-  const convert = () => operation('/images/convert', 'post');
-  const formats = () => operation('/images/convert/formats', 'get');
+  const convert = () => operation('/api/images/convert', 'post');
+  const formats = () => operation('/api/images/convert/formats', 'get');
 
   const response = (op: OperationObject, status: string) =>
     op.responses[status] as ResponseObject;
 
   it('documents exactly the two routes', () => {
     expect(Object.keys(document.paths).sort()).toEqual([
-      '/images/convert',
-      '/images/convert/formats',
+      '/api/images/convert',
+      '/api/images/convert/formats',
     ]);
-    expect(Object.keys(document.paths['/images/convert'])).toEqual(['post']);
-    expect(Object.keys(document.paths['/images/convert/formats'])).toEqual([
+    expect(Object.keys(document.paths['/api/images/convert'])).toEqual([
+      'post',
+    ]);
+    expect(Object.keys(document.paths['/api/images/convert/formats'])).toEqual([
       'get',
     ]);
   });
 
-  describe('POST /images/convert', () => {
+  describe('POST /api/images/convert', () => {
     it('takes a multipart body: `file`, `targetFormat`, `options` and `save`', () => {
       const body = convert().requestBody as {
         content: Record<string, { schema: SchemaObject }>;
@@ -120,6 +122,8 @@ describe('Image transformations OpenAPI document', () => {
       expect(text('403')).toContain('transformations@convert');
       expect(text('403')).toContain('csrf_rejected');
       expect(text('413')).toContain('10 MiB');
+      expect(text('413')).toContain('too much memory');
+      expect(text('503')).toContain('waiting already');
       expect(text('415')).toContain(
         'PNG → JPEG, JPEG → PNG, SVG → PNG, SVG → JPEG',
       );
@@ -159,7 +163,7 @@ describe('Image transformations OpenAPI document', () => {
     });
   });
 
-  describe('GET /images/convert/formats', () => {
+  describe('GET /api/images/convert/formats', () => {
     it('returns the direction list of §1.3.4, in its order', () => {
       const ok = response(formats(), '200');
       const schema = ok.content?.['application/json']?.schema as SchemaObject;

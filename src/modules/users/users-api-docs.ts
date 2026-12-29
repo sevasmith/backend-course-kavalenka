@@ -62,10 +62,12 @@ const PERMISSION_DENIED_DESCRIPTION =
   '`permission_denied`: the user lacks `users@read`. Returned before any ' +
   'lookup, so it never reveals whether the user exists.';
 
-/** 400 of every `{userId}` route: `ParamFormatGuard`, before authentication. */
-export const BAD_USER_ID_DESCRIPTION =
-  '`bad_request`: `userId` is not 1–128 ASCII letters, digits, `_` or `-`. ' +
-  'Checked before authentication.';
+/** The `userId` rule alone, for routes that check it after the rights. */
+export const USER_ID_FORMAT_DESCRIPTION =
+  '`bad_request`: `userId` is not 1–128 ASCII letters, digits, `_` or `-`.';
+
+/** 400 of every `/users/{userId}` route, from `ParamFormatGuard`. */
+export const BAD_USER_ID_DESCRIPTION = `${USER_ID_FORMAT_DESCRIPTION} Checked before authentication.`;
 
 const RATE_LIMIT_DESCRIPTION =
   'too many reads by this user: 120/min for their own data, 60/min for ' +
@@ -479,10 +481,16 @@ const DELETION_JOB_EXISTS_DESCRIPTION =
   'only: a user with a job is `deleting`, so the access check answers 401 ' +
   'first.';
 
+const KEY_CHECKED_EARLY = 'Checked right after `userId`, before the session.';
+
 const IDEMPOTENCY_KEY_FORMAT_DESCRIPTION =
   `\`bad_request\`: \`${IDEMPOTENCY_KEY_HEADER}\` is missing, repeated or not ` +
-  '32 lowercase hex characters. Checked right after `userId`, before the ' +
-  'session.';
+  `32 lowercase hex characters. ${KEY_CHECKED_EARLY}`;
+
+/** The admin `DELETE`, where the header may be missing. */
+const OPTIONAL_IDEMPOTENCY_KEY_FORMAT_DESCRIPTION =
+  `\`bad_request\`: \`${IDEMPOTENCY_KEY_HEADER}\` was sent but is empty, ` +
+  `repeated or not 32 lowercase hex characters. ${KEY_CHECKED_EARLY}`;
 
 const KEY_CONFLICT_DESCRIPTION =
   `\`conflict\`: the \`${IDEMPOTENCY_KEY_HEADER}\` is already the \`jobId\` of ` +
@@ -497,17 +505,24 @@ const DELETION_UNAVAILABLE_DESCRIPTION =
   'nothing was committed (the database is down), a module that stores ' +
   'user data has no registered eraser, or the user is `deleting` / ' +
   '`deleted` without a job (a consistency violation). Retry later with ' +
-  `the same \`${IDEMPOTENCY_KEY_HEADER}\`.`;
+  `the same \`${IDEMPOTENCY_KEY_HEADER}\``;
 
-/** The header both acceptance routes require; its value becomes the `jobId`. */
-const ApiIdempotencyKeyHeader = () =>
+/**
+ * The header of both acceptance routes; its value becomes the `jobId`.
+ * Required on `deletion-confirm`, optional on the admin `DELETE`.
+ */
+const ApiIdempotencyKeyHeader = ({ required }: { required: boolean }) =>
   ApiHeader({
     name: IDEMPOTENCY_KEY_HEADER,
-    required: true,
+    required,
     description:
       '32 lowercase hex characters from 16 random bytes, made by the ' +
       'client before the request. It becomes the `jobId`, so a lost 202 ' +
-      'does not lose the receipt. Retry with the same key.',
+      'does not lose the receipt. ' +
+      (required
+        ? 'Retry with the same key.'
+        : 'Without it the server generates the `jobId`; a retry then ' +
+          'returns the same job.'),
     schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
   });
 
@@ -563,8 +578,8 @@ export const ApiResendDeletionDocs = () =>
     ApiBody({ type: ResendDeletionChallengeDto }),
     ApiDeletionChallengeSendResponses(
       `${BAD_USER_ID_DESCRIPTION} Or \`bad_request\`: the body is not a JSON ` +
-        'object, repeats a key, has an unknown field or `challengeId` is ' +
-        'not a UUID; or the challenge is unknown, not yours, replaced, ' +
+        'object, repeats a key or `challengeId` is not a UUID (an unknown ' +
+        'field is ignored); or the challenge is unknown, not yours, replaced, ' +
         'confirmed or cancelled because you stopped being active.',
       `${DELETION_JOB_EXISTS_DESCRIPTION} (The challenge was consumed as ` +
         '`job_exists`.)',
@@ -581,18 +596,17 @@ export const ApiResendDeletionDocs = () =>
  */
 export const ApiConfirmDeletionDocs = () =>
   applyDecorators(
-    ApiIdempotencyKeyHeader(),
+    ApiIdempotencyKeyHeader({ required: true }),
     ApiBody({
       description:
         'Exactly one form: `{challengeId, code}` (OTP) or `{token}` (magic ' +
-        'link). Mixing them, or any other field, is a 400.',
+        'link). Mixing them is a 400; any other field is ignored.',
       schema: {
         oneOf: [
           {
             title: 'OTP',
             type: 'object',
             required: ['challengeId', 'code'],
-            additionalProperties: false,
             properties: {
               challengeId: {
                 type: 'string',
@@ -611,7 +625,6 @@ export const ApiConfirmDeletionDocs = () =>
             title: 'Magic link',
             type: 'object',
             required: ['token'],
-            additionalProperties: false,
             properties: {
               token: {
                 type: 'string',
@@ -666,15 +679,15 @@ export const ApiConfirmDeletionDocs = () =>
     ),
     ApiErrorResponse(
       503,
-      `${DELETION_UNAVAILABLE_DESCRIPTION} You stay \`active\` and the ` +
+      `${DELETION_UNAVAILABLE_DESCRIPTION}. You stay \`active\` and the ` +
         'challenge stays usable.',
     ),
   );
 
-/** `DELETE /users/{userId}`: the `Idempotency-Key` header, no body. */
+/** `DELETE /users/{userId}`: the optional `Idempotency-Key`, no body. */
 export const ApiAdminDeleteUserDocs = () =>
   applyDecorators(
-    ApiIdempotencyKeyHeader(),
+    ApiIdempotencyKeyHeader({ required: false }),
     ApiAcceptedResponse({
       type: DeletionAcceptedDto,
       description:
@@ -691,7 +704,8 @@ export const ApiAdminDeleteUserDocs = () =>
     }),
     ApiErrorResponse(
       400,
-      `${BAD_USER_ID_DESCRIPTION} Or ${IDEMPOTENCY_KEY_FORMAT_DESCRIPTION}`,
+      `${BAD_USER_ID_DESCRIPTION} Or ` +
+        OPTIONAL_IDEMPOTENCY_KEY_FORMAT_DESCRIPTION,
     ),
     ApiErrorResponse(
       404,
@@ -703,7 +717,10 @@ export const ApiAdminDeleteUserDocs = () =>
       `${KEY_CONFLICT_DESCRIPTION}, or ${LAST_RBAC_MANAGER_DESCRIPTION}.`,
     ),
     ApiRateLimitResponse('too many requests from this IP.'),
-    ApiErrorResponse(503, DELETION_UNAVAILABLE_DESCRIPTION),
+    ApiErrorResponse(
+      503,
+      `${DELETION_UNAVAILABLE_DESCRIPTION}, or without one.`,
+    ),
   );
 
 /**
@@ -771,11 +788,15 @@ const LIST_PERMISSION_DENIED_DESCRIPTION =
   '`permission_denied`: the user lacks `users@list`. Returned before the ' +
   'query is validated and before any user is read.';
 
+const LIST_DATE_TIME_RULE =
+  'UTC only (`Z`, no offset), at most 6 fraction digits, e.g. ' +
+  '`2026-01-31T00:00:00Z`.';
+
 const backticked = (values: readonly string[]) =>
   values.map((value) => `\`${value}\``).join(', ');
 
 /**
- * `GET /admin/users`: the cookie, the 7 query parameters (the only ones
+ * `GET /admin/users`: the cookie, the query parameters (the only ones
  * accepted), the page and every answer. The 400 comes after 401, 403 and
  * 429: the query pipe runs after every guard.
  */
@@ -807,7 +828,8 @@ export const ApiUsersListDocs = () =>
       name: 'searchBy',
       required: false,
       description:
-        'The one field to search; requires `q`. `id` is an exact match, ' +
+        'The one field to search; requires `q`, not allowed with `search`. ' +
+        '`id` is an exact match, ' +
         '`email` and `displayName` a case-insensitive prefix match.',
       schema: { type: 'string', enum: [...USER_LIST_SEARCH_BY_VALUES] },
     }),
@@ -825,10 +847,35 @@ export const ApiUsersListDocs = () =>
       schema: { type: 'string', minLength: 1 },
     }),
     ApiQuery({
+      name: 'search',
+      required: false,
+      description:
+        'Users whose `email` or `displayName` contains this text, ' +
+        'case-insensitive. Not allowed with `searchBy` or `q`. ' +
+        `${USER_LIST_SEARCH_MIN_LENGTH}–${EMAIL_MAX_LENGTH} characters after ` +
+        'trimming, no control characters. `%` and `_` are literal, not ' +
+        'wildcards.',
+      schema: { type: 'string', minLength: USER_LIST_SEARCH_MIN_LENGTH },
+    }),
+    ApiQuery({
       name: 'status',
       required: false,
       description: 'Only users with this status. All statuses when omitted.',
       schema: { type: 'string', enum: Object.values(UserStatus) },
+    }),
+    ApiQuery({
+      name: 'created_after',
+      required: false,
+      description: `Inclusive lower bound of \`createdAt\`. ${LIST_DATE_TIME_RULE}`,
+      schema: { type: 'string', format: 'date-time' },
+    }),
+    ApiQuery({
+      name: 'created_before',
+      required: false,
+      description:
+        'Exclusive upper bound of `createdAt`; must be after ' +
+        `\`created_after\`. ${LIST_DATE_TIME_RULE}`,
+      schema: { type: 'string', format: 'date-time' },
     }),
     ApiQuery({
       name: 'sort',
@@ -861,7 +908,9 @@ export const ApiUsersListDocs = () =>
       400,
       '`bad_request`: an unknown or repeated parameter, an empty `cursor`, ' +
         `\`limit\` outside 1–${USER_LIST_MAX_LIMIT}, \`searchBy\` without ` +
-        '`q` (or the reverse), `q` breaking its field rule, or a value ' +
+        '`q` (or the reverse), `q` or `search` breaking its rule, `search` ' +
+        'together with `searchBy` or `q`, a date that is not UTC, ' +
+        '`created_after` not before `created_before`, or a value ' +
         `outside the enums (${backticked(USER_LIST_SEARCH_BY_VALUES)}; ` +
         `${backticked(Object.values(UserStatus))}; ` +
         `${backticked(USER_LIST_SORT_VALUES)}; ` +

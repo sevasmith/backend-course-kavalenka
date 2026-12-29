@@ -47,6 +47,13 @@ export function createS3Client(
       secretAccessKey: requireSetting(config, 'STORAGE_S3_SECRET_ACCESS_KEY'),
     },
     maxAttempts: S3_MAX_ATTEMPTS,
+    // By default the SDK adds a CRC32 to every upload. For a stream it can
+    // only come after the body, so the SDK drops `Content-Length` and sends
+    // the `aws-chunked` format, which many S3-compatible servers don't
+    // support. Without the extra checksum a stream is sent as plain bytes
+    // with `Content-Length`; a `Buffer` is still covered by the SHA-256 in
+    // the request signature.
+    requestChecksumCalculation: 'WHEN_REQUIRED',
     requestHandler: {
       connectionTimeout: timeoutMs,
       requestTimeout: timeoutMs,

@@ -21,7 +21,7 @@ export class UserListPageResponse {
     nullable: true,
     description:
       'Opaque signed cursor of the next page; send it back as `cursor` with ' +
-      'the same `limit`, `searchBy`, `q`, `status`, `sort` and `order`. ' +
+      'the same `limit`, filters, `sort` and `order`. ' +
       'Valid for 15 minutes from the first page. `null` on the last page.',
     example: 'eyJ2IjoxLCJraWQiOiJrMSJ9.c2lnbmF0dXJl',
   })

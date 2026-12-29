@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { HealthCheckService, HealthCheckResult } from '@nestjs/terminus';
+import { HealthCheckService } from '@nestjs/terminus';
 
 import { UserDataErasersHealthIndicator } from '@/core/erasure/user-data-erasers.health';
 import { RbacPolicyHealthIndicator } from '@/modules/rbac/rbac-policy.health';
@@ -17,13 +17,6 @@ export class HealthService {
     private readonly transformationsUserRole: TransformationsUserRoleHealthIndicator,
     private readonly transformationHistoryCursorKeys: TransformationHistoryCursorKeysHealthIndicator,
   ) {}
-
-  getEmptyResponse(): HealthCheckResult {
-    return {
-      status: 'ok',
-      details: {},
-    };
-  }
 
   checkHealth() {
     return this.healthCheckService.check([

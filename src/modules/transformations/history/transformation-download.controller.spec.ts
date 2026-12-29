@@ -1,13 +1,19 @@
 import { Readable } from 'node:stream';
 
-import { NotFoundException, RequestMethod } from '@nestjs/common';
-import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import {
+  BadRequestException,
+  NotFoundException,
+  RequestMethod,
+} from '@nestjs/common';
+import {
+  METHOD_METADATA,
+  PATH_METADATA,
+  ROUTE_ARGS_METADATA,
+} from '@nestjs/common/constants';
 import type { FastifyReply } from 'fastify';
 
-import {
-  PARAM_FORMAT_KEY,
-  type ParamFormatRules,
-} from '@/core/http/param-format.guard';
+import { PARAM_FORMAT_KEY } from '@/core/http/param-format.guard';
+import { ParamFormatPipe } from '@/core/http/param-format.pipe';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
 import { TransformationDownloadController } from './transformation-download.controller';
 import type { TransformationDownloadService } from './transformation-download.service';
@@ -28,10 +34,10 @@ describe('TransformationDownloadController', () => {
     open.mockReset();
   });
 
-  it('is GET /transformations/history/:itemId/download', () => {
+  it('is GET /api/transformations/history/:itemId/download', () => {
     expect(
       Reflect.getMetadata(PATH_METADATA, TransformationDownloadController),
-    ).toBe('transformations');
+    ).toBe('api/transformations');
     expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(
       'history/:itemId/download',
     );
@@ -55,11 +61,25 @@ describe('TransformationDownloadController', () => {
     [`${ITEM}\n`, false],
     [ITEM.replaceAll('-', ''), false],
   ])('checks the itemId format: %j → %s', (itemId, valid) => {
-    const rules = Reflect.getMetadata(
-      PARAM_FORMAT_KEY,
-      handler,
-    ) as ParamFormatRules;
-    expect(rules.itemId.test(itemId)).toBe(valid);
+    const args = Reflect.getMetadata(
+      ROUTE_ARGS_METADATA,
+      TransformationDownloadController,
+      'downloadOwn',
+    ) as Record<string, { data?: string; pipes?: ParamFormatPipe[] }>;
+    const pipe = Object.values(args).find((arg) => arg.data === 'itemId')
+      ?.pipes?.[0] as ParamFormatPipe;
+    const check = () =>
+      pipe.transform(itemId, { type: 'param', data: 'itemId' });
+
+    if (valid) {
+      expect(check()).toBe(itemId);
+    } else {
+      expect(check).toThrow(BadRequestException);
+    }
+  });
+
+  it('has no format check before authentication', () => {
+    expect(Reflect.getMetadata(PARAM_FORMAT_KEY, handler)).toBeUndefined();
   });
 
   it("sends the actor's file as a private attachment", async () => {

@@ -31,10 +31,11 @@ export type UsersListFailureReason =
 
 /**
  * One `GET /admin/users` request. Ids, fixed names and numbers only: there
- * is no field for `q`, the cursor, the `status` value, an email, a name,
- * `photoUrl`, the items or the URL, so none of them can be logged by
- * accident. For search analytics the theory allows `searchBy`, the presence
- * of `status` (its name in `params`), `sort`, `order` and `limit`.
+ * is no field for `q`, `search`, the cursor, the `status` value, the dates,
+ * an email, a name, `photoUrl`, the items or the URL, so none of them can be
+ * logged by accident. For search analytics the theory allows `searchBy`, the
+ * presence of `status` (its name in `params`), `sort`, `order` and `limit`;
+ * `search`, `created_after` and `created_before` are logged like `status`.
  */
 export interface UsersListAuditEvent {
   actorUserId: string;

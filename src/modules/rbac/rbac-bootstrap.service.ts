@@ -79,7 +79,10 @@ const BOOTSTRAP_ROLES: Record<string, readonly BootstrapGrant[]> = {
  */
 export type RbacBootstrapOutcome =
   | { status: 'already_initialized' }
-  | { status: 'skipped'; reason: 'admin_not_configured' | 'admin_not_found' }
+  | {
+      status: 'skipped';
+      reason: 'admin_not_configured' | 'admin_not_found' | 'admin_not_active';
+    }
   | {
       status: 'initialized';
       adminUserId: string;
@@ -90,8 +93,10 @@ export type RbacBootstrapOutcome =
 /**
  * Creates the initial RBAC policy once, at startup, when RBAC is empty.
  *
- * Without an admin the bootstrap is skipped, not run partly: a non-empty RBAC
- * is never bootstrapped again, so nobody could ever get `rbac@manage`.
+ * Without an active admin the bootstrap is skipped, not run partly: a
+ * non-empty RBAC is never bootstrapped again, so nobody could ever use
+ * `rbac@manage`. A pending, blocked or deleted user can't log in, so making
+ * them the only admin would end the same way.
  *
  * It runs in `onModuleInit`: Nest finishes that hook in every module before
  * any `onApplicationBootstrap`, so the first policy snapshot load sees the
@@ -131,7 +136,7 @@ export class RbacBootstrapService implements OnModuleInit {
       case 'skipped':
         this.logger.warn(
           `RBAC bootstrap skipped, reason=${outcome.reason}. ` +
-            'Set RBAC_BOOTSTRAP_ADMIN_USER_ID to an existing user and restart.',
+            'Set RBAC_BOOTSTRAP_ADMIN_USER_ID to an active user and restart.',
         );
         break;
       case 'initialized':
@@ -169,8 +174,15 @@ export class RbacBootstrapService implements OnModuleInit {
     if (!adminUserId) {
       return { status: 'skipped', reason: 'admin_not_configured' };
     }
-    if (!(await this.usersRepository.existsBy({ id: adminUserId }))) {
+    const admin = await this.usersRepository.findOne({
+      select: { id: true, status: true },
+      where: { id: adminUserId },
+    });
+    if (!admin) {
       return { status: 'skipped', reason: 'admin_not_found' };
+    }
+    if (admin.status !== UserStatus.ACTIVE) {
+      return { status: 'skipped', reason: 'admin_not_active' };
     }
 
     const permissions = await this.createPermissions();

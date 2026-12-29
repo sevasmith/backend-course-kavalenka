@@ -7,8 +7,9 @@ import { TextFormatError } from './text-format-error';
  * The result limit for the text formats (2.1: at most 50 MiB → 413),
  * checked **before** the writer runs.
  *
- * Why: the writers build the whole result in memory, and the output stream
- * only sees it afterwards. A small input can expand a lot. In a 6 MiB CSV
+ * Why: most writers build the whole result in memory, and the output stream
+ * only sees it afterwards. (CSV → JSON is written record by record and stops
+ * at the limit by itself, `writeJsonArray`.) A small input can expand a lot. In a 6 MiB CSV
  * with long column names and empty rows, JSON, YAML and XML repeat every
  * name in every row, so the result is gigabytes. So does a YAML alias
  * (`*a`) used many times. Building that first spends the memory and the

@@ -32,8 +32,8 @@ import {
  *   has a result to save.
  *
  * The two partial indexes serve the 2.4 workers and only hold the rows
- * they look for, so they stay small: the save worker reads `pending` rows,
- * oldest first; the saved-file retention finds expired deadlines.
+ * they look for, so they stay small: the save worker finds rows that are
+ * `pending` for too long; the saved-file retention finds expired deadlines.
  *
  * Formats are `text`, not an enum: a new pair (2.0 scenario 3) must not
  * need a schema change. The registry decides which formats are valid.

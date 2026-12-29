@@ -14,7 +14,7 @@ import { TransformationDownloadAuditInterceptor } from './transformation-downloa
 import { TransformationDownloadController } from './transformation-download.controller';
 import { TransformationDownloadService } from './transformation-download.service';
 
-const SELF = '/transformations/history/{itemId}/download';
+const SELF = '/api/transformations/history/{itemId}/download';
 const ADMIN = '/admin/users/{userId}/transformations/history/{itemId}/download';
 
 /**
@@ -126,6 +126,8 @@ describe('Transformation download OpenAPI document', () => {
         });
       }
       expect(text(path, '400')).toContain('`itemId`');
+      expect(text(path, '400')).toContain('Checked after the rights');
+      expect(text(path, '400')).not.toContain('before authentication');
       expect(text(path, '401')).toContain('`invalid_session`');
       expect(text(path, '403')).toContain('`permission_denied`');
       expect(text(path, '404')).toContain('`not_found`');

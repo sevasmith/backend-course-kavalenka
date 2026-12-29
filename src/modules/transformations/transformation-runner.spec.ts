@@ -3,9 +3,11 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 
 import {
   GatewayTimeoutException,
+  PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 
@@ -45,10 +47,14 @@ const SLOW_SVG =
 function createRunner({
   timeoutMs = NORMAL_TIMEOUT_MS,
   processes = 2,
+  maxWaiting = 10,
+  maxHeapMb = 512,
 } = {}): TransformationRunner {
   const values: Record<string, number> = {
     TRANSFORMATION_TIMEOUT_MS: timeoutMs,
     TRANSFORMATION_WORKER_POOL_SIZE: processes,
+    TRANSFORMATION_MAX_WAITING: maxWaiting,
+    TRANSFORMATION_WORKER_MAX_HEAP_MB: maxHeapMb,
   };
   const config = { get: (key: string) => values[key] } as ConfigService;
   return new TransformationRunner(config);
@@ -233,6 +239,106 @@ describe('TransformationRunner', () => {
     expect(instance['processes'].size).toBe(0);
   });
 
+  describe('heap limit', () => {
+    /** A stand-in process that dies the way the test says. */
+    function fakeProcess(stderr = new PassThrough()) {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1,
+        stderr,
+        send: () => true,
+        kill: () => true,
+      });
+      jest
+        .spyOn(childProcess, 'fork')
+        .mockReturnValueOnce(child as unknown as childProcess.ChildProcess);
+      return child;
+    }
+
+    it('is 413 payload_too_large when the file needs more, and frees the slot', async () => {
+      const instance = runner({ processes: 1, maxHeapMb: 256 });
+
+      const error = await instance
+        .run(await job(fakes.fillsHeap))
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(PayloadTooLargeException);
+      expect((error as PayloadTooLargeException).getResponse()).toEqual({
+        code: 'payload_too_large',
+        message:
+          'The file needs too much memory to convert: send a smaller or simpler file',
+      });
+      expect(instance['usedSlots']).toBe(0);
+      expect(instance['processes'].size).toBe(0);
+      await expect(
+        instance.run(await job(fakes.upperCase)),
+      ).resolves.toMatchObject({ outcome: 'success' });
+    });
+
+    it('stays a crash when native code aborts with the same signal', async () => {
+      const instance = runner();
+
+      const run = instance.run(await job(fakes.abortsItself));
+      const [child] = instance['processes'];
+
+      await expect(run).rejects.toThrow(TransformerCrashedError);
+      expect(child.signalCode).toBe('SIGABRT');
+      expect(instance['usedSlots']).toBe(0);
+    });
+
+    it.each([
+      ['Reached heap limit', PayloadTooLargeException],
+      ['Ineffective mark-compacts near heap limit', PayloadTooLargeException],
+      ['CALL_AND_RETRY_LAST', PayloadTooLargeException],
+      ['invalid table size', TransformerCrashedError],
+      ['invalid array length', TransformerCrashedError],
+    ])('reads "%s", also cut between two chunks', async (reason, expected) => {
+      const child = fakeProcess();
+      const run = runner().run(await job(fakes.upperCase));
+      const message = `FATAL ERROR: ${reason} Allocation failed - JavaScript heap out of memory`;
+
+      child.stderr.write(`<--- Last few GCs --->\n${message.slice(0, 30)}`);
+      await new Promise((resolve) => setImmediate(resolve));
+      child.emit('exit', null, 'SIGABRT');
+      // The last bytes can come after `exit`.
+      child.stderr.end(`${message.slice(30)}\n----- Native stack trace -----`);
+
+      await expect(run).rejects.toThrow(expected);
+    });
+
+    it('does not trust the message without an abort', async () => {
+      const child = fakeProcess();
+      const run = runner().run(await job(fakes.upperCase));
+
+      child.stderr.write(
+        'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n',
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      child.emit('exit', 1, null);
+
+      await expect(run).rejects.toThrow(TransformerCrashedError);
+    });
+
+    it('does not wait long for a stderr that never ends', async () => {
+      const child = fakeProcess();
+      const instance = runner();
+      const run = instance.run(await job(fakes.upperCase));
+      const startedAt = Date.now();
+
+      child.emit('exit', null, 'SIGABRT');
+
+      await expect(run).rejects.toThrow(TransformerCrashedError);
+      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      expect(child.stderr.destroyed).toBe(true);
+      expect(instance['usedSlots']).toBe(0);
+    });
+
+    it('does not let a full stderr block the process', async () => {
+      await expect(
+        runner().run(await job(fakes.floodsStderr)),
+      ).resolves.toMatchObject({ outcome: 'success' });
+    });
+  });
+
   describe('timeout', () => {
     it('keeps an answer that arrived before the limit, however slow the exit', async () => {
       // A stand-in process: it answers at once, but takes longer than the
@@ -353,6 +459,95 @@ describe('TransformationRunner', () => {
       await expect(stat(waitingJob.outputPath)).rejects.toMatchObject({
         code: 'ENOENT',
       });
+      expect(instance['waiting']).toHaveLength(0);
+    });
+  });
+
+  describe('waiting limit', () => {
+    it('is 503 at once over the limit, and accepts again when a slot is freed', async () => {
+      const instance = runner({ processes: 1, maxWaiting: 1 });
+      const refusedJob = await job(fakes.upperCase);
+      const running = instance.run(await job(fakes.upperCase));
+      const waiting = instance.run(await job(fakes.upperCase));
+
+      const error = await instance
+        .run(refusedJob)
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ServiceUnavailableException);
+      expect(
+        (error as ServiceUnavailableException).getResponse(),
+      ).toMatchObject({ code: 'service_unavailable' });
+      // At once: the running job has not even finished.
+      expect(instance['processes'].size).toBe(1);
+      expect(instance['waiting']).toHaveLength(1);
+
+      await expect(running).resolves.toMatchObject({ outcome: 'success' });
+      const next = instance.run(refusedJob);
+      await expect(waiting).resolves.toMatchObject({ outcome: 'success' });
+      await expect(next).resolves.toMatchObject({ outcome: 'success' });
+      expect(instance['usedSlots']).toBe(0);
+    });
+
+    it('gives the place of a timed-out waiting job to the next one', async () => {
+      // A stand-in process that holds the only slot until the test ends it.
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1,
+        send: () => true,
+        kill: () => true,
+      });
+      jest
+        .spyOn(childProcess, 'fork')
+        .mockReturnValueOnce(child as unknown as childProcess.ChildProcess);
+      const instance = runner({ timeoutMs: 100, processes: 1, maxWaiting: 1 });
+      const running = instance.run(await job(fakes.upperCase));
+
+      for (let i = 0; i < 2; i += 1) {
+        // 504 after its own wait, not 503.
+        await expect(instance.run(await job(fakes.upperCase))).rejects.toThrow(
+          GatewayTimeoutException,
+        );
+      }
+
+      child.emit('exit', null, 'SIGKILL');
+      await expect(running).rejects.toThrow(GatewayTimeoutException);
+      expect(instance['usedSlots']).toBe(0);
+    });
+
+    it('lets no job wait when the limit is 0', async () => {
+      const instance = runner({ processes: 1, maxWaiting: 0 });
+      const work = await job(fakes.upperCase);
+      const running = instance.run(await job(fakes.upperCase));
+
+      await expect(instance.run(work)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      await expect(running).resolves.toMatchObject({ outcome: 'success' });
+      await expect(instance.run(work)).resolves.toMatchObject({
+        outcome: 'success',
+      });
+    });
+
+    it('leaves no slot or place taken after a shutdown with a full line', async () => {
+      const instance = createRunner({ processes: 1, maxWaiting: 1 });
+      const jobs = [
+        await job(fakes.busyLoop),
+        await job(fakes.upperCase),
+        await job(fakes.upperCase),
+      ];
+      const outcomes = Promise.allSettled(
+        jobs.map((work) => instance.run(work)),
+      );
+
+      await instance.onModuleDestroy();
+
+      const [, waiting, refused] = await outcomes;
+      for (const outcome of [waiting, refused]) {
+        expect((outcome as PromiseRejectedResult).reason).toBeInstanceOf(
+          ServiceUnavailableException,
+        );
+      }
+      expect(instance['usedSlots']).toBe(0);
       expect(instance['waiting']).toHaveLength(0);
     });
   });

@@ -61,8 +61,8 @@ type UsersReadRequest = AuthenticatedRequest & {
  *   the limit is "own profile and photo", not each of them.
  * - It counts after `users@read` passed, so refused requests are not counted.
  *
- * The counters live in the same storage as the other throttlers (process
- * memory): with several instances each one counts on its own.
+ * The counters live in the same storage as the other throttlers
+ * (PostgreSQL), so all instances count together.
  */
 @Injectable()
 export class UsersReadThrottleGuard implements CanActivate {

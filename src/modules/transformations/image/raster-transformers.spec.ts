@@ -364,6 +364,8 @@ describe('raster transformers', () => {
       const settings: Record<string, number> = {
         TRANSFORMATION_TIMEOUT_MS: 30_000,
         TRANSFORMATION_WORKER_POOL_SIZE: 1,
+        TRANSFORMATION_MAX_WAITING: 1,
+        TRANSFORMATION_WORKER_MAX_HEAP_MB: 512,
       };
       const runner = new TransformationRunner({
         get: (key: string) => settings[key],

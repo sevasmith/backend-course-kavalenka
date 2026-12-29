@@ -20,7 +20,7 @@ export const USERS_READ_OPERATION_KEY = 'users:readOperation';
  * Why a read failed. Only fixed names: never the error message, which may
  * contain the query, a path or a bucket.
  * - `database`: the users DB failed (503);
- * - `storage`: storage could not answer (503);
+ * - `storage`: storage could not answer, or failed before the first byte (503);
  * - `photo_object_missing`: the DB has a `photo_key`, storage has no object
  *   (the row and the object disagree: a data problem, not an outage; 503);
  * - `storage_stream`: storage failed while the photo was being sent; the

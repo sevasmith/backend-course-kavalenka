@@ -246,7 +246,8 @@ export class TransformationService {
           : NOT_REQUESTED;
 
       // An attempt that is not in the history is not returned (§1.3.2),
-      // and no worker would ever find its waiting copy.
+      // and nobody needs its waiting copy. If this delete fails, the save
+      // worker removes the copy later as an orphan.
       const discard = async (): Promise<void> => {
         if (outcome.status === TransformationStatus.SUCCESS) {
           await outcome.result.close().catch(() => undefined);
@@ -432,9 +433,9 @@ export class TransformationService {
         result: handle,
       };
     } catch (error) {
-      // 504 from the runner, 413 from `checkResult`, a crashed
-      // transformer (→ neutral 500), a library that can't load or the app
-      // shutting down (503).
+      // 504 or 413 (the heap limit) from the runner, 413 from `checkResult`,
+      // a crashed transformer (→ neutral 500), a library that can't load,
+      // too many waiting jobs or the app shutting down (503).
       return failed(error);
     }
   }

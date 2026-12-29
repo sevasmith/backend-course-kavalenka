@@ -8,6 +8,7 @@ import {
   SwaggerModule,
 } from '@nestjs/swagger';
 
+import { ConfigService } from '@/core/config/config.service';
 import {
   ApiErrorResponseDto,
   RateLimitErrorDto,
@@ -25,13 +26,18 @@ export const REFRESH_TOKEN_COOKIE = 'refresh_token';
 
 /**
  * Builds the OpenAPI document from the controllers and DTO decorators and
- * serves it with Swagger UI.
+ * serves it with Swagger UI. In production it does nothing, so `/docs` and
+ * `/docs-json` are ordinary 404s: a map of the whole API, admin routes
+ * included, only helps an attacker there.
  *
  * These routes are registered on Fastify directly, not as Nest controllers,
  * so the RBAC guard and the startup route scan don't apply to them: the
- * docs are public. They contain the API's shape only, no data.
+ * docs are public wherever they are served.
  */
 export function setupOpenApi(app: INestApplication): void {
+  if (app.get(ConfigService).get('NODE_ENV') === 'production') {
+    return;
+  }
   SwaggerModule.setup(OPENAPI_PATH, app, buildOpenApiDocument(app));
 }
 
@@ -87,8 +93,9 @@ export const ApiErrorResponse = (status: number, description?: string) =>
 
 /**
  * 429 with `retryAfterSeconds` when the wait is known. The global limit
- * (`THROTTLE_GLOBAL_*`, per IP) applies to every route, so every route can
- * return it; `description` adds the route's own limits.
+ * (`THROTTLE_GLOBAL_*`, per IP) applies to every route without a limit that
+ * replaces it, so every route can return 429; `description` names the route's
+ * own limits.
  */
 export const ApiRateLimitResponse = (description?: string) =>
   ApiResponse({

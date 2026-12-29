@@ -420,6 +420,9 @@ describe('UserListCursorCodec', () => {
         ['status', { status: UserStatus.BLOCKED }],
         ['sort', { sort: 'id' }],
         ['order', { order: 'asc' }],
+        ['searchText', { searchText: 'bob' }],
+        ['createdAfter', { createdAfter: '2026-01-01T00:00:00.000000Z' }],
+        ['createdBefore', { createdBefore: '2026-01-01T00:00:00.000000Z' }],
       ])('a query with another %s', (_field, change) => {
         expectInvalid(() => codec.decode(cursor, { ...query, ...change }, now));
       });

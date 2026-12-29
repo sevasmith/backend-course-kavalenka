@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 
 import { apiError, ErrorCode } from '@/core/http/api-error';
-import { ParamFormat } from '@/core/http/param-format.guard';
+import { ParamFormatPipe } from '@/core/http/param-format.pipe';
 import { RequirePermission } from '@/modules/rbac/rbac.decorators';
 import { USER_ID_PATTERN } from '@/modules/users/user-id';
 import { UsersService } from '@/modules/users/users.service';
@@ -24,13 +24,14 @@ import { TransformationHistoryService } from './transformation-history.service';
  * `GET /admin/users/{userId}/transformations/history`).
  *
  * The order of checks is the point of this route:
- * 1. `ParamFormatGuard`: the `userId` format, or 400 (as in 1.4).
- * 2. `AccessCheckGuard`: access cookie and an `active` actor, or 401.
- * 3. `RbacGuard`: `transformations@history_any`, or 403
+ * 1. `AccessCheckGuard`: access cookie and an `active` actor, or 401.
+ * 2. `RbacGuard`: `transformations@history_any`, or 403
  *    `permission_denied`.
- * 3a. `TransformationHistoryThrottleGuard`: 60 per actor a minute, shared
+ * 3. `TransformationHistoryThrottleGuard`: 60 per actor a minute, shared
  *    with the Self route (429).
- * 4. `TransformationHistoryParamsPipe`: the same query rules as Self (400).
+ * 4. The pipes, both 400: `ParamFormatPipe` for the `userId` format (the
+ *    1.4 one) and `TransformationHistoryParamsPipe` with the same query
+ *    rules as Self.
  * 5. Only now the target lookup: 404 when there is no such user.
  * 6. The same service, cursor and page as Self, with the target as owner.
  *
@@ -49,7 +50,6 @@ import { TransformationHistoryService } from './transformation-history.service';
  * shares nothing with the user list and everything with Self history.
  */
 @Controller('admin/users')
-@ParamFormat({ userId: USER_ID_PATTERN })
 export class AdminTransformationHistoryController {
   constructor(
     private readonly users: UsersService,
@@ -63,7 +63,7 @@ export class AdminTransformationHistoryController {
   @TransformationHistoryAudit('admin')
   @ApiAdminTransformationHistoryDocs()
   async userHistory(
-    @Param('userId') userId: string,
+    @Param('userId', new ParamFormatPipe(USER_ID_PATTERN)) userId: string,
     @Query(TransformationHistoryParamsPipe)
     params: TransformationHistoryParams,
   ): Promise<TransformationHistoryPage> {

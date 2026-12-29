@@ -57,7 +57,7 @@ describe('Auth OpenAPI document', () => {
       ['201', '202', '400', '403', '409', '429', '503'].sort(),
     );
     expect(statuses('/auth/register/confirm')).toEqual(
-      ['200', '400', '403', '429'].sort(),
+      ['200', '400', '403', '429', '503'].sort(),
     );
     expect(statuses('/auth/register/resend')).toEqual(
       ['202', '400', '403', '429', '503'].sort(),
@@ -70,8 +70,27 @@ describe('Auth OpenAPI document', () => {
       ['attemptId', 'code', 'token'].sort(),
     );
     expect(schemaFields('ResendRegistrationDto')).toEqual(['email']);
-    expect(schemaFields('RegisterResultDto')).toEqual(
-      ['email', 'id', 'status'].sort(),
+    // The same schema as `GET /users/{userId}`.
+    for (const [path, status] of [
+      ['/auth/register', '201'],
+      ['/auth/register/confirm', '200'],
+    ]) {
+      expect(response(path, status).content).toEqual({
+        'application/json': {
+          schema: { $ref: '#/components/schemas/UserProfileResponse' },
+        },
+      });
+    }
+    expect(schemaFields('UserProfileResponse')).toEqual(
+      [
+        'id',
+        'email',
+        'displayName',
+        'photoUrl',
+        'status',
+        'createdAt',
+        'updatedAt',
+      ].sort(),
     );
     expect(schemaFields('RegisterPendingResultDto')).toEqual(
       schemaFields('LoginConfirmationRequiredDto'),
@@ -150,6 +169,16 @@ describe('Auth OpenAPI document', () => {
         expect(codes.some((code) => description.includes(code))).toBe(true);
       }
     }
+  });
+
+  it.each([
+    '/auth/register',
+    '/auth/register/confirm',
+    '/auth/register/resend',
+  ])('documents the 503 of a failed database on %s', (path) => {
+    const { description } = post(path).responses['503'] as ResponseObject;
+    expect(description).toContain('`service_unavailable`');
+    expect(description).toMatch(/database is unavailable/);
   });
 
   it('marks only refresh as needing a cookie; login routes are public', () => {

@@ -66,7 +66,7 @@ describe('RegistrationChallengeService', () => {
     expect(challenge.secretHash).not.toContain(secret);
   });
 
-  it('creates a 32-byte base64url magic link token', async () => {
+  it('creates a 32-byte base64url magic link secret', async () => {
     const { challenge, secret } = await service.create(
       'user-id',
       RegistrationChallengeMethod.MAGIC_LINK,
@@ -87,24 +87,26 @@ describe('RegistrationChallengeService', () => {
     );
   });
 
-  it('finds an OTP attempt by id, only among OTP attempts, and locks the row', async () => {
-    await service.findOtpAttemptForUpdate('attempt-id');
+  it.each([
+    RegistrationChallengeMethod.OTP,
+    RegistrationChallengeMethod.MAGIC_LINK,
+  ])(
+    'finds a %s attempt by id, only among its own method, and locks the row',
+    async (method) => {
+      await service.findAttemptForUpdate('attempt-id', method);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { id: 'attempt-id', method },
+        lock: { mode: 'pessimistic_write' },
+      });
+    },
+  );
+
+  it('finds an attempt the same way without a lock', async () => {
+    await service.findAttempt('attempt-id', RegistrationChallengeMethod.OTP);
 
     expect(repository.findOne).toHaveBeenCalledWith({
       where: { id: 'attempt-id', method: RegistrationChallengeMethod.OTP },
-      lock: { mode: 'pessimistic_write' },
-    });
-  });
-
-  it('finds a magic link attempt by the HMAC of the token, not the token, and locks the row', async () => {
-    await service.findMagicLinkAttemptForUpdate('token');
-
-    expect(repository.findOne).toHaveBeenCalledWith({
-      where: {
-        secretHash: hmac('token'),
-        method: RegistrationChallengeMethod.MAGIC_LINK,
-      },
-      lock: { mode: 'pessimistic_write' },
     });
   });
 
@@ -120,8 +122,38 @@ describe('RegistrationChallengeService', () => {
 
   it('returns null when nothing matches', async () => {
     await expect(
-      service.findMagicLinkAttemptForUpdate('token'),
+      service.findAttemptForUpdate(
+        'attempt-id',
+        RegistrationChallengeMethod.MAGIC_LINK,
+      ),
     ).resolves.toBeNull();
+  });
+
+  describe('magic link token', () => {
+    const attemptId = '0b8e5a52-3c0f-4c1e-9c1a-2f1b6f9d4e7a';
+    const secret = 'A'.repeat(43);
+
+    it('builds and parses attemptId.secret', () => {
+      const token = service.buildMagicLinkToken(attemptId, secret);
+
+      expect(token).toBe(`${attemptId}.${secret}`);
+      expect(service.parseMagicLinkToken(token)).toEqual({ attemptId, secret });
+    });
+
+    it.each([
+      ['the old format: the secret alone', secret],
+      ['no separator', `${attemptId}${secret}`],
+      ['two separators', `${attemptId}.${secret}.x`],
+      ['attemptId is not a UUID', `not-a-uuid.${secret}`],
+      ['no attemptId', `.${secret}`],
+      ['no secret', `${attemptId}.`],
+      ['secret too short', `${attemptId}.${'A'.repeat(42)}`],
+      ['secret too long', `${attemptId}.${'A'.repeat(44)}`],
+      ['secret not base64url', `${attemptId}.${'+'.repeat(43)}`],
+      ['empty token', ''],
+    ])('returns null when %s', (_case, token) => {
+      expect(service.parseMagicLinkToken(token)).toBeNull();
+    });
   });
 
   describe('secretMatches', () => {

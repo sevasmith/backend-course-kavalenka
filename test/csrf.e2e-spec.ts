@@ -15,6 +15,7 @@ describe('CSRF and CORS (e2e)', () => {
   const password = 'secret12';
   const trusted = 'https://app.example.com';
   const untrusted = 'https://evil.example';
+  const apiOrigin = 'https://api.example.com';
 
   let app: NestFastifyApplication;
   let db: DataSource;
@@ -22,6 +23,7 @@ describe('CSRF and CORS (e2e)', () => {
   beforeAll(async () => {
     ({ app } = await createTestApp({
       TRUSTED_ORIGINS: trusted,
+      PUBLIC_API_BASE_URL: apiOrigin,
       REGISTRATION_EMAIL_CONFIRMATION_ENABLED: 'false',
       LOGIN_EMAIL_CONFIRMATION_ENABLED: 'false',
       THROTTLE_GLOBAL_LIMIT: '1000',
@@ -112,11 +114,25 @@ describe('CSRF and CORS (e2e)', () => {
     });
 
     it('accepts a same-origin request without the header', async () => {
-      await http()
-        .post('/auth/logout')
-        .set('Host', 'api.example.com')
-        .set('Origin', 'https://api.example.com')
-        .expect(204);
+      await http().post('/auth/logout').set('Origin', apiOrigin).expect(204);
+    });
+
+    it("rejects http:// on the API's own host when the API is https://", async () => {
+      expectCsrfRejected(
+        await http()
+          .post('/auth/logout')
+          .set('Host', 'api.example.com')
+          .set('Origin', 'http://api.example.com'),
+      );
+    });
+
+    it('does not take a matching Host header for the same origin', async () => {
+      expectCsrfRejected(
+        await http()
+          .post('/auth/logout')
+          .set('Host', 'evil.example')
+          .set('Origin', untrusted),
+      );
     });
 
     it('accepts a request without Origin (not from a browser)', async () => {

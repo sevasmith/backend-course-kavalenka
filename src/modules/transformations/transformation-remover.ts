@@ -130,6 +130,10 @@ export class TransformationRemover {
    * `pending` row may already be written but not recorded, and the copy of
    * an `available` one may have survived a failed delete. The copy goes
    * first, so the save worker can't start writing it again in between.
+   *
+   * A copy in another instance's waiting folder can't be reached from here.
+   * That instance's save worker deletes it once its row is gone
+   * (`ORPHAN_COPY_MIN_AGE_MS`), with the object if it wrote one meanwhile.
    */
   async deleteSavedObject(
     file: SavedFile,

@@ -14,7 +14,6 @@ import { Reflector } from '@nestjs/core';
 import type { FastifyReply } from 'fastify';
 import { Observable, tap } from 'rxjs';
 
-import { ErrorCode } from '@/core/http/api-error';
 import {
   elapsedMs,
   UsersReadUnavailableError,
@@ -29,7 +28,10 @@ import {
   TransformationHistoryScopeOf,
   usedFilterNames,
 } from './transformation-history-audit';
-import { TransformationHistoryCursorUnavailableError } from './transformation-history-cursor';
+import {
+  TransformationHistoryCursorInvalidError,
+  TransformationHistoryCursorUnavailableError,
+} from './transformation-history-cursor';
 import type { TransformationHistoryPage } from './transformation-history-item';
 import { parseTransformationHistoryParams } from './transformation-history-params';
 import { TransformationHistoryUnavailableError } from './transformation-history.service';
@@ -42,18 +44,18 @@ type Outcome = Pick<TransformationHistoryAuditEvent, 'result' | 'reason'>;
  * request, and passes the page or the error on unchanged.
  *
  * Nest runs interceptors after the guards and before the pipes, so this
- * sees the 400s of `TransformationHistoryParamsPipe`, the admin 404 and
- * everything the service throws:
+ * sees the 400s of the pipes, the admin 404 and everything the service
+ * throws:
  * - 200, with the page size and the number of items;
- * - 400 `invalid_params` and 400 `invalid_cursor`;
+ * - 400 `invalid_params` and `invalid_cursor` (the client gets
+ *   `bad_request` for both);
  * - 404 `not_found` (Admin only);
  * - 503 `cursor_key`, `hmac`, `database`, `query_timeout` and
  *   `target_lookup`.
  *
- * Refusals in the guards never get here and are logged there: the 400 for
- * the `userId` format by `ParamFormatGuard`, 401 by `AccessCheckGuard`,
- * 403 `permission_denied` and the RBAC 503 as `rbac.access.*` by
- * `RbacGuard`, 429 as `transformations.history` by
+ * Refusals in the guards never get here and are logged there: 401 by
+ * `AccessCheckGuard`, 403 `permission_denied` and the RBAC 503 as
+ * `rbac.access.*` by `RbacGuard`, 429 as `transformations.history` by
  * `TransformationHistoryThrottleGuard`.
  */
 @Injectable()
@@ -117,15 +119,12 @@ export class TransformationHistoryAuditInterceptor implements NestInterceptor {
 }
 
 function outcomeOf(error: unknown): Outcome {
+  // Before the general 400: it is one too, and has the same code.
+  if (error instanceof TransformationHistoryCursorInvalidError) {
+    return { result: HttpStatus.BAD_REQUEST, reason: 'invalid_cursor' };
+  }
   if (error instanceof BadRequestException) {
-    const response = error.getResponse() as { code?: unknown };
-    return {
-      result: HttpStatus.BAD_REQUEST,
-      reason:
-        response?.code === ErrorCode.INVALID_CURSOR
-          ? 'invalid_cursor'
-          : 'invalid_params',
-    };
+    return { result: HttpStatus.BAD_REQUEST, reason: 'invalid_params' };
   }
   if (error instanceof NotFoundException) {
     return { result: HttpStatus.NOT_FOUND, reason: 'not_found' };

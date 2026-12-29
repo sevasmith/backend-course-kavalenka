@@ -2,6 +2,7 @@ import { AsyncResource } from 'node:async_hooks';
 
 import {
   applyDecorators,
+  BadRequestException,
   CallHandler,
   ConflictException,
   ExecutionContext,
@@ -49,8 +50,8 @@ type Outcome = Pick<DownloadAuditEvent, 'result' | 'reason'>;
  * a file it includes the transfer. `size` is the size of the whole file,
  * for an aborted download too.
  *
- * Refusals in the guards never get here and are logged there: 400 by
- * `ParamFormatGuard`, 401 by `AccessCheckGuard`, 403 by `RbacGuard`.
+ * Refusals in the guards never get here and are logged there: 401 by
+ * `AccessCheckGuard`, 403 by `RbacGuard`.
  */
 @Injectable()
 export class TransformationDownloadAuditInterceptor implements NestInterceptor {
@@ -132,6 +133,10 @@ function whenSent(
 }
 
 function outcomeOf(error: unknown): Outcome {
+  // The only 400 of these routes: an id in a wrong format.
+  if (error instanceof BadRequestException) {
+    return { result: 'refused', reason: 'invalid_params' };
+  }
   if (error instanceof NotFoundException) {
     return { result: 'refused', reason: 'not_found' };
   }

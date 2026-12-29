@@ -574,9 +574,13 @@ describe('Users OpenAPI document', () => {
       );
     });
 
-    it.each([CONFIRM, ADMIN_DELETE])(
-      '%s %s requires Idempotency-Key and returns the receipt',
-      (method, path) => {
+    it.each([
+      [...CONFIRM, true] as const,
+      // Without it the server generates the `jobId`.
+      [...ADMIN_DELETE, false] as const,
+    ])(
+      '%s %s takes Idempotency-Key (required: %s) and returns the receipt',
+      (method, path, required) => {
         expect(headers(method, path)).toEqual(
           [CSRF_HEADER, IDEMPOTENCY_KEY_HEADER].sort(),
         );
@@ -585,10 +589,11 @@ describe('Users OpenAPI document', () => {
         );
         expect(key).toMatchObject({
           in: 'header',
-          required: true,
+          required,
           schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
         });
         expect(text(method, path, '400')).toContain(IDEMPOTENCY_KEY_HEADER);
+        expect(text(method, path, '400').includes('is missing')).toBe(required);
         expect(res(method, path, '202').content).toEqual(
           ref('DeletionAcceptedDto'),
         );
@@ -600,15 +605,16 @@ describe('Users OpenAPI document', () => {
     it('confirm takes either {challengeId, code} or {token}', () => {
       const body = op(...CONFIRM).requestBody as RequestBodyObject;
       const schema = body.content['application/json'].schema as {
-        oneOf: { required: string[]; additionalProperties: boolean }[];
+        oneOf: { required: string[]; additionalProperties?: boolean }[];
       };
       expect(schema.oneOf.map((form) => form.required)).toEqual([
         ['challengeId', 'code'],
         ['token'],
       ]);
-      expect(schema.oneOf.every((form) => !form.additionalProperties)).toBe(
-        true,
-      );
+      // Unknown fields are stripped, not a 400: the schema must allow them.
+      expect(
+        schema.oneOf.some((form) => form.additionalProperties === false),
+      ).toBe(false);
       expect(text(...CONFIRM, '401')).toContain('user_inactive');
       expect(text(...CONFIRM, '429')).toContain('attempts_exhausted');
     });

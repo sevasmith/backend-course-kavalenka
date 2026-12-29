@@ -45,8 +45,8 @@ export type UsersListLimit = 'actor' | 'ip';
  * A route guard, so it runs after the global chain: a 401 or a 403 is
  * decided first and never counted, and `request.user` is already set.
  *
- * The counters live in the shared throttler storage (process memory): with
- * several instances each one counts on its own.
+ * The counters live in the shared throttler storage (PostgreSQL), so all
+ * instances count together.
  */
 @Injectable()
 export class UsersListThrottleGuard implements CanActivate {

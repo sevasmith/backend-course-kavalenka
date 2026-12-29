@@ -64,7 +64,6 @@ describe('Authorization chain (e2e)', () => {
         TRUSTED_ORIGINS: trusted,
         REGISTRATION_EMAIL_CONFIRMATION_ENABLED: 'false',
         LOGIN_EMAIL_CONFIRMATION_ENABLED: 'false',
-        HEALTH_CHECK_ENABLED: 'true',
         THROTTLE_GLOBAL_LIMIT: '1000',
         THROTTLE_REGISTRATION_LIMIT: '1000',
         THROTTLE_LOGIN_LIMIT: '1000',

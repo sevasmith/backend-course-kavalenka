@@ -52,9 +52,10 @@ export type TransformationSaveStatus = Exclude<
 export const TransformationStorageErrorCode = {
   /** The copy for saving could not be put in the waiting area. */
   COPY_FAILED: 'copy_failed',
-  /** The waiting copy was gone when the save worker came for it. */
-  COPY_MISSING: 'copy_missing',
-  /** Storage kept failing until the row was too old to try again. */
+  /**
+   * The result was still not saved after the maximum age: storage kept
+   * failing, or the instance with the waiting copy, or the copy, is gone.
+   */
   SAVE_TIMED_OUT: 'save_timed_out',
   /** Saved, then deleted by the retention: its deadline passed. */
   EXPIRED: 'expired',

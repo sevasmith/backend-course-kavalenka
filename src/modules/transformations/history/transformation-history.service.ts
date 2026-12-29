@@ -118,7 +118,7 @@ export class TransformationHistoryService {
 
   /**
    * 1. A cursor is checked first, without the database: a bad one is a 400
-   *    `invalid_cursor` (a key ring that is not ready a 503), never a
+   *    `bad_request` (a key ring that is not ready a 503), never a
    *    database error.
    * 2. The page is read; any database error, the timeout included, is 503.
    *    Nothing partial is returned.

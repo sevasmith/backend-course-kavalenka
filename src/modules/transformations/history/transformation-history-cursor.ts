@@ -12,9 +12,9 @@ import {
   safeEqual,
 } from '@/core/cursor/cursor-encoding';
 import { apiError, ErrorCode } from '@/core/http/api-error';
+import { parseUtcDateTime } from '@/core/time/utc-date-time';
 import { TransformationHistoryCursorKeys } from './transformation-history-cursor-keys';
 import {
-  parseUtcDateTime,
   serializeTransformationHistoryQuery,
   TransformationHistoryQuery,
 } from './transformation-history-query';
@@ -94,10 +94,16 @@ interface TransformationHistoryCursorPayload extends TransformationHistoryCursor
   query: unknown[];
 }
 
-function invalidCursor(): BadRequestException {
-  return new BadRequestException(
-    apiError(ErrorCode.INVALID_CURSOR, 'The cursor is invalid or expired'),
-  );
+/**
+ * The 400 for any bad cursor. The body is the plain `bad_request`: theory
+ * 2.3 gives one 400 for the query, the period and the cursor, unlike 1.7
+ * with its own `invalid_cursor`. The class is how the audit log still tells
+ * a bad cursor from a bad query.
+ */
+export class TransformationHistoryCursorInvalidError extends BadRequestException {
+  constructor() {
+    super(apiError(ErrorCode.BAD_REQUEST, 'The cursor is invalid or expired'));
+  }
 }
 
 /**
@@ -221,7 +227,7 @@ export class TransformationHistoryCursorCodec {
 
   /**
    * Verifies a received cursor against the current canonical query. Every
-   * failure is the same 400 `invalid_cursor`, so the client can't learn
+   * failure is the same 400 `bad_request`, so the client can't learn
    * which check failed; only a key ring that is not ready, or an HMAC that
    * fails, is a 503.
    */
@@ -271,24 +277,24 @@ export class TransformationHistoryCursorCodec {
       throw new TransformationHistoryCursorUnavailableError('cursor_key');
     }
     if (cursor.length > MAX_CURSOR_LENGTH) {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
 
     const parts = cursor.split('.');
     if (parts.length !== 2) {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
     const [payloadSegment, signature] = parts;
     const payloadBytes = decodeBase64url(payloadSegment);
     if (!payloadBytes || !HMAC_BASE64URL.test(signature)) {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(payloadBytes.toString('utf8'));
     } catch {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
 
     // The kid is read before the signature is checked: it only picks the
@@ -296,13 +302,13 @@ export class TransformationHistoryCursorCodec {
     const kid = (parsed as { kid?: unknown } | null)?.kid;
     const key = typeof kid === 'string' ? this.keys.keyFor(kid) : undefined;
     if (!key || !safeEqual(signature, sign(payloadSegment, key))) {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
 
     // Signed by us, but still checked: an old or buggy version of the app
     // may have written something else.
     if (!isValidPayload(parsed)) {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
 
     const issuedAt = Date.parse(parsed.issuedAt);
@@ -312,7 +318,7 @@ export class TransformationHistoryCursorCodec {
       expiresAt - issuedAt !== HISTORY_CURSOR_TTL_MS ||
       now.getTime() >= expiresAt
     ) {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
 
     // Another `limit` or filter means another list: start a new first page.
@@ -320,7 +326,7 @@ export class TransformationHistoryCursorCodec {
       JSON.stringify(parsed.query) !==
       serializeTransformationHistoryQuery(query)
     ) {
-      throw invalidCursor();
+      throw new TransformationHistoryCursorInvalidError();
     }
 
     return {

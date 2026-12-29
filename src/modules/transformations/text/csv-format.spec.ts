@@ -1,7 +1,14 @@
 import { Readable } from 'node:stream';
+import { text as readText } from 'node:stream/consumers';
 
 import { TransformerErrorCode } from '../transformer.types';
-import { readCsv, writeCsv, type CsvTable } from './csv-format';
+import {
+  readCsv,
+  readCsvRecords,
+  writeCsv,
+  type CsvRecord,
+  type CsvTable,
+} from './csv-format';
 import { TextFormatError } from './text-format-error';
 
 /** The file as a byte stream, optionally cut into several chunks. */
@@ -105,27 +112,117 @@ describe('readCsv', () => {
   });
 });
 
+describe('readCsvRecords', () => {
+  it('gives records before it finds a bad one, then fails', async () => {
+    const seen: CsvRecord[] = [];
+    const read = async () => {
+      // Two chunks: the bad row is parsed after the first records are out.
+      for await (const record of readCsvRecords(
+        file('a,b\n1,2\n3,4\n', 'x\n'),
+      )) {
+        seen.push(record);
+      }
+    };
+    await expectBadRequest(read());
+    // How many good records come out before the error is not defined.
+    expect(seen[0]).toEqual({ a: '1', b: '2' });
+  });
+
+  it('gives the columns before the first record, also without records', async () => {
+    const events: unknown[] = [];
+    const onHeader = (columns: string[]) => events.push(columns);
+    for await (const record of readCsvRecords(file('b,a\n1,2\n'), onHeader)) {
+      events.push(record);
+    }
+    for await (const record of readCsvRecords(file('c\n'), onHeader)) {
+      events.push(record);
+    }
+    expect(events).toEqual([['b', 'a'], { b: '1', a: '2' }, ['c']]);
+  });
+
+  it('keeps characters and quotes split at every byte', async () => {
+    const bytes = Buffer.from('é,b\r\n"😀, ""é""\r\n",👩‍👧\r\n');
+    const seen: CsvRecord[] = [];
+    const input = Readable.from([...bytes].map((byte) => Buffer.from([byte])));
+    for await (const record of readCsvRecords(input)) {
+      seen.push(record);
+    }
+    expect(seen).toEqual([{ é: '😀, "é"\r\n', b: '👩‍👧' }]);
+  });
+
+  it('closes the input when the consumer stops early', async () => {
+    const input = Readable.from(
+      Array.from({ length: 1000 }, () => Buffer.from('a\n'.repeat(1000))),
+    );
+    for await (const record of readCsvRecords(input)) {
+      expect(record).toEqual({ a: 'a' });
+      break;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(input.destroyed).toBe(true);
+  });
+
+  it('passes on an error of the input as it is', async () => {
+    const failure = new Error('disk error');
+    const input = Readable.from(
+      (function* () {
+        yield Buffer.from('a\n1\n');
+        throw failure;
+      })(),
+    );
+    await expect(readCsv(input)).rejects.toBe(failure);
+  });
+});
+
 describe('writeCsv', () => {
-  it('writes the header and the rows with CRLF', () => {
-    expect(
-      writeCsv({
+  const write = (table: CsvTable) => readText(writeCsv(table));
+
+  it('writes the header and the rows with CRLF', async () => {
+    await expect(
+      write({
         columns: ['name', 'age'],
         rows: [{ name: 'Anna', age: '30' }],
       }),
-    ).toBe('name,age\r\nAnna,30\r\n');
+    ).resolves.toBe('name,age\r\nAnna,30\r\n');
   });
 
-  it('quotes fields with commas, quotes and line breaks', () => {
-    expect(
-      writeCsv({
+  it('quotes fields with commas, quotes and line breaks', async () => {
+    await expect(
+      write({
         columns: ['a', 'b'],
         rows: [{ a: 'x, y', b: 'say "hi"\nbye' }],
       }),
-    ).toBe('a,b\r\n"x, y","say ""hi""\nbye"\r\n');
+    ).resolves.toBe('a,b\r\n"x, y","say ""hi""\nbye"\r\n');
   });
 
-  it('writes a header-only table', () => {
-    expect(writeCsv({ columns: ['a', 'b'], rows: [] })).toBe('a,b\r\n');
+  it('writes a header-only table', async () => {
+    await expect(write({ columns: ['a', 'b'], rows: [] })).resolves.toBe(
+      'a,b\r\n',
+    );
+  });
+
+  it('keeps a lone surrogate as it is, for encodeUtf8 to refuse', async () => {
+    await expect(
+      write({ columns: ['a'], rows: [{ a: '\ud800' }] }),
+    ).resolves.toBe('a\r\n\ud800\r\n');
+  });
+
+  it('makes rows only as the consumer asks for them', async () => {
+    let made = 0;
+    const rows = {
+      *[Symbol.iterator]() {
+        for (; made < 100_000; made += 1) {
+          yield { a: 'x' };
+        }
+      },
+    } as unknown as CsvRecord[];
+
+    const pieces = writeCsv({ columns: ['a'], rows });
+    await pieces.next();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Only the small stream buffers are full.
+    expect(made).toBeLessThan(200);
+    await pieces.return(undefined);
   });
 
   it('round-trips through readCsv without losing anything', async () => {
@@ -136,7 +233,7 @@ describe('writeCsv', () => {
         { code: '', text: ' 😀 ' },
       ],
     };
-    await expect(readCsv(file(writeCsv(table)))).resolves.toEqual(table);
+    await expect(readCsv(file(await write(table)))).resolves.toEqual(table);
   });
 
   it.each<[string, CsvTable]>([
@@ -152,7 +249,7 @@ describe('writeCsv', () => {
         rows: [{ a: 1 as unknown as string }],
       },
     ],
-  ])('rejects %s', (_case, table) => {
-    expect(() => writeCsv(table)).toThrow(TextFormatError);
+  ])('rejects %s', async (_case, table) => {
+    await expectBadRequest(write(table));
   });
 });
