@@ -86,7 +86,13 @@ class SwitchableRunner {
 
 const runnerWithTimeout = (timeoutMs: number) =>
   new TransformationRunner({
-    get: (key: string) => (key === 'TRANSFORMATION_TIMEOUT_MS' ? timeoutMs : 2),
+    get: (key: string) =>
+      ({
+        TRANSFORMATION_TIMEOUT_MS: timeoutMs,
+        TRANSFORMATION_WORKER_POOL_SIZE: 2,
+        TRANSFORMATION_MAX_WAITING: 10,
+        TRANSFORMATION_WORKER_MAX_HEAP_MB: 512,
+      })[key],
   } as unknown as ConfigService);
 
 interface HistoryRow {

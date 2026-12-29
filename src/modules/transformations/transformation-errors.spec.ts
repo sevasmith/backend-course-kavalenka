@@ -48,6 +48,7 @@ describe('transformation errors', () => {
         'payload_too_large',
       ],
       [TransformationErrors.resultTooLarge(10), 413, 'payload_too_large'],
+      [TransformationErrors.tooMuchMemory(), 413, 'payload_too_large'],
       [
         TransformationErrors.unsupportedMediaType('Wrong type'),
         415,

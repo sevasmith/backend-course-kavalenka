@@ -146,7 +146,8 @@ export const ApiTransformationErrors = ({
     ApiErrorResponse(
       413,
       `\`payload_too_large\`: the file is over ${formatLimit(maxFileBytes)} ` +
-        '(reading stops at the limit), or the result is over its limit.',
+        '(reading stops at the limit), the result is over its limit, or the ' +
+        'file needs too much memory to convert (send a smaller or simpler one).',
     ),
     ApiErrorResponse(
       415,
@@ -164,7 +165,8 @@ export const ApiTransformationErrors = ({
           'the temporary area',
           ...(unavailable ? [unavailable] : []),
         ]) +
-        ' is unavailable; no result is returned. Or ' +
+        ' is unavailable, or too many transformations are waiting already ' +
+        '(try again later); no result is returned. Or ' +
         AUTHORIZATION_UNAVAILABLE_DESCRIPTION,
     ),
     ApiErrorResponse(

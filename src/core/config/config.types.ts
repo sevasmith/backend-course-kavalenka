@@ -187,6 +187,13 @@ export interface Config {
   TRANSFORMATION_TIMEOUT_MS: number;
   /** Number of worker processes that run transformers outside the app. */
   TRANSFORMATION_WORKER_POOL_SIZE: number;
+  /** Jobs that may wait for a free process (503 above it); 0: none wait. */
+  TRANSFORMATION_MAX_WAITING: number;
+  /**
+   * Heap limit of one worker process, MiB (413 above it). The processes
+   * together can use this times `TRANSFORMATION_WORKER_POOL_SIZE`.
+   */
+  TRANSFORMATION_WORKER_MAX_HEAP_MB: number;
 
   /**
    * Transformation history options (2.3)

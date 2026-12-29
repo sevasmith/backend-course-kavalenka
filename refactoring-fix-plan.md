@@ -9,7 +9,7 @@ The work from [`refactor-plan.md`](refactor-plan.md) that [`audit-fixes-plan.md`
 | 1 | R1, R2, R3 | S + S + S | [x] |
 | 2 | R4, R5 | L + S | [x] |
 | 3 | R6, R7 | M + S | [x] |
-| 4 | R8 | M | [ ] |
+| 4 | R8 | M | [x] |
 | 5 (optional) | R9 | L | [ ] |
 
 To start a session, write: **"Do session 1 from `refactoring-fix-plan.md`"**.
@@ -101,7 +101,7 @@ The [rules for every session](audit-fixes-plan.md#rules-for-every-session) are t
 
 **Check:** a photo whose storage fails before the first byte gives `503`, not a broken `200`.
 
-### [ ] R8. Limits of the transformation runner (M)
+### [x] R8. Limits of the transformation runner (M)
 
 **Source:** S5a and S5c, steps 5.3 and 5.4
 
@@ -144,3 +144,21 @@ Step 5.6 (`SKIP LOCKED` in the save worker) is dropped: after A8 every instance 
 - 2026-12-29: session 1 (R1, R2, R3) done: `HOST` (default `localhost`), checked with the running app on the network address; production refuses `POSTGRES_SYNCHRONIZE=true`; `COOKIE_SECRET` is gone (a leftover line in `.env` is harmless); three TypeScript flags on. `dotenv` was already a dependency. `platform-express` is now a dev dependency, because 11 specs need it; `npm ci --omit=dev` still installs it as an optional peer of `@nestjs/core`. Added `@types/pg`, which `noImplicitAny` needs.
 - 2026-12-29: session 2 (R4, R5) done: registration locks policy → user → challenge; `test/registration-concurrency.e2e-spec.ts` was written first and gave `40P01 deadlock detected` on the old code. A wrong code locks only its attempt. Not in the plan: `registerActive` (registration without confirmation) had the same problem with a block that also sets the same email; it now takes the policy lock first. A block closes an open deletion challenge as `user_inactive`; an accepted deletion still writes `job_exists`. A pending user can't be blocked (`409`), but the request still takes the locks.
 - 2026-12-29: session 3 (R6, R7) done: `isDatabaseUnavailable` in `src/core/database/pg-errors.ts` decides what is an outage (`503`); a taken email stays `409` and a bug, a deadlock or a cancelled query stays `500`. `AuthService.login` is broader (every non-HTTP error is `503`) and was left as it is. The photo is opened in `UserPhotoService.open`; a stream that failed before the first byte gave `500` in the test, not a broken `200`. Not tested: a connection lost exactly during `COMMIT`.
+- 2026-12-29: session 4 (R8) done: at most `TRANSFORMATION_MAX_WAITING=10` jobs wait, the next one gets `503`; `TRANSFORMATION_WORKER_MAX_HEAP_MB=4096` limits one process, and a file that reaches it gets `413 payload_too_large`. Another crash stays `500`.
+  - Measured on Node 26, 16 GB, one conversion at a time, 10 MiB input ("heap" is the smallest value tried that worked, "RSS" is the peak of the whole process without a limit):
+
+    | Input | Target | Time | Heap | RSS |
+    | --- | --- | --- | --- | --- |
+    | YAML, nested lists (`- -`), the heaviest | JSON | 24–26 s | 3840 MiB (3584: too slow, `504`) | 3947 MiB |
+    | YAML, `- a: 1` per line | XML | 26–29 s | 3072 MiB | 3598 MiB |
+    | YAML, ordinary records | JSON | 7 s | – | 972 MiB |
+    | CSV, 5 short columns | YAML | 28–29 s | 4096 MiB (1536: too slow, `504`; nothing between was tried) | 1734 MiB |
+    | CSV, ordinary records | JSON | 1.6 s | – | 97 MiB |
+    | JSON, a list of `{}` | YAML | 8–10 s | 1024 MiB | 1341 MiB |
+    | XML, small nested elements | YAML | 10–11 s | 768 MiB | 1203 MiB |
+    | SVG, about 350,000 shapes | PNG | 11 s | 1024 MiB | 1808 MiB |
+    | PNG 9.9 MiB | JPEG | 0.4 s | 64 MiB | 120 MiB |
+    | JPEG 7.1 MiB, 4096 × 4096 | PNG | 1.5 s | 64 MiB | 166 MiB |
+
+  - All these files convert with the defaults. Some unusual 10 MiB files already ran into the 30 s limit (`504`) before this change: YAML with `[a,a,…]` lists or very many different keys, and CSV → YAML with 1 or 2 tiny columns. On a slower server more of the heavy files will. The large-file check was run by hand; it is too slow for the test suite.
+  - The heap limit doesn't cover buffers or the memory of `sharp`: one invalid SVG used 2.7 GiB in total.

@@ -121,6 +121,8 @@ describe('Text transformations OpenAPI document', () => {
       expect(text('403')).toContain('transformations@convert');
       expect(text('403')).toContain('csrf_rejected');
       expect(text('413')).toContain('10 MiB');
+      expect(text('413')).toContain('too much memory');
+      expect(text('503')).toContain('waiting already');
       expect(text('415')).toContain('CSV → JSON');
       expect(text('415')).toContain('YAML → XML');
       expect(text('504')).toContain('gateway_timeout');

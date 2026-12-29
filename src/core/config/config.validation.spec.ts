@@ -1112,6 +1112,41 @@ describe('configValidationSchema', () => {
       expect(error?.message).toContain('TRANSFORMATION_WORKER_POOL_SIZE');
     });
 
+    it('defaults the runner limits to 10 waiting jobs and a 4 GiB heap', () => {
+      const value = parse(validEnv);
+
+      expect(value.TRANSFORMATION_MAX_WAITING).toBe(10);
+      expect(value.TRANSFORMATION_WORKER_MAX_HEAP_MB).toBe(4096);
+    });
+
+    it.each([
+      ['TRANSFORMATION_MAX_WAITING', '0', 0],
+      ['TRANSFORMATION_MAX_WAITING', '1000', 1000],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '128', 128],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '65536', 65536],
+    ] as const)('accepts %s=%s', (name, value, expected) => {
+      expect(parse({ ...validEnv, [name]: value })[name]).toBe(expected);
+    });
+
+    it.each([
+      ['TRANSFORMATION_MAX_WAITING', '-1'],
+      ['TRANSFORMATION_MAX_WAITING', '1.5'],
+      ['TRANSFORMATION_MAX_WAITING', '1001'],
+      ['TRANSFORMATION_MAX_WAITING', 'abc'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '0'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '127'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '512.5'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', '65537'],
+      ['TRANSFORMATION_WORKER_MAX_HEAP_MB', 'abc'],
+    ])('rejects %s=%s', (name, value) => {
+      const { error } = configValidationSchema.validate({
+        ...validEnv,
+        [name]: value,
+      });
+
+      expect(error?.message).toContain(name);
+    });
+
     it.each([
       ['the same as', './storage'],
       ['the same (other spelling) as', 'storage/'],

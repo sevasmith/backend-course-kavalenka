@@ -28,6 +28,25 @@ const PROCESS_EXEC_ARGV = PROCESS_FILE.endsWith('.ts')
   : [];
 
 /**
+ * V8's last words when the process hits its heap limit. The part before
+ * "JavaScript heap out of memory" differs ("Reached heap limit",
+ * "Ineffective mark-compacts near heap limit", "CALL_AND_RETRY_LAST", …). An
+ * "invalid array length" or "invalid table size" ends the same way but has
+ * nothing to do with the limit, so it stays a crash.
+ */
+const HEAP_LIMIT_MESSAGE =
+  /FATAL ERROR: (?!invalid )[^\n]{0,200}JavaScript heap out of memory/;
+
+/** The end of a chunk kept for the next one: longer than any such line. */
+const HEAP_MESSAGE_MAX_LENGTH = 256;
+
+/**
+ * How long to wait for the last stderr bytes of an aborted process. They are
+ * in the pipe already; the limit is for a pipe that something else holds open.
+ */
+const STDERR_END_TIMEOUT_MS = 1_000;
+
+/**
  * The transformer threw, broke its contract, or its process died. Nothing
  * about the cause is kept: it may hold library details that must never
  * reach a log or the client. The common service records a neutral code.
@@ -59,6 +78,13 @@ type Start = () => void;
  *   over that waits in memory for a free slot. This is not a job queue:
  *   nothing is stored, and the waiting request is still the client's open
  *   HTTP request.
+ * - At most `TRANSFORMATION_MAX_WAITING` jobs wait; one more is refused at
+ *   once (503). Each holds an upload on the disk, and at the end of a long
+ *   line it would only get a 504 anyway.
+ * - Each process has a heap limit, `TRANSFORMATION_WORKER_MAX_HEAP_MB`, so a
+ *   file that needs more memory ends its own process (413), not the server.
+ *   It covers JavaScript objects and strings, not buffers or the native
+ *   memory of `sharp`: only the file size, pixel and time limits hold those.
  * - The time limit counts from the `run()` call, waiting included: the
  *   client waits for both.
  * - On timeout the process is killed, and `run()` rejects only after it is
@@ -73,6 +99,8 @@ type Start = () => void;
 export class TransformationRunner implements OnModuleDestroy {
   private readonly timeoutMs: number;
   private readonly maxProcesses: number;
+  private readonly maxWaiting: number;
+  private readonly maxHeapMb: number;
 
   private usedSlots = 0;
   private readonly waiting: Start[] = [];
@@ -82,6 +110,8 @@ export class TransformationRunner implements OnModuleDestroy {
   constructor(config: ConfigService) {
     this.timeoutMs = config.get('TRANSFORMATION_TIMEOUT_MS');
     this.maxProcesses = config.get('TRANSFORMATION_WORKER_POOL_SIZE');
+    this.maxWaiting = config.get('TRANSFORMATION_MAX_WAITING');
+    this.maxHeapMb = config.get('TRANSFORMATION_WORKER_MAX_HEAP_MB');
   }
 
   /**
@@ -90,12 +120,22 @@ export class TransformationRunner implements OnModuleDestroy {
    * Rejects with:
    * - `GatewayTimeoutException` (504 `gateway_timeout`) when the time
    *   limit is over;
+   * - `PayloadTooLargeException` (413 `payload_too_large`) when the file
+   *   needs more memory than the process may use;
    * - `TransformerCrashedError` when the transformer threw or its process
-   *   died;
-   * - `ServiceUnavailableException` (503 `service_unavailable`) when the
-   *   transformer's library can't be loaded, or the app is shutting down.
+   *   died for another reason;
+   * - `ServiceUnavailableException` (503 `service_unavailable`) when too many
+   *   jobs wait already, the transformer's library can't be loaded, or the
+   *   app is shutting down.
    */
   run(job: TransformationJob): Promise<TransformerResult> {
+    if (
+      this.usedSlots >= this.maxProcesses &&
+      this.waiting.length >= this.maxWaiting
+    ) {
+      return Promise.reject(TransformationErrors.unavailable());
+    }
+
     return new Promise<TransformerResult>((resolve, reject) => {
       let child: ChildProcess | undefined;
       let timedOut = false;
@@ -120,6 +160,7 @@ export class TransformationRunner implements OnModuleDestroy {
         }
 
         let reply: ProcessReply | undefined;
+        let heapLimitReached = false;
         // Called once the process is gone and has released the temporary
         // files, or when it could not start at all.
         const finish = () => {
@@ -131,18 +172,21 @@ export class TransformationRunner implements OnModuleDestroy {
             resolve(reply.result);
           } else if (reply?.kind === 'unavailable') {
             reject(TransformationErrors.unavailable());
+          } else if (heapLimitReached) {
+            reject(TransformationErrors.tooMuchMemory());
           } else {
             reject(new TransformerCrashedError());
           }
         };
 
-        const current = startProcess();
+        const current = startProcess(this.maxHeapMb);
         if (!current) {
           finish();
           return;
         }
         child = current;
         this.processes.add(current);
+        const heapLimit = watchHeapLimit(current);
         current.once('message', (message: ProcessReply) => {
           reply = message;
           // The answer came in time, so the limit is over: it must not
@@ -152,9 +196,22 @@ export class TransformationRunner implements OnModuleDestroy {
           // library may have left a timer or a handle.
           kill(current);
         });
-        current.once('exit', () => {
+        current.once('exit', (code, signal) => {
           this.processes.delete(current);
-          finish();
+          // It ended by itself, so the limit no longer applies. After a
+          // timeout `timedOut` is set already.
+          clearTimeout(timer);
+          if (reply || timedOut || !isAbort(code, signal)) {
+            heapLimit.stop();
+            finish();
+            return;
+          }
+          // V8 aborts at the heap limit, but native code can abort too: only
+          // the message tells which it was.
+          void heapLimit.wasReached().then((reached) => {
+            heapLimitReached = reached;
+            finish();
+          });
         });
         current.send(job, (error) => {
           // The process can't get its job, so it would only sit there.
@@ -221,14 +278,15 @@ export class TransformationRunner implements OnModuleDestroy {
  *   JWT keys and the database password included. The libraries in it read
  *   files from strangers and need none of them.
  * - `stdio`: the libraries' own output is dropped, since it may describe
- *   the file. Only the message channel (`ipc`) stays.
+ *   the file. Besides the message channel (`ipc`) only `stderr` is open, and
+ *   only for `watchHeapLimit`: V8 has no other way to say why it aborted.
  */
-function startProcess(): ChildProcess | undefined {
+function startProcess(maxHeapMb: number): ChildProcess | undefined {
   try {
     const child = fork(PROCESS_FILE, [], {
-      execArgv: PROCESS_EXEC_ARGV,
+      execArgv: [`--max-old-space-size=${maxHeapMb}`, ...PROCESS_EXEC_ARGV],
       env: {},
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
     // Without a listener an `error` event would crash the app. A process
     // that did start always ends with `exit`, which the runner handles.
@@ -237,6 +295,57 @@ function startProcess(): ChildProcess | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Looks for V8's heap limit message in the process's stderr.
+ *
+ * All of it is read, so a full pipe never blocks the process, but only the
+ * answer and the last few characters are kept. The text itself may describe
+ * the file: it never reaches a log or the client.
+ */
+function watchHeapLimit({ stderr }: ChildProcess): {
+  /** The answer once stderr has ended, or after a short wait. */
+  wasReached(): Promise<boolean>;
+  /** Nobody needs the answer: closes our end of the pipe. */
+  stop(): void;
+} {
+  let found = false;
+  let tail = '';
+  stderr?.setEncoding('latin1');
+  stderr?.on('data', (chunk: string) => {
+    const text = tail + chunk;
+    found ||= HEAP_LIMIT_MESSAGE.test(text);
+    tail = text.slice(-HEAP_MESSAGE_MAX_LENGTH);
+  });
+  // A broken pipe only means there is no message.
+  stderr?.on('error', () => undefined);
+
+  const stop = () => {
+    stderr?.destroy();
+  };
+  return {
+    stop,
+    wasReached: () =>
+      new Promise((resolve) => {
+        const answer = () => {
+          clearTimeout(timer);
+          stop();
+          resolve(found);
+        };
+        const timer = setTimeout(answer, STDERR_END_TIMEOUT_MS);
+        if (!stderr || stderr.closed) {
+          answer();
+        } else {
+          stderr.once('close', answer);
+        }
+      }),
+  };
+}
+
+/** `abort()`: a signal, or its exit code where there are no signals. */
+function isAbort(code: number | null, signal: NodeJS.Signals | null): boolean {
+  return signal === 'SIGABRT' || code === 134;
 }
 
 /**

@@ -58,6 +58,7 @@ The database user must own the database, or have the `CREATE` right on it: the a
 - **`HOST`:** the app listens only on `localhost` by default. In a container or on a server set `HOST=0.0.0.0`, or nothing outside can connect.
 - **`TRUST_PROXY`:** set it when the app runs behind a load balancer. Without it all clients share the balancer's IP, and so one rate limit.
 - **Several instances:** use the same keys everywhere. `AUDIT_LOG_HMAC_KEY` also hashes the rate-limit counters, so with different values each instance counts alone.
+- **`TRANSFORMATION_WORKER_POOL_SIZE` and `TRANSFORMATION_WORKER_MAX_HEAP_MB`:** in the worst case the conversions use about the first times the second, by default 2 × 4 GiB, plus the app itself. With less memory, lower the pool first. A lower heap limit refuses some valid YAML files with `413`. The limit covers JavaScript memory only, not the memory `sharp` uses for images.
 - **`TRANSFORMATION_SAVE_PENDING_DIR`:** on the instance's own disk. Each instance saves only the files in its own folder.
 - **`NODE_ENV=production`:** no API docs, and the app doesn't start with `STORAGE_DRIVER=local`, an `http` `PUBLIC_API_BASE_URL` or `POSTGRES_SYNCHRONIZE=true`. Otherwise Swagger UI is at `/docs` and the JSON at `/docs-json`.
 

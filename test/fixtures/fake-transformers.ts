@@ -180,3 +180,47 @@ export const killsItself: Transformer = {
     return new Promise(() => undefined);
   },
 };
+
+/** Keeps every object it makes, until V8 has no heap left and aborts. */
+export const fillsHeap: Transformer = {
+  ...base,
+  source: 'heap',
+  target: 'json',
+  transform(): Promise<TransformerResult> {
+    const kept: object[] = [];
+    for (;;) {
+      kept.push({ index: kept.length });
+    }
+  },
+};
+
+/** Ends with the same signal as the heap limit, for another reason. */
+export const abortsItself: Transformer = {
+  ...base,
+  source: 'abort',
+  target: 'json',
+  transform(): Promise<TransformerResult> {
+    process.abort();
+  },
+};
+
+/** Writes far more to stderr than a pipe holds, then succeeds. */
+export const floodsStderr: Transformer = {
+  ...base,
+  source: 'noisy',
+  target: 'txt',
+  async transform(input, _params, output): Promise<TransformerResult> {
+    await read(input);
+    // Would wait forever on a full pipe that nobody reads.
+    await new Promise<void>((resolve) => {
+      process.stderr.write(Buffer.alloc(4 * 1024 * 1024, 120), () => resolve());
+    });
+    await end(output, 'ok');
+    return {
+      outcome: 'success',
+      contentType: 'text/plain',
+      extension: 'txt',
+      size: 2,
+    };
+  },
+};

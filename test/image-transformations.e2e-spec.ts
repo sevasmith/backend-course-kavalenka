@@ -99,6 +99,8 @@ const createRunner = (timeoutMs: number, processes: number) => {
   const values: Record<string, number> = {
     TRANSFORMATION_TIMEOUT_MS: timeoutMs,
     TRANSFORMATION_WORKER_POOL_SIZE: processes,
+    TRANSFORMATION_MAX_WAITING: 10,
+    TRANSFORMATION_WORKER_MAX_HEAP_MB: 512,
   };
   return new TransformationRunner({
     get: (key: string) => values[key],

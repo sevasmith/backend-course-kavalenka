@@ -433,9 +433,9 @@ export class TransformationService {
         result: handle,
       };
     } catch (error) {
-      // 504 from the runner, 413 from `checkResult`, a crashed
-      // transformer (→ neutral 500), a library that can't load or the app
-      // shutting down (503).
+      // 504 or 413 (the heap limit) from the runner, 413 from `checkResult`,
+      // a crashed transformer (→ neutral 500), a library that can't load,
+      // too many waiting jobs or the app shutting down (503).
       return failed(error);
     }
   }
