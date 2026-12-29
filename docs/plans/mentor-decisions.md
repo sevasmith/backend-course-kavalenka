@@ -142,3 +142,4 @@ Neither document gives these details.
 | `/docs` does not exist in production | A map of all routes helps an attacker | Should it be there for logged-in admins? |
 | The CSRF check compares `Origin` with `PUBLIC_API_BASE_URL`, not with the `Host` header | Behind a proxy the app sees `http`. With `Host`, an `http://` page on the same host would pass | – |
 | A file waiting to be saved stays on the disk of the instance that made it | The answer doesn't wait for storage, and no shared disk is needed. If the disk is lost, the row becomes `error` after 24 hours | Is losing such a file acceptable? |
+| Blocking a user also closes an open account-deletion code | Without it, a code sent before the block works again after an unblock. Theory 1.5 names only the login and email-change codes | Is this fine? |

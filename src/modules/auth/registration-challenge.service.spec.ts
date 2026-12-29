@@ -102,6 +102,14 @@ describe('RegistrationChallengeService', () => {
     },
   );
 
+  it('finds an attempt the same way without a lock', async () => {
+    await service.findAttempt('attempt-id', RegistrationChallengeMethod.OTP);
+
+    expect(repository.findOne).toHaveBeenCalledWith({
+      where: { id: 'attempt-id', method: RegistrationChallengeMethod.OTP },
+    });
+  });
+
   it('finds the newest attempt of a user, in any state, and locks the row', async () => {
     await service.findLatestForUserForUpdate('user-id');
 

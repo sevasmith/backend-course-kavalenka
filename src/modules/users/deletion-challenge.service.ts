@@ -133,7 +133,8 @@ export class DeletionChallengeService {
 
   /**
    * Consumes the user's open challenge, if any (at most one), with `reason`.
-   * Used when a deletion is accepted: the code or link must stop working.
+   * Used when a deletion is accepted (`job_exists`) or the user is blocked
+   * (`user_inactive`): the code or link must stop working.
    */
   async consumeAllForUser(
     userId: string,

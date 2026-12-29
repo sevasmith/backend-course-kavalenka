@@ -66,9 +66,23 @@ export class RegistrationChallengeService {
    * table. The method filter makes a code sent for a magic link attempt (or a
    * link token for an OTP one) look like an attempt that does not exist.
    *
-   * The row is locked (`SELECT ... FOR UPDATE`) until the transaction ends:
-   * a parallel confirmation of the same attempt waits here and then sees the
-   * committed counter and `consumedAt`. Must be called inside a transaction.
+   * Without a lock: the row may change right after this read, so a caller that
+   * writes must read it again with `findAttemptForUpdate`.
+   */
+  findAttempt(
+    attemptId: string,
+    method: RegistrationChallengeMethod,
+  ): Promise<RegistrationChallenge | null> {
+    return this.challengesRepository.findOne({
+      where: { id: attemptId, method },
+    });
+  }
+
+  /**
+   * The same lookup with the row locked (`SELECT ... FOR UPDATE`) until the
+   * transaction ends: a parallel confirmation of the same attempt waits here
+   * and then sees the committed counter and `consumedAt`. Must be called
+   * inside a transaction. If the user is locked too, lock the user first.
    */
   findAttemptForUpdate(
     attemptId: string,
@@ -82,8 +96,9 @@ export class RegistrationChallengeService {
 
   /**
    * The newest attempt of the user, whatever its state: the resend cooldown is
-   * counted from it. Locked the same way as the other lookups. Must be called
-   * inside a transaction.
+   * counted from it. Locked like `findAttemptForUpdate`. Must be called inside
+   * a transaction, with the user locked first: then no parallel resend can add
+   * a newer attempt.
    */
   findLatestForUserForUpdate(
     userId: string,

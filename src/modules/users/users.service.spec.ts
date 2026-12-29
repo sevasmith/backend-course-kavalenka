@@ -12,6 +12,7 @@ import {
   RbacPolicyChangeService,
 } from '@/modules/rbac/rbac-policy-change.service';
 import { StorageCleanupJob } from '@/core/storage/storage-cleanup-job.entity';
+import { DeletionChallengeService } from './deletion-challenge.service';
 import { EmailChangeChallenge } from './email-change-challenge.entity';
 import { User } from './user.entity';
 import { UsersReadUnavailableError } from './users-read-audit';
@@ -56,6 +57,7 @@ describe('UsersService', () => {
   };
   let loginChallenges: { update: jest.Mock };
   let emailChallenges: { update: jest.Mock };
+  let deletionChallenges: { consumeAllForUser: jest.Mock };
   let cleanupJobs: { insert: jest.Mock };
   let audit: { change: jest.Mock };
   const CLEANUP_JOB_ID = '7d3e9a10-2b4c-4f6e-8a1b-9c0d1e2f3a4b';
@@ -80,6 +82,9 @@ describe('UsersService', () => {
     };
     loginChallenges = { update: jest.fn().mockResolvedValue(undefined) };
     emailChallenges = { update: jest.fn().mockResolvedValue(undefined) };
+    deletionChallenges = {
+      consumeAllForUser: jest.fn().mockResolvedValue(undefined),
+    };
     cleanupJobs = {
       insert: jest
         .fn()
@@ -100,6 +105,7 @@ describe('UsersService', () => {
           provide: getRepositoryToken(EmailChangeChallenge),
           useValue: emailChallenges,
         },
+        { provide: DeletionChallengeService, useValue: deletionChallenges },
         {
           provide: getRepositoryToken(StorageCleanupJob),
           useValue: cleanupJobs,
@@ -513,7 +519,7 @@ describe('UsersService', () => {
         );
       });
 
-      it('blocking consumes login and email challenges as user_inactive', async () => {
+      it('blocking consumes login, email and deletion challenges as user_inactive', async () => {
         givenUser(storedUser());
 
         await service.updateProfile(id, { status: UserStatus.BLOCKED });
@@ -531,6 +537,18 @@ describe('UsersService', () => {
           unconsumed,
           consumed,
         );
+        expect(deletionChallenges.consumeAllForUser).toHaveBeenCalledWith(
+          id,
+          'user_inactive',
+        );
+      });
+
+      it('leaves the deletion challenge to the caller of consumeChallengesOfInactiveUser', async () => {
+        // Account deletion calls it too and closes that one as `job_exists`.
+        await service.consumeChallengesOfInactiveUser(id);
+
+        expect(loginChallenges.update).toHaveBeenCalled();
+        expect(deletionChallenges.consumeAllForUser).not.toHaveBeenCalled();
       });
 
       it('blocking the last active rbac@manage holder: 409, nothing written', async () => {
@@ -545,6 +563,7 @@ describe('UsersService', () => {
         expect(repository.update).not.toHaveBeenCalled();
         expect(loginChallenges.update).not.toHaveBeenCalled();
         expect(emailChallenges.update).not.toHaveBeenCalled();
+        expect(deletionChallenges.consumeAllForUser).not.toHaveBeenCalled();
       });
 
       it('blocking an already blocked user: lock taken, but no rule check and no write', async () => {
@@ -572,6 +591,7 @@ describe('UsersService', () => {
           status: UserStatus.ACTIVE,
         });
         expect(loginChallenges.update).not.toHaveBeenCalled();
+        expect(deletionChallenges.consumeAllForUser).not.toHaveBeenCalled();
       });
 
       it('a name change alone takes no RBAC lock', async () => {
@@ -580,6 +600,7 @@ describe('UsersService', () => {
         await service.updateProfile(id, { displayName: 'Bob' });
 
         expect(policyChange.lockPolicy).not.toHaveBeenCalled();
+        expect(deletionChallenges.consumeAllForUser).not.toHaveBeenCalled();
       });
 
       it('email change and blocking together: the email challenge keeps admin_override', async () => {

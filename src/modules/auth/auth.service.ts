@@ -15,6 +15,7 @@ import { apiError, ErrorCode } from '@/core/http/api-error';
 import { PasswordService } from './password.service';
 import { UsersService } from '../users/users.service';
 import { RbacDefaultRoleService } from '../rbac/rbac-default-role.service';
+import { RbacPolicyChangeService } from '../rbac/rbac-policy-change.service';
 import { RegisterDto } from './dto/register.dto';
 import { ConfirmRegistrationDto } from './dto/confirm-registration.dto';
 import { ResendRegistrationDto } from './dto/resend-registration.dto';
@@ -92,6 +93,8 @@ export class AuthService {
     private readonly registrationChallengeService: RegistrationChallengeService,
     private readonly mailService: MailService,
     private readonly defaultRoleService: RbacDefaultRoleService,
+    // A confirmation takes the shared RBAC lock before it locks the user.
+    private readonly policyChange: RbacPolicyChangeService,
     private readonly tokenService: TokenService,
     private readonly loginAttemptLimiter: LoginAttemptLimiter,
     private readonly loginChallengeService: LoginChallengeService,
@@ -949,14 +952,25 @@ export class AuthService {
   }
 
   /**
-   * One transaction. The attempt row is locked first (`SELECT ... FOR
-   * UPDATE`), so parallel requests for the same attempt run one after another:
-   * two of them cannot both succeed, and parallel wrong guesses cannot skip
-   * the limit. Returns the outcome instead of throwing, so every write here
-   * (counter, consumption, activation) is committed.
+   * One transaction. The lock order is policy state, then user, then attempt,
+   * the same as in role changes, blocks and deletions of this user, so none
+   * of them can wait for this transaction in a cycle (a deadlock).
    *
-   * The method comes from the saved attempt, not from the config: an issued
-   * attempt stays valid even if the confirmation flag or method changes.
+   * 1. Read the attempt without a lock. Whatever rejects it here (closed, a
+   *    wrong link) can't be undone later, so no lock is needed for the answer.
+   * 2. A wrong code: `countWrongCode` locks only the attempt. Guesses must not
+   *    take the policy lock, which every RBAC change waits for.
+   * 3. The correct code: take the three locks, then read and check everything
+   *    again. Another request may have used, replaced or exhausted the attempt
+   *    while we waited, so step 1 alone never activates anyone.
+   *
+   * The second read sees those changes because the isolation level is READ
+   * COMMITTED: every statement gets a new snapshot.
+   *
+   * Returns the outcome instead of throwing, so every write here (counter,
+   * consumption, activation) is committed. The method comes from the saved
+   * attempt, not from the config: an issued attempt stays valid even if the
+   * confirmation flag or method changes.
    */
   @Transactional()
   private async applyConfirmation(
@@ -967,69 +981,42 @@ export class AuthService {
       return { confirmed: false, reason: 'not_found' };
     }
 
+    const { attemptId, method, secret } = target;
+    const found = await this.registrationChallengeService.findAttempt(
+      attemptId,
+      method,
+    );
+    if (!found) {
+      return { confirmed: false, reason: 'not_found', attemptId };
+    }
+    const alreadyClosed = this.rejectClosedAttempt(found);
+    if (alreadyClosed) {
+      return alreadyClosed;
+    }
+    if (!this.registrationChallengeService.secretMatches(found, secret)) {
+      return this.rejectWrongSecret(found);
+    }
+
+    const userId = found.userId;
+    await this.policyChange.lockPolicy();
+    const user = await this.usersService.findByIdForUpdate(userId);
     const challenge =
       await this.registrationChallengeService.findAttemptForUpdate(
-        target.attemptId,
-        target.method,
+        attemptId,
+        method,
       );
+    // The final step of a deletion removes the attempts of the user.
     if (!challenge) {
-      return {
-        confirmed: false,
-        reason: 'not_found',
-        attemptId: target.attemptId,
-      };
+      return { confirmed: false, reason: 'not_found', attemptId };
+    }
+    const closed = this.rejectClosedAttempt(challenge);
+    if (closed) {
+      return closed;
+    }
+    if (!this.registrationChallengeService.secretMatches(challenge, secret)) {
+      return this.rejectWrongSecret(challenge);
     }
 
-    const attemptId = challenge.id;
-    const userId = challenge.userId;
-
-    // Consumed: after five wrong codes it is 429 (even for the correct code),
-    // otherwise (confirmed, replaced, user_inactive) the shared 400.
-    if (challenge.consumedAt !== null) {
-      const reason =
-        challenge.consumedReason ===
-        RegistrationChallengeConsumedReason.ATTEMPTS_EXHAUSTED
-          ? 'attempts_exhausted'
-          : 'consumed';
-      return { confirmed: false, reason, attemptId, userId };
-    }
-
-    // Expired: rejected without counting an entry.
-    if (challenge.expiresAt.getTime() <= Date.now()) {
-      return { confirmed: false, reason: 'expired', attemptId, userId };
-    }
-
-    // Defensive: the fifth wrong entry already consumes the attempt.
-    if (challenge.attempts >= REGISTRATION_CHALLENGE_MAX_ATTEMPTS) {
-      return {
-        confirmed: false,
-        reason: 'attempts_exhausted',
-        attemptId,
-        userId,
-      };
-    }
-
-    if (
-      !this.registrationChallengeService.secretMatches(challenge, target.secret)
-    ) {
-      // A 6-digit code can be guessed, so it is counted; 32 random bytes
-      // cannot, so a wrong link is not (the same as login). Counting it would
-      // also answer 429 after five, which tells that the attempt exists.
-      if (challenge.method !== RegistrationChallengeMethod.OTP) {
-        return { confirmed: false, reason: 'wrong_secret', attemptId, userId };
-      }
-      const { attempts } =
-        await this.registrationChallengeService.registerWrongSecret(challenge);
-      return {
-        confirmed: false,
-        reason: 'wrong_secret',
-        attemptId,
-        userId,
-        attempts,
-      };
-    }
-
-    const user = await this.usersService.findByIdForUpdate(userId);
     if (user?.status !== UserStatus.PENDING) {
       // Blocked or deleted before confirming: the attempt can never succeed.
       // Any other status (e.g. already active) is left as it is.
@@ -1059,6 +1046,99 @@ export class AuthService {
     // this transaction holds the lock on the row.
     const profile = await this.usersService.findProfileById(user.id);
     return { confirmed: true, attemptId, user: profile! };
+  }
+
+  /**
+   * Why an attempt can't be confirmed any more, whatever the secret is, or
+   * null while it is open. A closed attempt never opens again: a resend
+   * creates a new one.
+   */
+  private rejectClosedAttempt(
+    challenge: RegistrationChallenge,
+  ): ConfirmationOutcome | null {
+    const { id: attemptId, userId } = challenge;
+
+    // Consumed: after five wrong codes it is 429 (even for the correct code),
+    // otherwise (confirmed, replaced, user_inactive) the shared 400.
+    if (challenge.consumedAt !== null) {
+      const reason =
+        challenge.consumedReason ===
+        RegistrationChallengeConsumedReason.ATTEMPTS_EXHAUSTED
+          ? 'attempts_exhausted'
+          : 'consumed';
+      return { confirmed: false, reason, attemptId, userId };
+    }
+
+    // Expired: rejected without counting an entry.
+    if (challenge.expiresAt.getTime() <= Date.now()) {
+      return { confirmed: false, reason: 'expired', attemptId, userId };
+    }
+
+    // Defensive: the fifth wrong entry already consumes the attempt.
+    if (challenge.attempts >= REGISTRATION_CHALLENGE_MAX_ATTEMPTS) {
+      return {
+        confirmed: false,
+        reason: 'attempts_exhausted',
+        attemptId,
+        userId,
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * A 6-digit code can be guessed, so it is counted; 32 random bytes cannot,
+   * so a wrong link is not (the same as login). Counting it would also answer
+   * 429 after five, which tells that the attempt exists.
+   */
+  private async rejectWrongSecret({
+    id: attemptId,
+    userId,
+    method,
+  }: RegistrationChallenge): Promise<ConfirmationOutcome> {
+    if (method !== RegistrationChallengeMethod.OTP) {
+      return { confirmed: false, reason: 'wrong_secret', attemptId, userId };
+    }
+    return this.countWrongCode(attemptId);
+  }
+
+  /**
+   * Counts a wrong code under the lock of the attempt, so parallel guesses run
+   * one after another and can't skip the limit: each one sees the committed
+   * counter of the one before.
+   *
+   * It locks nothing after the attempt, which is the last row in the lock
+   * order: a transaction that waits for this one never holds it up in turn.
+   *
+   * The code itself is not compared again: the hash of an attempt never
+   * changes (a resend creates a new attempt).
+   */
+  private async countWrongCode(
+    attemptId: string,
+  ): Promise<ConfirmationOutcome> {
+    const challenge =
+      await this.registrationChallengeService.findAttemptForUpdate(
+        attemptId,
+        RegistrationChallengeMethod.OTP,
+      );
+    if (!challenge) {
+      return { confirmed: false, reason: 'not_found', attemptId };
+    }
+    const closed = this.rejectClosedAttempt(challenge);
+    if (closed) {
+      return closed;
+    }
+
+    const { attempts } =
+      await this.registrationChallengeService.registerWrongSecret(challenge);
+    return {
+      confirmed: false,
+      reason: 'wrong_secret',
+      attemptId,
+      userId: challenge.userId,
+      attempts,
+    };
   }
 
   /**
@@ -1107,8 +1187,12 @@ export class AuthService {
    * token stops working) and creates a new one with a fresh TTL and counter.
    * Rejections happen before any write, so throwing here rolls back nothing.
    *
-   * Locks the attempt first, then the user: the same order as
+   * Locks the user first, then the attempt: the same order as
    * `applyConfirmation`, so a resend and a confirmation cannot deadlock.
+   *
+   * The newest attempt is looked up only after the user is locked. A parallel
+   * resend waits for the user, then finds the attempt the first one created,
+   * which was sent just now: 429, and no second new attempt.
    *
    * The method comes from the old attempt, not from the config, and the flag
    * is not checked: an issued attempt can be resent even if they changed.
@@ -1118,26 +1202,13 @@ export class AuthService {
     email: string,
   ): Promise<{ result: RegisterPendingResult; secret: string }> {
     const user = await this.usersService.findByEmail(email);
-    const challenge = user
-      ? await this.registrationChallengeService.findLatestForUserForUpdate(
-          user.id,
-        )
+    const lockedUser = user
+      ? await this.usersService.findByIdForUpdate(user.id)
       : null;
-
-    // A parallel resend replaced this attempt while we waited for the lock:
-    // an email was just sent, so it is the same as a resend that is too soon.
-    if (
-      challenge?.consumedReason === RegistrationChallengeConsumedReason.REPLACED
-    ) {
-      this.logRejectedResend('too_soon', challenge.id);
-      throw new HttpException(
-        REGISTRATION_RESEND_TOO_SOON_MESSAGE,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    const lockedUser = challenge
-      ? await this.usersService.findByIdForUpdate(challenge.userId)
+    const challenge = lockedUser
+      ? await this.registrationChallengeService.findLatestForUserForUpdate(
+          lockedUser.id,
+        )
       : null;
 
     // Unknown email, no attempt, or the user is no longer pending (already
@@ -1158,8 +1229,8 @@ export class AuthService {
       );
     }
 
-    // Also for an attempt already consumed after five wrong codes: `replaced`
-    // is what tells a parallel resend waiting on this lock to stop.
+    // Also for an attempt already consumed after five wrong codes: from now on
+    // its code gets the 400 of a replaced one, not "request a new code".
     await this.registrationChallengeService.consume(
       challenge,
       RegistrationChallengeConsumedReason.REPLACED,
@@ -1190,12 +1261,18 @@ export class AuthService {
    * Registration without confirmation: creates the active user and gives it
    * the `user` role in one transaction, so a failed role insert also rolls
    * back the user.
+   *
+   * The policy lock comes before the insert, like in every other transaction
+   * that needs both. Nobody can lock the new row yet, but its email can be
+   * waited for: an admin who blocks a user and gives them the same email holds
+   * the policy lock while waiting for the unique index (a deadlock).
    */
   @Transactional()
   private async registerActive(
     email: string,
     passwordHash: string,
   ): Promise<User> {
+    await this.policyChange.lockPolicy();
     const user = await this.usersService.createUser({
       email,
       passwordHash,

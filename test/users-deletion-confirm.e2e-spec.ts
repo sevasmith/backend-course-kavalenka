@@ -39,7 +39,7 @@ describe('Users deletion confirm (e2e)', () => {
     adminId = await insertUser();
     // Created before the bootstrap, so they get the `user` role
     // (`users@delete`).
-    for (let i = 0; i < 5; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       selfUsers.push(await insertUser());
     }
 
@@ -159,6 +159,63 @@ describe('Users deletion confirm (e2e)', () => {
       409,
       'conflict',
     );
+  });
+
+  const reasonOf = async (challengeId: string): Promise<string | null> => {
+    const rows: { consumed_reason: string | null }[] = await db.query(
+      `SELECT consumed_reason FROM deletion_challenges WHERE id = $1`,
+      [challengeId],
+    );
+    return rows[0].consumed_reason;
+  };
+
+  const adminPatch = (userId: string, body: object) =>
+    http()
+      .patch(`/users/${userId}`)
+      .set('Cookie', cookieOf(adminId))
+      .send(body)
+      .expect(200);
+
+  it('a block kills the emailed code: it does not work after an unblock', async () => {
+    const userId = nextSelfUser();
+    const { challengeId, code } = await startChallenge(userId);
+
+    await adminPatch(userId, { status: 'blocked' });
+    expect(await reasonOf(challengeId)).toBe('user_inactive');
+    await adminPatch(userId, { status: 'active' });
+
+    expectError(
+      await confirm(userId, newKey(), { challengeId, code }),
+      400,
+      'bad_request',
+    );
+    const users: { status: string }[] = await db.query(
+      `SELECT status FROM users WHERE id = $1`,
+      [userId],
+    );
+    expect(users[0].status).toBe('active');
+  });
+
+  it('a change that does not block leaves the code working', async () => {
+    const userId = nextSelfUser();
+    const { challengeId, code } = await startChallenge(userId);
+
+    await adminPatch(userId, { displayName: 'Ann', status: 'active' });
+
+    expect(await reasonOf(challengeId)).toBeNull();
+    await confirm(userId, newKey(), { challengeId, code }).expect(202);
+  });
+
+  it('an admin deletion closes the open challenge as job_exists, not user_inactive', async () => {
+    const userId = nextSelfUser();
+    const { challengeId } = await startChallenge(userId);
+
+    await http()
+      .delete(`/users/${userId}`)
+      .set('Cookie', cookieOf(adminId))
+      .expect(202);
+
+    expect(await reasonOf(challengeId)).toBe('job_exists');
   });
 
   it('validates the Idempotency-Key and the body shape (400)', async () => {
