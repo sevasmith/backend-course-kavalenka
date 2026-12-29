@@ -6,15 +6,6 @@ describe('parseTrustProxy', () => {
   });
 
   it.each([
-    ['0', 0],
-    ['1', 1],
-    [' 2 ', 2],
-    ['10', 10],
-  ])('turns the hop count %p into a number', (value, hops) => {
-    expect(parseTrustProxy(value)).toBe(hops);
-  });
-
-  it.each([
     ['10.0.0.5', ['10.0.0.5']],
     ['10.0.0.0/8, 192.168.1.1', ['10.0.0.0/8', '192.168.1.1']],
     ['::1,fd00::/8', ['::1', 'fd00::/8']],
@@ -28,9 +19,8 @@ describe('parseTrustProxy', () => {
     ['a boolean', 'false'],
     ['a host name', 'proxy.internal'],
     ['a named range', 'loopback'],
-    ['a negative hop count', '-1'],
-    ['a fractional hop count', '1.5'],
-    ['a hop count that trusts everyone', '1000'],
+    ['zero proxies', '0'],
+    ['a number of proxies', '1'],
     ['an octet out of range', '10.0.0.256'],
     ['a short IPv4 form', '10.1'],
     ['a range with everyone', '0.0.0.0/0'],
@@ -43,8 +33,7 @@ describe('parseTrustProxy', () => {
     ['only a comma', ','],
   ])('rejects %s (%p)', (_name, value) => {
     expect(() => parseTrustProxy(value)).toThrow(
-      'TRUST_PROXY must be a number of proxies (0-10) or a comma-separated ' +
-        'list of IP addresses and CIDR ranges',
+      'TRUST_PROXY must be a comma-separated list of IP addresses and CIDR ranges',
     );
   });
 });

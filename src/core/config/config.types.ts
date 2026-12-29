@@ -14,8 +14,8 @@ export interface Config {
   NODE_ENV: 'development' | 'production' | 'test';
 
   /**
-   * Proxies allowed to name the client in `X-Forwarded-For`: a hop count or
-   * a list of IPs/CIDRs. Raw text: `createFastifyOptions()` reads it with
+   * Proxies allowed to name the client in `X-Forwarded-For`: a
+   * list of IPs/CIDRs. Raw text: `createFastifyOptions()` reads it with
    * `parseTrustProxy()`. Not set: trust nobody.
    */
   TRUST_PROXY?: string;

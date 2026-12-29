@@ -860,17 +860,14 @@ describe('configValidationSchema', () => {
     });
 
     // Text, not the parsed value: `createFastifyOptions()` parses it.
-    it.each(['0', '1', '10.0.0.5', '10.0.0.0/8, ::1'])(
-      'accepts %p',
-      (value) => {
-        expect(parse({ ...validEnv, TRUST_PROXY: value }).TRUST_PROXY).toBe(
-          value,
-        );
-      },
-    );
+    it.each(['10.0.0.5', '10.0.0.0/8, ::1'])('accepts %p', (value) => {
+      expect(parse({ ...validEnv, TRUST_PROXY: value }).TRUST_PROXY).toBe(
+        value,
+      );
+    });
 
     // The formats one by one are in `trust-proxy.spec.ts`.
-    it.each(['true', 'garbage', '10.0.0.0/99', '0.0.0.0/0', '-1'])(
+    it.each(['true', 'garbage', '10.0.0.0/99', '0.0.0.0/0', '1'])(
       'rejects %p and says what is allowed',
       (value) => {
         const { error } = configValidationSchema.validate({
@@ -879,8 +876,8 @@ describe('configValidationSchema', () => {
         });
 
         expect(error?.message).toBe(
-          'TRUST_PROXY must be a number of proxies (0-10) or a ' +
-            'comma-separated list of IP addresses and CIDR ranges, never "true"',
+          'TRUST_PROXY must be a comma-separated list of IP addresses and ' +
+            'CIDR ranges, never "true" or a number of proxies',
         );
       },
     );

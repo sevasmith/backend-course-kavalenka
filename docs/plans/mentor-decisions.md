@@ -136,7 +136,7 @@ Neither document gives these details.
 | `created_after` is inclusive, `created_before` is exclusive | Two neighbouring periods share a border with no gap and no overlap | Is this what the names should mean? |
 | `search` needs at least 3 characters | The index works on groups of 3 characters. The theory's prefix search has the same minimum | Is `400` for a shorter text fine? |
 | The first admin must be `active`, or the setup of roles is skipped with a warning | A blocked or pending admin can't log in, and the setup runs only once | Is skipping right, or should the app stop? |
-| `TRUST_PROXY`: nobody by default, at most 10 proxies, `true` is refused | `true` lets any client fake its IP and avoid the limits. 10 is more than any real setup needs | – |
+| `TRUST_PROXY`: nobody by default, otherwise a list of proxy addresses. `true` and a number of proxies are refused | With `true` or a number, a client that reaches the app directly could fake its IP and avoid the limits. Fastify ignores a number for the same reason | – |
 | All rate limits are in PostgreSQL. If it is down, requests are counted in memory, but login answers `503` | `/health` must still answer `503`. Guessing passwords without a common limit must not be possible | Is the memory fallback fine? |
 | Login and refresh have only their own limit, 30 per minute | The global limit of 10 per 10 seconds would refuse the 11th quick login | – |
 | `/docs` does not exist in production | A map of all routes helps an attacker | Should it be there for logged-in admins? |

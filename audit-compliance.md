@@ -188,7 +188,7 @@ The other kept findings are `[INTENTIONAL_THEORY]` rows of the [Triage](#triage)
 
 **Evidence:** NestJS, PostgreSQL and stateless JWTs are used. Several instances work together:
 
-1. `TRUST_PROXY` (A4) sets Fastify's `trustProxy`: a hop count or a list of proxies, by default nobody. It must be set in a deployment behind a balancer.
+1. `TRUST_PROXY` (A4) sets Fastify's `trustProxy`: a list of proxies, by default nobody. It must be set in a deployment behind a balancer.
 2. All rate limits and the failed-login counter are in the `rate_limit_counters` table (A5, A6). Only while the database is down does each instance count its throttlers in memory; login answers `503` then.
 3. Each instance saves the `save=true` copies in its own folder (A8). If that disk is lost before the save, the row becomes `error` after `TRANSFORMATION_SAVE_PENDING_MAX_AGE_MS`.
 
