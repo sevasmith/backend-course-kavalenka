@@ -18,7 +18,6 @@ describe('configValidationSchema', () => {
   const validEnv = {
     PORT: '3007',
     NODE_ENV: 'test',
-    COOKIE_SECRET: 'secret',
     REGISTRATION_CHALLENGE_HMAC_KEY: 'x'.repeat(32),
     JWT_ACCESS_SECRET: 'a'.repeat(32),
     JWT_REFRESH_SECRET: 'r'.repeat(32),
@@ -58,6 +57,65 @@ describe('configValidationSchema', () => {
     STORAGE_S3_ACCESS_KEY_ID: 'access-key',
     STORAGE_S3_SECRET_ACCESS_KEY: 'secret-key',
   };
+
+  describe('HOST', () => {
+    it('defaults to localhost', () => {
+      expect(parse(validEnv).HOST).toBe('localhost');
+    });
+
+    it.each(['0.0.0.0', '127.0.0.1', '::', 'app.internal'])(
+      'accepts %p',
+      (host) => {
+        expect(parse({ ...validEnv, HOST: host }).HOST).toBe(host);
+      },
+    );
+
+    it.each(['', 'http://localhost', '0.0.0.0:3007', 'my host'])(
+      'rejects %p',
+      (host) => {
+        const { error } = configValidationSchema.validate({
+          ...validEnv,
+          HOST: host,
+        });
+
+        expect(error?.message).toContain('HOST');
+      },
+    );
+  });
+
+  describe('POSTGRES_SYNCHRONIZE', () => {
+    it.each(['true', 'TRUE'])('rejects %p in production', (synchronize) => {
+      const { error } = configValidationSchema.validate({
+        ...s3Env,
+        NODE_ENV: 'production',
+        POSTGRES_SYNCHRONIZE: synchronize,
+      });
+
+      expect(error?.message).toBe(
+        '"POSTGRES_SYNCHRONIZE" must be false in production',
+      );
+    });
+
+    it.each([undefined, 'false'])('accepts %p in production', (synchronize) => {
+      const config = parse({
+        ...s3Env,
+        NODE_ENV: 'production',
+        POSTGRES_SYNCHRONIZE: synchronize,
+      });
+
+      expect(config.POSTGRES_SYNCHRONIZE).toBe(false);
+    });
+
+    it.each(['development', 'test'])('accepts true in %s', (env) => {
+      const config = parse({
+        ...validEnv,
+        NODE_ENV: env,
+        POSTGRES_SYNCHRONIZE: 'true',
+      });
+
+      expect(config.POSTGRES_SYNCHRONIZE).toBe(true);
+    });
+  });
 
   describe('RBAC_BOOTSTRAP_ADMIN_USER_ID', () => {
     it('is optional', () => {

@@ -9,12 +9,9 @@ export type StorageDriver = 'local' | 's3';
 
 export interface Config {
   PORT: number;
+  /** The address the HTTP server listens on; `localhost` by default. */
+  HOST: string;
   NODE_ENV: 'development' | 'production' | 'test';
-
-  /**
-   * Cookie secret
-   */
-  COOKIE_SECRET: string;
 
   /**
    * Proxies allowed to name the client in `X-Forwarded-For`: a hop count or

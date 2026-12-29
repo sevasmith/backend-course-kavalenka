@@ -47,16 +47,12 @@ async function bootstrap() {
 
   setupCors(app);
 
-  await app.register(fastifyCookie, {
-    secret: configService.get('COOKIE_SECRET'),
-  });
+  await app.register(fastifyCookie);
 
   // Does nothing in production.
   setupOpenApi(app);
 
-  const port = configService.get('PORT');
-
-  await app.listen(port);
+  await app.listen(configService.get('PORT'), configService.get('HOST'));
 }
 
 bootstrap().catch((error) => {

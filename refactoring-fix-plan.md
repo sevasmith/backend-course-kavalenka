@@ -6,7 +6,7 @@ The work from [`refactor-plan.md`](refactor-plan.md) that [`audit-fixes-plan.md`
 
 | Session | Tasks | Size | Done |
 | :-: | --- | --- | :-: |
-| 1 | R1, R2, R3 | S + S + S | [ ] |
+| 1 | R1, R2, R3 | S + S + S | [x] |
 | 2 | R4, R5 | L + S | [ ] |
 | 3 | R6, R7 | M + S | [ ] |
 | 4 | R8 | M | [ ] |
@@ -20,7 +20,7 @@ The [rules for every session](audit-fixes-plan.md#rules-for-every-session) are t
 
 ## Tasks
 
-### [ ] R1. Listen address (S)
+### [x] R1. Listen address (S)
 
 **Source:** S2b, step 1.1
 
@@ -30,7 +30,7 @@ The [rules for every session](audit-fixes-plan.md#rules-for-every-session) are t
 
 **Check:** with `HOST=0.0.0.0` the app answers on the machine's network address; without it, only on `localhost`.
 
-### [ ] R2. Safer config (S)
+### [x] R2. Safer config (S)
 
 **Source:** D4b and S7c, steps 1.2 and 1.5
 
@@ -41,7 +41,7 @@ The [rules for every session](audit-fixes-plan.md#rules-for-every-session) are t
 
 **Check:** production with `POSTGRES_SYNCHRONIZE=true` fails at startup. Login and logout e2e pass.
 
-### [ ] R3. Dependencies and TypeScript flags (S)
+### [x] R3. Dependencies and TypeScript flags (S)
 
 **Source:** M6a and M6c, steps 1.6 and 1.7
 
@@ -141,3 +141,4 @@ Step 5.6 (`SKIP LOCKED` in the save worker) is dropped: after A8 every instance 
 ## Log
 
 - 2026-12-28: plan written, nothing started.
+- 2026-12-29: session 1 (R1, R2, R3) done: `HOST` (default `localhost`), checked with the running app on the network address; production refuses `POSTGRES_SYNCHRONIZE=true`; `COOKIE_SECRET` is gone (a leftover line in `.env` is harmless); three TypeScript flags on. `dotenv` was already a dependency. `platform-express` is now a dev dependency, because 11 specs need it; `npm ci --omit=dev` still installs it as an optional peer of `@nestjs/core`. Added `@types/pg`, which `noImplicitAny` needs.

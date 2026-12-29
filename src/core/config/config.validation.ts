@@ -426,12 +426,9 @@ function findSharedSecretKeys(
 
 export const configValidationSchema = Joi.object<Config>({
   PORT: Joi.number().port().required(),
+  // Not `0.0.0.0`: that would open a local app to everyone on its network.
+  HOST: Joi.string().hostname().optional().default('localhost'),
   NODE_ENV: Joi.string().valid('development', 'production', 'test').required(),
-
-  /**
-   * Cookie secret
-   */
-  COOKIE_SECRET: Joi.string().required(),
 
   /**
    * Proxies in front of the app. Not set: trust nobody.
@@ -809,7 +806,17 @@ export const configValidationSchema = Joi.object<Config>({
   POSTGRES_USER: Joi.string().required(),
   POSTGRES_PASSWORD: Joi.string().required(),
   POSTGRES_DB: Joi.string().required(),
-  POSTGRES_SYNCHRONIZE: Joi.boolean().optional().default(false),
+  // Theory 0.1: production changes its schema only by migrations. An
+  // automatic sync could drop a column together with its data.
+  POSTGRES_SYNCHRONIZE: Joi.boolean()
+    .optional()
+    .default(false)
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.invalid(true).messages({
+        'any.invalid': '{{#label}} must be false in production',
+      }),
+    }),
   POSTGRES_LOGGING: Joi.boolean().optional().default(false),
   POSTGRES_MIGRATIONS_RUN: Joi.boolean().optional().default(false),
 })

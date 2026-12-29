@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
-import * as pg from 'pg';
+import { Pool, type QueryResultRow } from 'pg';
 
 import { ConfigService } from '@/core/config/config.service';
 
@@ -20,14 +20,6 @@ const QUERY_TIMEOUT_MS = 1500;
 
 /** The name of these connections in `pg_stat_activity`. */
 export const RATE_LIMIT_APPLICATION_NAME = 'rate-limit-counters';
-
-/** The part of `pg.Pool` used here: the package ships no types. */
-interface PgPool {
-  query<Row>(sql: string, params: unknown[]): Promise<{ rows: Row[] }>;
-  on(event: 'error', listener: (error: Error) => void): void;
-  end(): Promise<void>;
-}
-type PgPoolClass = new (options: Record<string, unknown>) => PgPool;
 
 /**
  * The database connections of the rate-limit counters: a small pool of their
@@ -51,11 +43,10 @@ type PgPoolClass = new (options: Record<string, unknown>) => PgPool;
 @Injectable()
 export class RateLimitDatabase implements OnApplicationShutdown {
   private readonly logger = new Logger(RateLimitDatabase.name);
-  private readonly pool: PgPool;
+  private readonly pool: Pool;
   private closing?: Promise<void>;
 
   constructor(config: ConfigService) {
-    const { Pool } = pg as unknown as { Pool: PgPoolClass };
     // Opens no connection yet: the first query does.
     this.pool = new Pool({
       host: config.get('POSTGRES_HOST'),
@@ -78,7 +69,10 @@ export class RateLimitDatabase implements OnApplicationShutdown {
   }
 
   /** Runs one statement in a transaction of its own. */
-  async query<Row>(sql: string, params: unknown[]): Promise<Row[]> {
+  async query<Row extends QueryResultRow>(
+    sql: string,
+    params: unknown[],
+  ): Promise<Row[]> {
     const { rows } = await this.pool.query<Row>(sql, params);
     return rows;
   }
