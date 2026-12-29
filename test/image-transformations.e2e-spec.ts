@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -194,6 +194,7 @@ const rgb = ({ r, g, b }: { r: number; g: number; b: number }) => [r, g, b];
 describe('Image transformations (e2e)', () => {
   let app: NestFastifyApplication;
   let db: DataSource;
+  let filesDir: string;
   let tmpRoot: string;
   let runner: SwitchableRunner;
 
@@ -215,10 +216,9 @@ describe('Image transformations (e2e)', () => {
   };
 
   beforeAll(async () => {
-    tmpRoot = join(
-      mkdtempSync(join(tmpdir(), 'image-transformations-e2e-')),
-      'area',
-    );
+    filesDir = mkdtempSync(join(tmpdir(), 'image-transformations-e2e-'));
+    tmpRoot = join(filesDir, 'area');
+    mkdirSync(join(filesDir, 'storage'));
     runner = new SwitchableRunner(
       createRunner(30_000, 2),
       createRunner(SHORT_TIMEOUT_MS, 1),
@@ -233,6 +233,10 @@ describe('Image transformations (e2e)', () => {
         POSTGRES_DB: DB_NAME,
         RBAC_BOOTSTRAP_ADMIN_USER_ID: adminId,
         TRUSTED_ORIGINS: TRUSTED_ORIGIN,
+        // One test sends `save=true`: its file must not land in the project.
+        STORAGE_DRIVER: 'local',
+        STORAGE_LOCAL_DIR: join(filesDir, 'storage'),
+        TRANSFORMATION_SAVE_PENDING_DIR: join(filesDir, 'pending'),
         TRANSFORMATION_TMP_DIR: tmpRoot,
         TRANSFORMATION_IMAGE_PNG_MAX_BYTES: String(PNG_MAX_BYTES),
         TRANSFORMATION_IMAGE_JPEG_MAX_BYTES: String(JPEG_MAX_BYTES),
@@ -251,7 +255,7 @@ describe('Image transformations (e2e)', () => {
     await app?.close();
     await db?.destroy();
     await dropTestDatabase(DB_NAME);
-    rmSync(join(tmpRoot, '..'), { recursive: true, force: true });
+    rmSync(filesDir, { recursive: true, force: true });
   });
 
   /** Every Nest log line (any level) of the current test, with its extra args. */

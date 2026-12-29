@@ -231,7 +231,7 @@ function isExactOrigin(value: string): boolean {
  *
  * HTTPS is required (1.4). HTTP is accepted only outside production,
  * because local development usually runs on `http://localhost`; see the
- * open question in `docs/plans/1.4_viewing_user_data.md`.
+ * open question in `docs/plans/mentor-decisions.md`.
  */
 const publicApiBaseUrl = () =>
   Joi.string()
