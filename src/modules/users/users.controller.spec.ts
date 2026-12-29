@@ -23,7 +23,6 @@ import { StrictValidationPipe } from '@/core/http/strict-json-body';
 import { RbacOwnershipService } from '@/modules/rbac/rbac-ownership.service';
 import { RbacPolicyUnavailableError } from '@/modules/rbac/rbac-policy-snapshot.service';
 import { REQUIRED_PERMISSION_KEY } from '@/modules/rbac/rbac.decorators';
-import type { StorageAdapter } from '@/core/storage/storage.types';
 import { IdempotencyKey, OptionalIdempotencyKey } from './idempotency-key';
 import type { ModuleRef } from '@nestjs/core';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
@@ -81,7 +80,7 @@ describe('UsersController', () => {
   let updateProfile: jest.Mock;
   let findProfileById: jest.Mock;
   let findPhotoRefById: jest.Mock;
-  let read: jest.Mock;
+  let openPhoto: jest.Mock;
   let start: jest.Mock;
   let resend: jest.Mock;
   let confirm: jest.Mock;
@@ -122,7 +121,7 @@ describe('UsersController', () => {
     updateProfile = jest.fn().mockResolvedValue(profile);
     findProfileById = jest.fn().mockResolvedValue(profile);
     findPhotoRefById = jest.fn();
-    read = jest.fn();
+    openPhoto = jest.fn();
     start = jest.fn().mockResolvedValue(accepted);
     resend = jest.fn().mockResolvedValue(accepted);
     confirm = jest.fn().mockResolvedValue(profile);
@@ -152,9 +151,8 @@ describe('UsersController', () => {
         assertOwnerOrAny,
         assertExtraPermission,
       } as unknown as RbacOwnershipService,
-      { read } as unknown as StorageAdapter,
       { start, resend, confirm } as unknown as EmailChangeService,
-      { replace } as unknown as UserPhotoService,
+      { replace, open: openPhoto } as unknown as UserPhotoService,
       {
         initiate: initiateDeletion,
         resend: resendDeletion,
@@ -365,10 +363,7 @@ describe('UsersController', () => {
         }),
       } as unknown as FastifyReply;
       findPhotoRefById.mockResolvedValue(photoRef(UserStatus.ACTIVE));
-      read.mockResolvedValue({
-        status: 'found',
-        stream: Readable.from([Buffer.from('webp-bytes')]),
-      });
+      openPhoto.mockResolvedValue(Readable.from([Buffer.from('webp-bytes')]));
     });
 
     it('requires users@read on the route', () => {
@@ -383,7 +378,7 @@ describe('UsersController', () => {
     it('streams the object by the stored key with the photo headers', async () => {
       const result = await findPhoto();
 
-      expect(read).toHaveBeenCalledWith(KEY);
+      expect(openPhoto).toHaveBeenCalledWith(KEY);
       expect(result).toBeInstanceOf(StreamableFile);
       expect(headers).toEqual({
         'Content-Type': 'image/webp',
@@ -415,7 +410,7 @@ describe('UsersController', () => {
 
       await expect(findPhoto()).rejects.toThrow(ForbiddenException);
       expect(findPhotoRefById).not.toHaveBeenCalled();
-      expect(read).not.toHaveBeenCalled();
+      expect(openPhoto).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -432,7 +427,7 @@ describe('UsersController', () => {
       expect((error as NotFoundException).getResponse()).toEqual(
         apiError(ErrorCode.NOT_FOUND, 'User not found'),
       );
-      expect(read).not.toHaveBeenCalled();
+      expect(openPhoto).not.toHaveBeenCalled();
       expect(headers).toEqual({});
     });
 
@@ -445,35 +440,20 @@ describe('UsersController', () => {
       },
     );
 
-    it.each([
-      ['unavailable', 'storage'],
-      ['not_found', 'photo_object_missing'],
-    ])(
-      'answers 503 without photo headers when storage returns %s',
-      async (status, reason) => {
-        read.mockResolvedValue({ status });
+    it('passes a storage 503 through without the photo headers', async () => {
+      const outage = new UsersReadUnavailableError('storage', 'x');
+      openPhoto.mockRejectedValue(outage);
 
-        const error = await findPhoto().catch((e: unknown) => e);
-
-        expect(error).toBeInstanceOf(ServiceUnavailableException);
-        expect((error as ServiceUnavailableException).getResponse()).toEqual(
-          apiError(
-            ErrorCode.SERVICE_UNAVAILABLE,
-            'User photo is temporarily unavailable',
-          ),
-        );
-        // The same 503 for the client; the audit line tells them apart.
-        expect((error as UsersReadUnavailableError).reason).toBe(reason);
-        expect(headers).toEqual({});
-      },
-    );
+      await expect(findPhoto()).rejects.toBe(outage);
+      expect(headers).toEqual({});
+    });
 
     it('passes a database 503 through without touching storage', async () => {
       const outage = new ServiceUnavailableException();
       findPhotoRefById.mockRejectedValue(outage);
 
       await expect(findPhoto()).rejects.toBe(outage);
-      expect(read).not.toHaveBeenCalled();
+      expect(openPhoto).not.toHaveBeenCalled();
     });
   });
 

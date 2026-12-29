@@ -1,15 +1,21 @@
+import type { Readable } from 'node:stream';
+
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 
 import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
 import type { StorageAdapter } from '@/core/storage/storage.types';
+import { waitForStreamStart } from '@/core/storage/stream-start';
 import { UserProfileSource } from './dto/user-profile.dto';
 import { PhotoPipelineService } from './photo-pipeline.service';
 import type { PhotoUpload } from './photo-upload';
+import { UsersReadUnavailableError } from './users-read-audit';
 import { UsersWriteUnavailableError } from './users-write-audit';
 import { UsersService } from './users.service';
 
 /**
+ * The photo objects in storage: reading one (`open`, 1.4) and replacing one.
+ *
  * Photo changes (1.5 §1.3.4). The order is what keeps the profile
  * consistent when storage or the database fails halfway:
  *
@@ -34,6 +40,38 @@ export class UserPhotoService {
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     private readonly usersService: UsersService,
   ) {}
+
+  /**
+   * Opens the photo object. The caller has already checked the rights and that
+   * the user has a servable photo. It must send or destroy the stream, or the
+   * file handle leaks.
+   *
+   * Every storage failure is a 503 with a reason for the audit line only.
+   * `not_found` means the DB has a key but storage has no object: the row and
+   * the object disagree, which is the server's problem, not a 404.
+   */
+  async open(photoKey: string): Promise<Readable> {
+    const result = await this.storage.read(photoKey);
+    if (result.status !== 'found') {
+      throw this.unreadable(
+        result.status === 'not_found' ? 'photo_object_missing' : 'storage',
+      );
+    }
+    // The last moment a storage failure can still be a 503.
+    if (!(await waitForStreamStart(result.stream))) {
+      throw this.unreadable('storage');
+    }
+    return result.stream;
+  }
+
+  private unreadable(
+    reason: 'storage' | 'photo_object_missing',
+  ): UsersReadUnavailableError {
+    return new UsersReadUnavailableError(
+      reason,
+      'User photo is temporarily unavailable',
+    );
+  }
 
   async replace(
     userId: string,

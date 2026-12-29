@@ -8,7 +8,7 @@ The work from [`refactor-plan.md`](refactor-plan.md) that [`audit-fixes-plan.md`
 | :-: | --- | --- | :-: |
 | 1 | R1, R2, R3 | S + S + S | [x] |
 | 2 | R4, R5 | L + S | [x] |
-| 3 | R6, R7 | M + S | [ ] |
+| 3 | R6, R7 | M + S | [x] |
 | 4 | R8 | M | [ ] |
 | 5 (optional) | R9 | L | [ ] |
 
@@ -85,7 +85,7 @@ The [rules for every session](audit-fixes-plan.md#rules-for-every-session) are t
 
 **Check:** block, unblock, then the old deletion code no longer works. Deletion still records `job_exists`.
 
-### [ ] R6. `503` when the database is down during registration (M)
+### [x] R6. `503` when the database is down during registration (M)
 
 **Source:** M5a, step 3.3
 
@@ -93,7 +93,7 @@ The [rules for every session](audit-fixes-plan.md#rules-for-every-session) are t
 
 **Watch out:** map only failures of the database itself. A taken email stays `409`, and a bug stays `500`.
 
-### [ ] R7. Photo stream errors (S)
+### [x] R7. Photo stream errors (S)
 
 **Source:** M4a, step 6B
 
@@ -143,3 +143,4 @@ Step 5.6 (`SKIP LOCKED` in the save worker) is dropped: after A8 every instance 
 - 2026-12-28: plan written, nothing started.
 - 2026-12-29: session 1 (R1, R2, R3) done: `HOST` (default `localhost`), checked with the running app on the network address; production refuses `POSTGRES_SYNCHRONIZE=true`; `COOKIE_SECRET` is gone (a leftover line in `.env` is harmless); three TypeScript flags on. `dotenv` was already a dependency. `platform-express` is now a dev dependency, because 11 specs need it; `npm ci --omit=dev` still installs it as an optional peer of `@nestjs/core`. Added `@types/pg`, which `noImplicitAny` needs.
 - 2026-12-29: session 2 (R4, R5) done: registration locks policy → user → challenge; `test/registration-concurrency.e2e-spec.ts` was written first and gave `40P01 deadlock detected` on the old code. A wrong code locks only its attempt. Not in the plan: `registerActive` (registration without confirmation) had the same problem with a block that also sets the same email; it now takes the policy lock first. A block closes an open deletion challenge as `user_inactive`; an accepted deletion still writes `job_exists`. A pending user can't be blocked (`409`), but the request still takes the locks.
+- 2026-12-29: session 3 (R6, R7) done: `isDatabaseUnavailable` in `src/core/database/pg-errors.ts` decides what is an outage (`503`); a taken email stays `409` and a bug, a deadlock or a cancelled query stays `500`. `AuthService.login` is broader (every non-HTTP error is `503`) and was left as it is. The photo is opened in `UserPhotoService.open`; a stream that failed before the first byte gave `500` in the test, not a broken `200`. Not tested: a connection lost exactly during `COMMIT`.

@@ -1,7 +1,9 @@
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler';
 
-import { dbErrorName, RateLimitDatabase } from './rate-limit-database';
+import { dbErrorName } from '@/core/database/pg-errors';
+
+import { RateLimitDatabase } from './rate-limit-database';
 import { RateLimitKeyHasher } from './rate-limit-key-hasher';
 
 /** What `increment` returns; the library doesn't export the type. */

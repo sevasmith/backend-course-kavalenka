@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { Pool, type QueryResultRow } from 'pg';
 
 import { ConfigService } from '@/core/config/config.service';
+import { dbErrorName } from '@/core/database/pg-errors';
 
 /** Connections of one instance. A counter query takes about a millisecond. */
 const POOL_SIZE = 5;
@@ -82,14 +83,4 @@ export class RateLimitDatabase implements OnApplicationShutdown {
     this.closing ??= this.pool.end();
     return this.closing;
   }
-}
-
-/**
- * What a log may say about a database error: its code (`ECONNREFUSED`,
- * `57P01`) or class. The message can contain hosts or values.
- */
-export function dbErrorName(error: unknown): string {
-  const { code, name } = (error ?? {}) as { code?: unknown; name?: unknown };
-  if (typeof code === 'string') return code;
-  return typeof name === 'string' ? name : 'unknown';
 }

@@ -5,7 +5,6 @@ import {
   Get,
   HttpCode,
   HttpStatus,
-  Inject,
   Logger,
   NotFoundException,
   Param,
@@ -25,8 +24,6 @@ import { ConfigService } from '@/core/config/config.service';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { ParamFormat } from '@/core/http/param-format.guard';
 import { StrictBody } from '@/core/http/strict-json-body';
-import { STORAGE_ADAPTER } from '@/core/storage/storage.types';
-import type { StorageAdapter } from '@/core/storage/storage.types';
 import { clearAuthCookies } from '@/modules/auth/auth-cookies';
 import type { AuthCookieSameSite } from '@/core/config/config.types';
 import { AccessCheckGuard } from '@/modules/auth/access-check.guard';
@@ -96,7 +93,6 @@ import {
   ApiUserProfileErrors,
   ApiUsersRead,
 } from './users-api-docs';
-import { UsersReadUnavailableError } from './users-read-audit';
 import { UsersReadAudit } from './users-read-audit.interceptor';
 import { UsersReadThrottle } from './users-read-throttle.guard';
 import { UsersWriteAudit } from './users-write-audit.interceptor';
@@ -136,7 +132,6 @@ export class UsersController {
   constructor(
     private readonly usersService: UsersService,
     private readonly ownership: RbacOwnershipService,
-    @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     private readonly emailChangeService: EmailChangeService,
     private readonly userPhotoService: UserPhotoService,
     private readonly selfDeletionService: SelfDeletionService,
@@ -182,8 +177,9 @@ export class UsersController {
    * sees a storage address. Same checks as the profile, then:
    * - no user, no key, or `deleting` / `deleted` → 404 without touching
    *   storage (the same rule as `photoUrl: null`);
-   * - storage down, or no object under a key the DB has → 503: both are the
-   *   server's problem, not the client's.
+   * - storage down, failing before the first byte, or without an object under
+   *   a key the DB has → 503 (`UserPhotoService.open`). After the first byte
+   *   the status is sent, so a failure can only cut the connection.
    *
    * The photo headers are set on the reply only on success. Not `@Header()`:
    * Nest sets those before the handler runs, so a 404 or 503 JSON body would
@@ -212,16 +208,8 @@ export class UsersController {
       throw userNotFound();
     }
 
-    const result = await this.storage.read(user.photoKey);
-    if (result.status !== 'found') {
-      // `not_found` here means the DB has a key but storage has no object:
-      // the row and the object disagree. Same 503 for the client; the audit
-      // line tells it apart from an outage.
-      throw new UsersReadUnavailableError(
-        result.status === 'not_found' ? 'photo_object_missing' : 'storage',
-        'User photo is temporarily unavailable',
-      );
-    }
+    // Any storage failure is a 503 here, before the headers are set.
+    const stream = await this.userPhotoService.open(user.photoKey);
 
     reply
       .header('Content-Type', PHOTO_CONTENT_TYPE)
@@ -231,7 +219,7 @@ export class UsersController {
       // can be revoked and the photo can change.
       .header('Cache-Control', 'private, max-age=300');
 
-    return new StreamableFile(result.stream);
+    return new StreamableFile(stream);
   }
 
   /**

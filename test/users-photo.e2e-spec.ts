@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { SchedulerRegistry } from '@nestjs/schedule';
@@ -28,14 +29,15 @@ import { createTestDatabase, dropTestDatabase } from './test-database';
  * the real app with local storage in a temp folder.
  *
  * The storage adapter is replaced by a thin wrapper around the real local
- * adapter, so a test can make `write()` answer `unavailable`, or `delete()`
- * answer `unavailable` or `not_found`, without touching the files. The scheduler intervals are
- * stopped: the tests run the worker themselves, one tick at a time.
+ * adapter, so a test can make `write()` answer `unavailable`, `delete()`
+ * answer `unavailable` or `not_found`, or `read()` return a stream that fails,
+ * without touching the files. The scheduler intervals are stopped: the tests
+ * run the worker themselves, one tick at a time.
  */
 const DB_NAME = 'app_e2e_users_photo';
 const BASE_URL = 'https://api.example.test';
 
-/** The real local adapter, with switches for what `write()` and `delete()` answer. */
+/** The real local adapter, with switches for what its methods answer. */
 class SwitchableStorage implements StorageAdapter {
   /** `null`: the real write. Otherwise this result, without writing. */
   writeAnswer: StorageWriteResult['status'] | null = null;
@@ -43,9 +45,15 @@ class SwitchableStorage implements StorageAdapter {
   /** `null`: the real delete. Otherwise this result, without deleting. */
   deleteAnswer: StorageDeleteResult['status'] | null = null;
 
+  /** `null`: the real read. Otherwise `found` with this stream. */
+  readStream: Readable | null = null;
+
   constructor(private readonly inner: LocalStorageAdapter) {}
 
   read(key: string): Promise<StorageReadResult> {
+    if (this.readStream !== null) {
+      return Promise.resolve({ status: 'found', stream: this.readStream });
+    }
     return this.inner.read(key);
   }
 
@@ -142,6 +150,7 @@ describe('Users photo and cleanup (e2e)', () => {
   afterEach(() => {
     storage.writeAnswer = null;
     storage.deleteAnswer = null;
+    storage.readStream = null;
   });
 
   // --- helpers --------------------------------------------------------------
@@ -243,6 +252,56 @@ describe('Users photo and cleanup (e2e)', () => {
         WHERE id <> $1 AND status = 'queued'`,
       [jobId],
     );
+
+  // --- GET /users/{userId}/photo --------------------------------------------
+
+  // The normal answers are in `users-read.e2e-spec.ts`. Here storage says
+  // "found" and then fails, which only a replaced adapter can do.
+  describe('GET /users/{userId}/photo when the storage stream fails', () => {
+    const getPhoto = (userId: string) =>
+      http().get(`/users/${userId}/photo`).set('Cookie', cookieOf(userId));
+
+    it('answers 503 before the first byte, without the photo headers', async () => {
+      await putPhoto(aliceId, aliceId, await makeImage('png')).expect(200);
+      const stream = new Readable({
+        read() {
+          this.destroy(new Error('read ECONNRESET avatars/secret.webp'));
+        },
+      });
+      storage.readStream = stream;
+
+      const res = await getPhoto(aliceId);
+
+      expectError(res, 503, 'service_unavailable');
+      expect(res.headers['content-type']).toMatch(/application\/json/);
+      expect(res.headers['cache-control']).toBeUndefined();
+      expect(res.text).not.toContain('avatars');
+      expect(stream.destroyed).toBe(true);
+
+      storage.readStream = null;
+      await getPhoto(aliceId).expect(200);
+    });
+
+    it('cuts the connection after the first byte, and the app keeps running', async () => {
+      await putPhoto(aliceId, aliceId, await makeImage('png')).expect(200);
+      const stream = new Readable({ read() {} });
+      stream.push(Buffer.from('first bytes'));
+      storage.readStream = stream;
+
+      // `fetch` returns as soon as the headers are here, before the body.
+      const res = await fetch(`${await app.getUrl()}/users/${aliceId}/photo`, {
+        headers: { Cookie: cookieOf(aliceId) },
+      });
+      expect(res.status).toBe(200);
+
+      // Too late for a 503: the client can only see a broken body.
+      stream.destroy(new Error('read ECONNRESET'));
+      await expect(res.arrayBuffer()).rejects.toThrow();
+      expect(stream.destroyed).toBe(true);
+      storage.readStream = null;
+      await getPhoto(aliceId).expect(200);
+    });
+  });
 
   // --- PUT /users/{userId}/photo --------------------------------------------
 

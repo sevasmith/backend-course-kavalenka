@@ -1,14 +1,18 @@
+import { Readable } from 'node:stream';
+
 import {
   BadRequestException,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 
+import { apiError, ErrorCode } from '@/core/http/api-error';
 import type { StorageAdapter } from '@/core/storage/storage.types';
 import { UserProfileSource } from './dto/user-profile.dto';
 import { PhotoPipelineService } from './photo-pipeline.service';
 import { UserPhotoService } from './user-photo.service';
 import { UserStatus } from './user.types';
+import { UsersReadUnavailableError } from './users-read-audit';
 import { UserNotEditableError, UsersService } from './users.service';
 
 describe('UserPhotoService', () => {
@@ -28,6 +32,7 @@ describe('UserPhotoService', () => {
   };
 
   let normalize: jest.Mock;
+  let read: jest.Mock;
   let write: jest.Mock;
   let remove: jest.Mock;
   let replacePhoto: jest.Mock;
@@ -35,12 +40,13 @@ describe('UserPhotoService', () => {
 
   beforeEach(() => {
     normalize = jest.fn().mockResolvedValue({ key: NEW_KEY, data: webp });
+    read = jest.fn();
     write = jest.fn().mockResolvedValue({ status: 'written' });
     remove = jest.fn().mockResolvedValue({ status: 'found' });
     replacePhoto = jest.fn().mockResolvedValue(profile);
     service = new UserPhotoService(
       { normalize } as unknown as PhotoPipelineService,
-      { write, delete: remove } as unknown as StorageAdapter,
+      { read, write, delete: remove } as unknown as StorageAdapter,
       { replacePhoto } as unknown as UsersService,
     );
   });
@@ -103,5 +109,57 @@ describe('UserPhotoService', () => {
     remove.mockResolvedValue({ status: 'unavailable' });
 
     await expect(service.replace(USER_ID, upload)).rejects.toBe(outage);
+  });
+
+  describe('open', () => {
+    const KEY = 'avatars/bob.webp';
+
+    /** Opens the photo, expects a 503 and returns its audit reason. */
+    const failureReason = async () => {
+      const error: unknown = await service.open(KEY).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(UsersReadUnavailableError);
+      expect((error as UsersReadUnavailableError).getStatus()).toBe(503);
+      // The same body for every reason; the audit line tells them apart.
+      expect((error as UsersReadUnavailableError).getResponse()).toEqual(
+        apiError(
+          ErrorCode.SERVICE_UNAVAILABLE,
+          'User photo is temporarily unavailable',
+        ),
+      );
+      return (error as UsersReadUnavailableError).reason;
+    };
+
+    it('returns the stream of the object with all its bytes', async () => {
+      const stream = Readable.from([Buffer.from('webp-'), Buffer.from('end')]);
+      read.mockResolvedValue({ status: 'found', stream });
+
+      const opened = await service.open(KEY);
+
+      expect(read).toHaveBeenCalledWith(KEY);
+      expect(opened).toBe(stream);
+      expect(Buffer.concat(await opened.toArray()).toString()).toBe('webp-end');
+    });
+
+    it.each([
+      ['unavailable', 'storage'],
+      ['not_found', 'photo_object_missing'],
+    ])('is 503 when storage returns %s', async (status, reason) => {
+      read.mockResolvedValue({ status });
+
+      expect(await failureReason()).toBe(reason);
+    });
+
+    it('is 503 when the stream fails before the first byte, and closes it', async () => {
+      const stream = new Readable({
+        read() {
+          this.destroy(new Error('connection reset'));
+        },
+      });
+      read.mockResolvedValue({ status: 'found', stream });
+
+      expect(await failureReason()).toBe('storage');
+      expect(stream.destroyed).toBe(true);
+    });
   });
 });

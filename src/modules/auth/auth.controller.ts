@@ -108,7 +108,9 @@ export class AuthController {
   @ApiErrorResponse(
     503,
     '`service_unavailable`: the email could not be sent. The pending ' +
-      'account and the attempt are kept: ask for a resend.',
+      'account and the attempt are kept: ask for a resend. Or the database ' +
+      'is unavailable: retry later. If the retry gives 409, the first ' +
+      'request may have been saved.',
   )
   async register(
     @Body() dto: RegisterDto,
@@ -152,6 +154,12 @@ export class AuthController {
   @ApiRateLimitResponse(
     'five wrong codes already used up this attempt; ask for a resend.',
   )
+  @ApiErrorResponse(
+    503,
+    '`service_unavailable`: the database is unavailable. Retry later with ' +
+      'the same code or link. If the retry gives 400, try to log in: the ' +
+      'first request may have been saved.',
+  )
   confirmRegistration(
     @Body() dto: ConfirmRegistrationDto,
   ): Promise<UserProfileResponse> {
@@ -188,7 +196,8 @@ export class AuthController {
   @ApiErrorResponse(
     503,
     '`service_unavailable`: the email could not be sent. The pending ' +
-      'account and the attempt are kept: ask for a resend.',
+      'account and the attempt are kept: ask for a resend. Or the database ' +
+      'is unavailable: retry later.',
   )
   resendRegistration(
     @Body() dto: ResendRegistrationDto,

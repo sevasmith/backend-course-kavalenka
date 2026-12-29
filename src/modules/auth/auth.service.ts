@@ -11,6 +11,7 @@ import {
 import { Transactional } from 'typeorm-transactional';
 import { ConfigService } from '@/core/config/config.service';
 import { MailService } from '@/core/mail/mail.service';
+import { dbErrorName, isDatabaseUnavailable } from '@/core/database/pg-errors';
 import { apiError, ErrorCode } from '@/core/http/api-error';
 import { PasswordService } from './password.service';
 import { UsersService } from '../users/users.service';
@@ -119,9 +120,9 @@ export class AuthService {
       if (confirmationEnabled) {
         // The transaction has committed by now: if the email fails, the
         // pending user and the attempt stay, and the client asks for a resend.
-        const { result, secret } = await this.registerPending(
-          dto.email,
-          passwordHash,
+        const { result, secret } = await this.runRegistrationStep(
+          'Registration',
+          () => this.registerPending(dto.email, passwordHash),
         );
         this.logger.log(
           `Registration created, status=${UserStatus.PENDING}, attemptId=${result.attemptId}`,
@@ -130,7 +131,9 @@ export class AuthService {
         return result;
       }
 
-      const user = await this.registerActive(dto.email, passwordHash);
+      const user = await this.runRegistrationStep('Registration', () =>
+        this.registerActive(dto.email, passwordHash),
+      );
       this.logger.log(
         `Registration created, status=${user.status}, userId=${user.id}`,
       );
@@ -141,6 +144,35 @@ export class AuthService {
         this.logger.warn('Registration rejected, reason=email_taken');
       }
       throw error;
+    }
+  }
+
+  /**
+   * Runs one `@Transactional()` step of registration: a failed database is a
+   * 503, every other error (409, 400, a bug) passes unchanged.
+   *
+   * It wraps the call, not the code inside the method: opening the transaction
+   * and the commit can fail too, and both happen outside the method body.
+   */
+  private async runRegistrationStep<T>(
+    step: string,
+    transaction: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await transaction();
+    } catch (error) {
+      if (!isDatabaseUnavailable(error)) {
+        throw error;
+      }
+      this.logger.error(
+        `${step} failed, reason=database: ${dbErrorName(error)}`,
+      );
+      throw new ServiceUnavailableException(
+        apiError(
+          ErrorCode.SERVICE_UNAVAILABLE,
+          'Registration is temporarily unavailable',
+        ),
+      );
     }
   }
 
@@ -924,7 +956,10 @@ export class AuthService {
   async confirmRegistration(
     dto: ConfirmRegistrationDto,
   ): Promise<UserProfileResponse> {
-    const outcome = await this.applyConfirmation(dto);
+    const outcome = await this.runRegistrationStep(
+      'Registration confirmation',
+      () => this.applyConfirmation(dto),
+    );
 
     if (outcome.confirmed) {
       this.logger.log(
@@ -1177,7 +1212,10 @@ export class AuthService {
   async resendRegistration(
     dto: ResendRegistrationDto,
   ): Promise<RegisterPendingResult> {
-    const { result, secret } = await this.replaceChallenge(dto.email);
+    const { result, secret } = await this.runRegistrationStep(
+      'Registration resend',
+      () => this.replaceChallenge(dto.email),
+    );
     await this.sendRegistrationEmail(dto.email, result, secret);
     return result;
   }

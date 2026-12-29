@@ -8,6 +8,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { QueryFailedError } from 'typeorm';
 
 import { ConfigService } from '@/core/config/config.service';
 import { MailService } from '@/core/mail/mail.service';
@@ -258,6 +259,82 @@ describe('AuthService', () => {
       }
     }
   };
+
+  describe('registration when the database fails', () => {
+    const attemptId = '0b8e5a52-3c0f-4c1e-9c1a-2f1b6f9d4e7a';
+    const outage = () =>
+      new QueryFailedError(
+        'INSERT ...',
+        [dto.email, '123456'],
+        Object.assign(new Error('terminating connection'), { code: '57P01' }),
+      );
+
+    /** Every transaction of the three routes, and its first query. */
+    const steps: [string, () => jest.Mock, () => Promise<unknown>][] = [
+      [
+        'register without confirmation',
+        () => policyChange.lockPolicy,
+        () => {
+          config.get.mockReturnValue(false);
+          return service.register(dto);
+        },
+      ],
+      [
+        'register with confirmation',
+        () => usersService.createUser,
+        () => {
+          config.get.mockReturnValue(true);
+          return service.register(dto);
+        },
+      ],
+      [
+        'confirm',
+        () => challengeService.findAttempt,
+        () => service.confirmRegistration({ attemptId, code: '123456' }),
+      ],
+      [
+        'resend',
+        () => usersService.findByEmail,
+        () => service.resendRegistration({ email: dto.email }),
+      ],
+    ];
+
+    it.each(steps)('%s: 503 and a log without secrets', async (...step) => {
+      const [, firstQuery, run] = step;
+      firstQuery().mockRejectedValue(outage());
+
+      const error: unknown = await run().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ServiceUnavailableException);
+      expect((error as ServiceUnavailableException).getResponse()).toEqual({
+        code: 'service_unavailable',
+        message: 'Registration is temporarily unavailable',
+      });
+      expect(logs).toEqual([
+        expect.stringMatching(
+          /^Registration.* failed, reason=database: 57P01$/,
+        ),
+      ]);
+      expectLogsWithout('123456', attemptId);
+      expect(mailService.sendRegistrationOtp).not.toHaveBeenCalled();
+    });
+
+    it.each(steps)('%s: a bug is not a 503', async (...step) => {
+      const [, firstQuery, run] = step;
+      const bug = new TypeError('x is undefined');
+      firstQuery().mockRejectedValue(bug);
+
+      await expect(run()).rejects.toBe(bug);
+      expect(logs).toEqual([]);
+    });
+
+    it('keeps the 409 of a taken email', async () => {
+      const conflict = new ConflictException('Email is already registered');
+      usersService.createUser.mockRejectedValue(conflict);
+
+      await expect(service.register(dto)).rejects.toBe(conflict);
+    });
+  });
 
   describe('register with confirmation disabled', () => {
     beforeEach(() => config.get.mockReturnValue(false));
