@@ -2,8 +2,28 @@
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
   "testEnvironment": "node",
+  "testTimeout": 30000,
+  "setupFiles": ["<rootDir>/isolate-rate-limits.ts"],
   "testRegex": ".e2e-spec.ts$",
   "transform": {
+    "node_modules/.+\\.js$": [
+      "ts-jest",
+      {
+        "tsconfig": {
+          "allowJs": true,
+          "module": "commonjs",
+          "target": "ES2023",
+          "isolatedModules": true
+        },
+        "diagnostics": false
+      }
+    ],
     "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "transformIgnorePatterns": [
+    "/node_modules/(?!(?:.+/)?(?:content-disposition|path-to-regexp)/)"
+  ],
+  "moduleNameMapper": {
+    "^@/(.*)$": "<rootDir>/../src/$1"
   }
 }

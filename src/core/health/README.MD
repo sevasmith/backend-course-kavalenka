@@ -1,23 +1,17 @@
 # Health Module
 
-The Health module provides a health check endpoint at `GET /health`
+The Health module provides a health check endpoint at `GET /health`.
 
-## Enable / Disable
+It is the readiness probe and can't be switched off: it answers `200` only when every check below passes, and `503` otherwise.
 
-The health check is controlled by the `HEALTH_CHECK_ENABLED` environment variable:
+## Checks
 
-| Value   | Behavior                                         |
-| ------- | ------------------------------------------------ |
-| `true`  | Full health check is performed                   |
-| `false` | Returns an empty response (default)              |
-
-Add to your `.env` file:
-
-```env
-HEALTH_CHECK_ENABLED=true
-```
-
-**Note:** When disabled (default), the endpoint still responds but skips all health indicators and returns `{ status: 'ok', details: {} }`.
+| Key                       | Down when                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------- |
+| `rbac`                    | the RBAC policy snapshot can't be loaded or its version can't be read                        |
+| `erasers`                 | a module that stores user data has no registered eraser (1.6)                                |
+| `userListCursorKeys`      | the active user-list cursor key is missing, or a key is blank or shorter than 32 bytes (1.7) |
+| `transformationsUserRole` | the `user` role doesn't exist or the roles table can't be read (2.0)                         |
 
 ## Adding New Health Checks
 

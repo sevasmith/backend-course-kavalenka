@@ -15,8 +15,8 @@ export class MyService {
   constructor(private readonly config: ConfigService) {}
 
   someMethod() {
-    const port = this.config.get('PORT');      // Type-safe, autocomplete works
-    const env = this.config.get('NODE_ENV');   // Returns 'development' | 'production'
+    const port = this.config.get('PORT'); // Type-safe, autocomplete works
+    const env = this.config.get('NODE_ENV'); // Returns 'development' | 'production' | 'test'
   }
 }
 ```
@@ -28,8 +28,8 @@ export class MyService {
 ```typescript
 export interface Config {
   PORT: number;
-  NODE_ENV: 'development' | 'production';
-  DATABASE_URL: string;  // Add new option here
+  NODE_ENV: 'development' | 'production' | 'test';
+  DATABASE_URL: string; // Add new option here
 }
 ```
 
@@ -38,8 +38,8 @@ export interface Config {
 ```typescript
 export const configValidationSchema = Joi.object<Config>({
   PORT: Joi.number().port().required(),
-  NODE_ENV: Joi.string().valid('development', 'production').required(),
-  DATABASE_URL: Joi.string().uri().required(),  // Add validation here
+  NODE_ENV: Joi.string().valid('development', 'production', 'test').required(),
+  DATABASE_URL: Joi.string().uri().required(), // Add validation here
 });
 ```
 
